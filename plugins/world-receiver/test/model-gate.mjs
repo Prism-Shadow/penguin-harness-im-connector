@@ -211,7 +211,7 @@ function turn(input, corpus) {
 }
 
 export async function modelGate(
-  { endpoint, model, key, corpus, limits = {}, fetchImpl = fetch },
+  { endpoint, model, key, corpus, limits = {}, fetchImpl = fetch, interactive = false },
   run,
 ) {
   const url = URL.parse(endpoint);
@@ -238,9 +238,13 @@ export async function modelGate(
   );
   const phrases = new Set(corpus);
   fields(limits, Object.keys(defaults));
-  const cap = { ...defaults, ...limits };
+  // An operator may spend several minutes typing QQ controls. Waiting for
+  // input must never buy more model calls, tokens or time per request.
+  check(typeof interactive === "boolean");
+  const ceiling = interactive ? { ...defaults, totalMs: 35 * 60_000 } : defaults;
+  const cap = { ...ceiling, ...limits };
   for (const [k, n] of Object.entries(cap))
-    check(Number.isSafeInteger(n) && n > 0 && n <= defaults[k]);
+    check(Number.isSafeInteger(n) && n > 0 && n <= ceiling[k]);
   const token = randomBytes(32).toString("hex");
   const events = new Set();
   const count = {

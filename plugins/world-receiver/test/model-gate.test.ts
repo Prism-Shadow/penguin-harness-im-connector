@@ -29,7 +29,11 @@ function input(eventId = event) {
       "send_artifact",
     ].map((name) => ({
       type: "function",
-      function: { name: "mcp__world__" + name, parameters: {}, description: "private-description" },
+      function: {
+        name: "mcp__world__" + name,
+        parameters: {},
+        description: "private-description",
+      },
     })),
     messages: [
       { role: "system", content: "private-system" },
@@ -209,7 +213,12 @@ test("reserves limits before concurrent calls, charging errors without forwardin
       expect(await one.text()).toBe("");
       expect((await request(g, input("b".repeat(64)))).status).toBe(403);
       await Promise.all([request(g, input()), request(g, input())]);
-      expect(g.stats()).toMatchObject({ tasks: 1, requests: 2, maxOutputTokens: 128, refused: 4 });
+      expect(g.stats()).toMatchObject({
+        tasks: 1,
+        requests: 2,
+        maxOutputTokens: 128,
+        refused: 4,
+      });
       expect(fetchImpl).toHaveBeenCalledTimes(2);
     },
   );
@@ -230,4 +239,25 @@ test("bounds individual requests and the entire run", async () => {
     else await expect(pending).resolves.toMatchObject({ requests: 1 });
   }
   expect(fetchImpl).toHaveBeenCalledTimes(2);
+});
+
+test("an interactive field run extends only operator wait time", async () => {
+  const fetchImpl = vi.fn(async () => stream());
+  const field = { ...config, interactive: true, fetchImpl };
+  const run = vi.fn(async () => {});
+  await expect(modelGate({ ...field, limits: { totalMs: 2_100_000 } }, run)).resolves.toMatchObject(
+    { requests: 0 },
+  );
+  for (const overrides of [
+    { interactive: false, limits: { totalMs: 180001 } },
+    { interactive: "yes" },
+    { limits: { totalMs: 2_100_001 } },
+    { limits: { requests: 17 } },
+    { limits: { tasks: 10 } },
+    { limits: { requestMs: 20_001 } },
+    { limits: { maxTokens: 513 } },
+  ])
+    await expect(modelGate({ ...field, ...overrides }, run)).rejects.toThrow("model_gate_refused");
+  expect(run).toHaveBeenCalledOnce();
+  expect(fetchImpl).not.toHaveBeenCalled();
 });
