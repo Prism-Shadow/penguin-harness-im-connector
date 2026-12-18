@@ -1,5 +1,7 @@
 # 独立安装、验证与回退
 
+桌面试用版自带兼容宿主。想直接使用 QQ 时见 [Windows 启动与配对](WINDOWS.md)，查本次版本与部署证据见[桌面验收](PREVIEW.md)。下面的原生插件步骤面向已有兼容 Server 的维护者。
+
 **已有可信交付目录时，先从根目录执行 `node lab/check.mjs`。** 它会创建临时项目，使用真实 Penguin Server、CLI 和本地隔离数据。无需登录 QQ，不发送外部消息，不调用在线模型。验收后退出。Windows 已用 Node 26.7.0、仅含系统工具的 PATH 复核。构建目标是 Node 24 及以上。
 
 [交付版本与验收数据](connector-install-2026-12-18.json) · [真实 QQ 与模型](QQ-MODEL-LIVE.md) · [配置账号和授权](QQ.md) · [按问题重跑](VERIFICATION.md)
