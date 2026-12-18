@@ -129,6 +129,14 @@ function fixture() {
   };
 }
 
+test("the preview is stable when the model selects the same groups in reverse order", () => {
+  const { service, message, d, propose, names } = fixture();
+  const forward = propose();
+  const back = service.propose(message(), d, "share", [...names].reverse());
+  expect(back.proposalId).not.toBe(forward.proposalId);
+  expect(back.summary.slice(0, -24)).toBe(forward.summary.slice(0, -24));
+});
+
 test("inspection and review only expose authorized groups, with local Session labels", () => {
   const { service, message, a, b, c, d, names, propose } = fixture();
   expect(service.list(message())).toEqual(

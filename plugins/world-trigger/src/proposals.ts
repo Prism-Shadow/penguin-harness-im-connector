@@ -36,8 +36,11 @@ function active(h: Hook) {
   return !h.observe && h.on !== "none";
 }
 function summary(targets: Hook[], mode: Mode, id: string) {
-  const sessions = [...new Set(targets.map((h) => h.session))];
-  const rows = targets.map(
+  // Present the same order as binding ls even if the model selected B first.
+  // Preserve the reviewed selection and its order for the versioned commit.
+  const ordered = [...targets].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const sessions = [...new Set(ordered.map((h) => h.session))];
+  const rows = ordered.map(
     (h) =>
       `${h.name}（${h.scope}，版本 ${h.version}，当前会话 ${sessions.indexOf(h.session) + 1}）`,
   );
