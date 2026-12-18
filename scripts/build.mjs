@@ -3,7 +3,7 @@ import { mkdirSync, cpSync, writeFileSync, existsSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { installWorld, run, runtimeImport } from './world-package.mjs'
 import assert from 'node:assert/strict'
-import { filesOf, prepared } from './installation.mjs'
+import { benchFilesOf, filesOf, prepared } from './installation.mjs'
 
 const [out, arg, ...extra] = process.argv.slice(2)
 if (!out || (arg && arg !== '--offline') || extra.length)
@@ -57,10 +57,11 @@ const contract = negotiate({
 const encoder = await runtimeImport(root, 'silk-wasm')
 assert.equal(typeof encoder.encode, 'function')
 const files = filesOf(root)
+const bench = benchFilesOf(root)
 writeFileSync(
   join(root, 'installed.json'),
   JSON.stringify(
-    { versions, connector, contract, files, packageIntegrity },
+    { versions, connector, contract, files, bench, packageIntegrity },
     null,
     2,
   ) + '\n',

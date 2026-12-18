@@ -4,7 +4,13 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { pins, filesOf, prepared, verify } from '../scripts/installation.mjs'
+import {
+  pins,
+  filesOf,
+  prepared,
+  verify,
+  benchFilesOf,
+} from '../scripts/installation.mjs'
 
 const connector = { commit: 'a'.repeat(64), tree: 'b'.repeat(64), modules: 1 }
 
@@ -152,4 +158,44 @@ test('only an explicit legacy install can use the R77 package', (t) => {
   })
   put('receiver/runtime/node_modules/world/package.json')
   assert.throws(() => filesOf(root), /unrecognized/)
+})
+
+test('bench requires its own sources and runner settings, even for the same runtime', (t) => {
+  const { root, stamp, put } = fixture(t)
+  put('installed.json', stamp)
+  verify(root)
+  const bench = () => verify(root, { bench: true })
+  assert.throws(bench, /missing bench manifest/)
+  const inputs = [
+    'penguin/vitest.shared.ts',
+    'penguin/tsconfig.base.json',
+    'penguin/plugins/world-trigger/src/index.ts',
+    'penguin/plugins/world-trigger/test/worker.test.ts',
+    'penguin/library/messaging/src/qq-api.ts',
+    'penguin/library/messaging/test/qq-proactive.test.ts',
+    'penguin/library/messaging/vitest.config.ts',
+    ...[
+      'library/messaging',
+      'plugins/world-trigger',
+      'plugins/world-receiver',
+    ].flatMap((name) =>
+      ['package.json', 'tsconfig.json'].map(
+        (config) => 'penguin/' + name + '/' + config,
+      ),
+    ),
+  ]
+  for (const file of inputs) put(file)
+  put('installed.json', { ...stamp, bench: benchFilesOf(root) })
+  const original = bench()
+  assert.equal(original.testFiles, inputs.length)
+  for (const file of inputs) {
+    put(file, 'edited')
+    assert.throws(bench, /bench inputs changed/)
+    put(file)
+  }
+  const added = 'penguin/plugins/world-trigger/vitest.config.mts'
+  put(added)
+  assert.throws(bench, /bench inputs changed/)
+  put('installed.json', { ...stamp, bench: benchFilesOf(root) })
+  assert.notEqual(bench().fingerprint, original.fingerprint)
 })

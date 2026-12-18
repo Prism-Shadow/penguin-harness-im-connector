@@ -91,8 +91,7 @@ export function filesOf(root) {
   return inventory(root).files
 }
 
-function inventory(root) {
-  const world = worldPath(root)
+function collect(root, paths) {
   const files = {}
   function record(path) {
     const file = join(root, path)
@@ -106,7 +105,40 @@ function inventory(root) {
     assert.ok(stat.isFile(), 'unexpected link in output: ' + path)
     files[path] = createHash('sha256').update(readFileSync(file)).digest('hex')
   }
-  for (const path of [
+  for (const path of paths) record(path)
+  return files
+}
+
+// Vitest reads from the prepared TypeScript tree, including files supplied
+// by Penguin rather than the Connector overlay. Keep the older smoke-test
+// manifest readable without treating it as evidence for these extra inputs.
+export function benchFilesOf(root) {
+  const packages = [
+    'plugins/world-trigger',
+    'plugins/world-receiver',
+    'library/messaging',
+  ]
+  const paths = [
+    'penguin/tsconfig.base.json',
+    'penguin/vitest.shared.ts',
+    'penguin/plugins/world-trigger/src',
+    'penguin/plugins/world-trigger/test',
+    'penguin/library/messaging/src',
+    'penguin/library/messaging/test',
+    'penguin/library/messaging/vitest.config.ts',
+  ]
+  for (const dir of packages) {
+    const path = 'penguin/' + dir
+    paths.push(path + '/package.json', path + '/tsconfig.json')
+    for (const name of readdirSync(join(root, path)).sort())
+      if (/^vite(?:st)?\.config\./.test(name)) paths.push(path + '/' + name)
+  }
+  return collect(root, new Set(paths))
+}
+
+function inventory(root) {
+  const world = worldPath(root)
+  const files = collect(root, [
     'connector.json',
     'receiver/dist',
     'receiver/ifaces.json',
@@ -126,7 +158,6 @@ function inventory(root) {
     'penguin/plugins/world-receiver/src',
     'penguin/plugins/world-receiver/test',
   ])
-    record(path)
   for (const file of [
     'receiver/dist/index.js',
     'penguin/packages/cli/dist/penguin.js',
@@ -144,7 +175,7 @@ function inventory(root) {
   return { files, world }
 }
 
-export function verify(root) {
+export function verify(root, { bench = false } = {}) {
   // A distributed installation must remain verifiable without a Git checkout.
   const { versions, connector } = manifests(root)
   const stamp = JSON.parse(readFileSync(join(root, 'installed.json')))
@@ -157,5 +188,13 @@ export function verify(root) {
     files,
     'installation changed, rebuild before testing',
   )
-  return { versions, connector, files: Object.keys(files).length, world }
+  const result = { versions, connector, files: Object.keys(files).length, world }
+  if (!bench) return result
+  assert.ok(stamp.bench, 'missing bench manifest, rebuild before testing')
+  const tests = benchFilesOf(root)
+  assert.deepEqual(stamp.bench, tests, 'bench inputs changed')
+  const fingerprint = createHash('sha256')
+    .update(JSON.stringify([files, tests]))
+    .digest('hex')
+  return { ...result, testFiles: Object.keys(tests).length, fingerprint }
 }

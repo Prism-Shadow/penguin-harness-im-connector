@@ -37,7 +37,7 @@ function bench() {
   let root, snapshot
   try {
     root = realpathSync(resolve(out))
-    snapshot = verify(root)
+    snapshot = verify(root, { bench: true })
     prepared(root)
   } catch {
     return { ...base, status: 'installation_unverified' }
@@ -73,7 +73,8 @@ function bench() {
   }
   try {
     prepared(root)
-    if (!isDeepStrictEqual(verify(root), snapshot)) throw Error('changed')
+    if (!isDeepStrictEqual(verify(root, { bench: true }), snapshot))
+      throw Error('changed')
   } catch {
     return { ...base, status: 'installation_changed' }
   }
@@ -84,6 +85,7 @@ function bench() {
     status: ok ? 'passed' : 'failed',
     connector: snapshot.connector,
     versions: snapshot.versions,
+    fingerprint: snapshot.fingerprint,
     cases: goals,
     checks,
   }
