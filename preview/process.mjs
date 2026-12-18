@@ -12,6 +12,7 @@ export function launch(pg, init, receive, fail) {
     execArgv: ["--import", pg.loader], windowsHide: true, cwd: pg.fields.workspace,
   });
   const closed = once(child, "close").catch(() => {});
+  const requests = new Map();
   const send = packet => { if (child.connected) child.send(packet, () => {}) };
   const startup = setTimeout(() => fail("timeout"), 35000);
   let drained, stopping, ready = false;
@@ -19,6 +20,7 @@ export function launch(pg, init, receive, fail) {
   child.on("error", () => fail("process"));
   child.once("exit", () => fail("stopped"));
   child.on("message", m => {
+    if (m.type === "managed") return requests.get(m.id)?.(m);
     if (m.type === "error") return fail(m.stage + "/" + m.code);
     if (m.type === "drained") return drained();
     if (m.type === "bindings") {
@@ -30,6 +32,18 @@ export function launch(pg, init, receive, fail) {
   send({ type: "init", ...pg.fields, ...init });
   return {
     send, pending: new Map(),
+    manage(packet) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => end(), 10000);
+        function end(m) {
+          clearTimeout(timer);
+          requests.delete(packet.id);
+          if (m?.ok) resolve(m.command); else reject(Error("role_changed"));
+        }
+        requests.set(packet.id, end);
+        send({ type: "manage", ...packet });
+      });
+    },
     async drain() {
       if (!ready || !child.connected || !this.pending.size) return;
       send({ type: "drain" });
@@ -40,6 +54,7 @@ export function launch(pg, init, receive, fail) {
       clearTimeout(startup);
       drained();
       this.pending.clear();
+      for (const end of requests.values()) end();
       send({ type: "stop" });
       return stopping = (async () => {
         await Promise.race([closed, delay(5500, undefined, { ref: false })]);

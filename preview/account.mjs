@@ -7,10 +7,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { enroll, describe } from "./catalog.mjs";
+import { roles } from "./roles.mjs";
 
 const send = p => { if (process.connected) process.send(p, () => {}) };
 const load = (dir, file) => import(pathToFileURL(join(dir, file)).href);
-let finish, deliver, drain, preparing = false, stage = "init", stopping = false;
+let finish, deliver, drain, manage, preparing = false, stage = "init", stopping = false;
 const waiters = new Map();
 const done = new Promise(resolve => { finish = resolve });
 function stop() {
@@ -29,6 +30,7 @@ process.on("message", p => {
   } else if (p.type === "receipt") waiters.get(p.id)?.(p.ok);
   else if (p.type === "message") deliver?.(p);
   else if (p.type === "drain") drain?.();
+  else if (p.type === "manage" && !stopping) manage?.(p);
   else if (p.type === "stop") stop();
 });
 
@@ -59,7 +61,7 @@ async function run({ joint, home, appId, channels, retired, workspace, agentId, 
     PENGUIN_WORLD_HOOK: JSON.stringify({ projectId, agentId, workspace, db }) });
   const catalog = channels.map(({ name, kind, peer, sender }) => ({
     name, kind, peer, reply: { subscription: name, consumer: "penguin" },
-    controllers: [sender],
+    controllers: kind === "private" ? [sender] : [],
     ...(kind === "group" && { receive: "mention", autoSession: true }),
   }));
   stage = "receiver";
@@ -72,13 +74,14 @@ async function run({ joint, home, appId, channels, retired, workspace, agentId, 
       return { close() { input = undefined } };
     });
     const hook = body => invokeHost(body, owner);
-    let timer, refreshing = false, last;
+    const permissions = roles(hook, channels);
+    let timer, refreshing = false, editing = false, last;
     async function refresh() {
       if (refreshing || stopping) return;
       refreshing = true;
       try {
         const rows = await hook({ op: "ls", status: true });
-        const state = { type: "bindings", rows: describe(channels, rows) };
+        const state = { type: "bindings", rows: describe(channels, rows), roles: await permissions.views(rows) };
         const serialized = JSON.stringify(state);
         if (serialized !== last) send(state);
         last = serialized;
@@ -91,7 +94,20 @@ async function run({ joint, home, appId, channels, retired, workspace, agentId, 
       stage = "subscriptions";
       if (stopping) return;
       deliver = ({ id, event }) => {
-        if (input?.owns(event)) input.onOwned(event, text => reply(id, text));
+        if (input?.owns(event)) input.onOwned(event, text => {
+          if (!id) throw Error("no_reply_to_control");
+          return reply(id, text);
+        });
+      };
+      manage = async ({ cmd, name, ticket, id }) => {
+        if (editing) return send({ type: "managed", id, ok: false });
+        editing = true;
+        try {
+          const command = await permissions.act(cmd, name, ticket);
+          await refresh();
+          send({ type: "managed", id, ok: true, command });
+        } catch { send({ type: "managed", id, ok: false }) }
+        finally { editing = false }
       };
       drain = async () => {
         deliver = undefined;

@@ -7,7 +7,7 @@ const lifetime = 5 * 60_000;
 const valid = (s) => typeof s === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(s);
 const reserved = /联接码|\/(?:pair|confirm|link)\b|\b[a-f0-9]{24}\b/i;
 
-export function admission({ now = Date.now } = {}) {
+export function admission({ now = Date.now, allowControl = () => false } = {}) {
   const key = randomBytes(32);
   const digest = (...parts) => createHmac("sha256", key).update(JSON.stringify(parts)).digest("hex");
   const rooms = new Map(Object.keys(places).map((name) => [name, {
@@ -37,6 +37,7 @@ export function admission({ now = Date.now } = {}) {
     r.generation++;
     delete r.proof;
     delete r.peer;
+    delete r.issuer;
     delete r.paused;
   }
   function pause(name, value) {
@@ -77,11 +78,21 @@ export function admission({ now = Date.now } = {}) {
     if (!text || text.length > 4000) return;
     const existing = [...rooms.values()].find((r) => r.peer === peer);
     if (reserved.test(text)) {
+      const control = /^\/(pair|confirm) [a-f0-9]{24}$/.exec(text);
+      if (control && existing && !existing.paused &&
+          existing.issuer === digest("issuer", peer, senderOpenid) &&
+          (control[1] === "pair" || kind === "c2c") && allowControl(existing.name, control[1])) {
+        return { type: "control", name: existing.name, event: {
+          kind, openid, senderOpenid, messageId, original: true, content: text,
+          ...(e.full ? { full: true, mentioned: true } : {}),
+        } };
+      }
       if (existing || !/^联接码 [0-9a-f]{24}$/.test(text)) return;
       const r = [...rooms.values()].find((x) => x.kind === kind && !x.peer &&
         x.until > t && x.proof === digest("join", text));
       if (!r) return;
       r.peer = peer;
+      r.issuer = digest("issuer", peer, senderOpenid);
       r.generation++;
       delete r.proof;
       return { type: "pair", name: r.name, kind, openid, senderOpenid };

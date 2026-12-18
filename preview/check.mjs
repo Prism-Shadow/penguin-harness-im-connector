@@ -32,6 +32,21 @@ async function wait(fn) {
   console.error(JSON.stringify(board.snapshot().rooms));
   throw Error("condition_timeout");
 }
+const role = name => board.snapshot().rooms.find(r => r.name === name)?.role;
+const edit = (cmd, name) => board.manage(cmd, name, role(name).ticket);
+async function authorize(name) {
+  const command = await edit("begin", name);
+  await wait(() => role(name)?.state === "waiting");
+  receive(name, command, { original: false });
+  receive(name, command, { senderOpenid: "visitor" });
+  await assert.rejects(edit("grant", name));
+  receive(name, command);
+  await wait(() => role(name)?.state === "verified");
+  const ticket = role(name).ticket;
+  await edit("grant", name);
+  await wait(() => role(name)?.state === "granted");
+  await assert.rejects(board.manage("grant", name, ticket));
+}
 try {
   pg = await penguin({ root, joint: resolve(joint), portable: resolve(portable), source: resolve(source) });
   board = await switchboard({ pg, appId: "10000", client: {
@@ -66,6 +81,10 @@ try {
     assert.ok(r && r.msgId === events[i].messageId && r.content.trim() === expected[i]);
   }
   receive("four", "/new");
+  await authorize("four");
+  assert.equal(board.session("four"), before[1]);
+  receive("four", "/new", { senderOpenid: "visitor" });
+  receive("four", "/new");
   await wait(rows => rows.find(r => r.name === "four").version === 2);
   assert.notEqual(board.session("four"), before[1]);
   assert.equal(board.session("dm"), before[0]);
@@ -81,6 +100,12 @@ try {
   await wait(rows => rows.every(r => r.state === "ready"));
   assert.equal(board.session("four"), rotated);
   assert.equal(board.snapshot().rooms[1].changed, false);
+  assert.equal(role("four").state, "granted");
+  await edit("drop", "four");
+  await wait(() => role("four")?.state === "none");
+  receive("four", "/new");
+  await authorize("dm");
+  assert.equal(board.session("four"), rotated);
   board.handlers.onPermission({ kind: "group", openid: "five", allow: false });
   board.handlers.onPermission({ kind: "c2c", openid: "five", removed: true });
   assert.equal(board.session("five"), before[2]);
@@ -88,17 +113,19 @@ try {
   board.handlers.onPermission({ kind: "group", openid: "five", allow: true });
   receive("five", "已解除");
   assert.ok(!board.session("five"));
+  assert.ok(!role("dm"));
   assert.ok(board.session("four"));
   assert.equal(board.session("dm"), before[0]);
   receive("five", board.act("code", "five"));
   await wait(rows => rows.every(r => r.state === "ready"));
   assert.ok(!board.session("five"));
+  assert.ok(!role("dm"));
   assert.equal(board.session("four"), rotated);
   assert.equal(board.session("dm"), before[0]);
   assert.equal(replies.length, 3);
   console.log(JSON.stringify({ mode: "simulated_qq", model: pg.model, sendsToQQ: 0,
     matched: 3, distinct: 3, rotated: 1, reconnect: true, deniedAfterRemoval: true,
-    freshRejoin: true }));
+    freshRejoin: true, verifiedRoles: 2, revoked: true }));
 } finally {
   await board?.close();
   await pg?.close();

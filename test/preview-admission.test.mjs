@@ -77,3 +77,26 @@ test("offline, pause, revoke and expiry invalidate outstanding replies and unuse
   g.network(false);
   assert.throws(() => g.issue("dm"));
 });
+
+test("only a direct challenge response by the paired sender crosses the control boundary", () => {
+  const { event } = start();
+  let waiting = false;
+  const g = admission({ allowControl: () => waiting });
+  g.network(true);
+  const code = "/pair " + "a".repeat(24);
+  g.accept(event(g.issue("four")));
+  assert.ok(!g.accept(event(code)));
+  waiting = true;
+  for (const extras of [{ senderOpenid: "other" }, { original: false }, { quoted: code },
+    { attachments: [{}] }, { full: true, mentioned: false }])
+    assert.ok(!g.accept(event(code, extras)));
+  assert.ok(!g.accept(event(code.replace("pair", "confirm"))));
+  assert.ok(!g.accept(event("请解释 " + code)));
+  const direct = event(code);
+  const accepted = g.accept(direct);
+  assert.equal(accepted.type, "control");
+  assert.equal(accepted.reply, undefined);
+  assert.ok(!g.accept(direct));
+  g.pause("four", true);
+  assert.ok(!g.accept(event(code)));
+});
