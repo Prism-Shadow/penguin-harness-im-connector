@@ -26,7 +26,13 @@ type Active = {
   generation: string;
   sent?: boolean;
 };
-type Observation = { eventId: string; sender: string; text: string; at: number };
+type Observation = {
+  eventId: string;
+  sender: string;
+  text: string;
+  at: number;
+  parts?: Input["parts"];
+};
 const receipt = (f: Feed) => ({ consumer: f.consumer, subscription: f.subscription });
 
 export class Worker {
@@ -82,7 +88,13 @@ export class Worker {
     const slot = h.id + ":" + h.version;
     const list = this.observed.get(slot) ?? [];
     if (!list.some((x) => x.eventId === e.eventId))
-      list.push({ eventId: e.eventId, sender: e.sender, text: e.text, at: this.now() });
+      list.push({
+        eventId: e.eventId,
+        sender: e.sender,
+        text: e.text,
+        at: this.now(),
+        ...(e.parts ? { parts: e.parts } : {}),
+      });
     this.observed.set(slot, list.slice(-32));
     this.record("observed", h);
   }
@@ -125,6 +137,7 @@ export class Worker {
         x.control?.proof === e.control?.proof &&
         x.self === e.self &&
         JSON.stringify(x.media) === JSON.stringify(e.media) &&
+        JSON.stringify(x.parts ?? null) === JSON.stringify(e.parts ?? null) &&
         x.original === e.original &&
         x.canRotate === e.canRotate &&
         x.mentioned === e.mentioned &&

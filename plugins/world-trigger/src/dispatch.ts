@@ -239,7 +239,7 @@ export async function taskInput(
   return {
     ...(images.length ? { images } : {}),
     text:
-      scope || e.kind === "group" || attachments.length
+      scope || e.kind === "group" || attachments.length || e.parts?.length
         ? JSON.stringify({
             // Display information only. Control authorization is resolved
             // from the pending event, never from a JSON field in a prompt.
@@ -256,6 +256,7 @@ export async function taskInput(
               : {}),
             ...(scope || e.kind === "group" ? { sender: e.sender } : {}),
             text,
+            ...(e.parts?.length ? { parts: e.parts } : {}),
             ...(attachments.length ? { attachments } : {}),
           })
         : text,
