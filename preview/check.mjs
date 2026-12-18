@@ -7,7 +7,10 @@ import { penguin } from "./penguin.mjs";
 import { switchboard } from "./switchboard.mjs";
 import { offline } from "./offline.mjs";
 
-const [joint, portable, flag, source, ...extra] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const sharing = args.at(-1) === "--sharing";
+if (sharing) args.pop();
+const [joint, portable, flag, source, ...extra] = args;
 assert.ok(joint && portable && !extra.length && (flag === "--allow-model" && source || flag === "--offline" && !source));
 const root = await mkdtemp(join(tmpdir(), "penguin-qq-ui-"));
 let pg, board, peer;
@@ -49,6 +52,34 @@ async function authorize(name) {
   await edit("grant", name);
   await wait(() => role(name)?.state === "granted");
   await assert.rejects(board.manage("grant", name, ticket));
+}
+async function change(mode) {
+  const prior = ids.map(name => board.session(name));
+  const request = receive("dm", "请把 4 人群和 5 人群" + (mode === "share" ?
+    "设置为共用一个新会话" : "拆分为独立的新会话"));
+  await wait(() => replies.some(r => r.msgId === request.messageId));
+  const r = replies.find(p => p.msgId === request.messageId);
+  assert.equal(r.openid, "dm");
+  const proof = /\/confirm [a-f0-9]{24}$/.exec(r.content)?.[0];
+  assert.equal(!!proof && !r.content.includes("auto_") && r.content.includes("4 人群") &&
+    r.content.includes("5 人群"), true, "trusted preview required");
+  assert.equal(board.snapshot().review?.mode, mode);
+  receive("five", proof);
+  receive("dm", proof, { original: false });
+  receive("dm", proof, { senderOpenid: "not_dm" });
+  assert.equal(board.snapshot().review?.mode, mode);
+  assert.deepEqual(ids.map(name => board.session(name)), prior);
+  receive("dm", proof);
+  receive("dm", proof);
+  assert.ok(!board.snapshot().review);
+  await wait(() => !prior.includes(board.session("four")) && !prior.includes(board.session("five")));
+  assert.equal(board.session("dm"), prior[0]);
+  assert.equal(board.session("four") === board.session("five"), mode === "share");
+  const log = (await pg.api("sessions/" + prior[0] + "/messages")).messages;
+  assert.ok(!JSON.stringify(log).includes(proof));
+  const calls = log.map(m => m.payload).filter(m => m.type === "tool_call");
+  assert.deepEqual(calls.slice(-2).map(m => m.name), ["mcp__world__list_bindings", "mcp__world__propose_bindings"]);
+  console.log("verified private " + mode + " and original confirmation");
 }
 try {
   if (!source) {
@@ -114,9 +145,32 @@ try {
   receive("four", "/new");
   await authorize("dm");
   assert.equal(board.session("four"), rotated);
+  let aNow = rotated, bNow = before[2];
+  if (sharing) {
+    await change("share");
+    if (peer) { await change("split"); await change("share") }
+    const jointSession = board.session("four");
+    const left = receive("four", "只回复 A74");
+    const right = receive("five", "只回复 B75");
+    await wait(() => [left, right].every(e => replies.some(p => p.msgId === e.messageId)));
+    for (const e of [left, right]) {
+      const p = replies.find(p => p.msgId === e.messageId);
+      assert.ok(p.openid === e.openid && p.content.trim() === e.content.slice(-3));
+    }
+    await authorize("four");
+    receive("four", "我们重新开个对话吧");
+    await wait(() => board.session("four") !== jointSession);
+    aNow = board.session("four");
+    bNow = jointSession;
+    assert.equal(board.session("five"), jointSession);
+    assert.equal(board.session("dm"), before[0]);
+    const history = (await pg.api("sessions/" + jointSession + "/messages")).messages;
+    assert.ok(history.some(m => m.payload.name === "mcp__world__rotate_current"));
+    console.log("shared replies stayed in their origins, tool rotated one group");
+  }
   board.handlers.onPermission({ kind: "group", openid: "five", allow: false });
   board.handlers.onPermission({ kind: "c2c", openid: "five", removed: true });
-  assert.equal(board.session("five"), before[2]);
+  assert.equal(board.session("five"), bNow);
   board.handlers.onPermission({ kind: "group", openid: "five", removed: true });
   board.handlers.onPermission({ kind: "group", openid: "five", allow: true });
   receive("five", "已解除");
@@ -128,11 +182,11 @@ try {
   await wait(rows => rows.every(r => r.state === "ready"));
   assert.ok(!board.session("five"));
   assert.ok(!role("dm"));
-  assert.equal(board.session("four"), rotated);
+  assert.equal(board.session("four"), aNow);
   assert.equal(board.session("dm"), before[0]);
-  assert.equal(replies.length, 3);
+  assert.equal(replies.length, !sharing ? 3 : peer ? 8 : 6);
   console.log(JSON.stringify({ mode: "simulated_qq", model: pg.model, sendsToQQ: 0,
-    matched: 3, distinct: 3, rotated: 1, reconnect: true, deniedAfterRemoval: true,
+    matched: sharing ? 5 : 3, distinct: 3, rotated: sharing ? 2 : 1, reconnect: true, deniedAfterRemoval: true,
     freshRejoin: true, verifiedRoles: 2, revoked: true }));
 } finally {
   await board?.close();

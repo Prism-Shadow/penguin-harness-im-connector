@@ -81,7 +81,7 @@ export function admission({ now = Date.now, allowControl = () => false } = {}) {
       const control = /^\/(pair|confirm) [a-f0-9]{24}$/.exec(text);
       if (control && existing && !existing.paused &&
           existing.issuer === digest("issuer", peer, senderOpenid) &&
-          (control[1] === "pair" || kind === "c2c") && allowControl(existing.name, control[1])) {
+          (control[1] === "pair" || kind === "c2c") && allowControl(existing.name, control[1], text)) {
         return { type: "control", name: existing.name, event: {
           kind, openid, senderOpenid, messageId, original: true, content: text,
           ...(e.full ? { full: true, mentioned: true } : {}),
@@ -106,12 +106,13 @@ export function admission({ now = Date.now, allowControl = () => false } = {}) {
       type: "message", name: existing.name, current,
       event: { kind, openid, senderOpenid, messageId, original: true, content: text,
         ...(e.full ? { full: true, mentioned: true } : {}) },
-      async reply(client, content) {
-        if (used || !current() || typeof content !== "string" || !content.trim() ||
-            content.length > 1500 || reserved.test(content)) throw Error("reply_denied");
+      async reply(client, content, reviewValid) {
+        const live = () => current() && (!reviewValid || kind === "c2c" && reviewValid());
+        if (used || !live() || typeof content !== "string" || !content.trim() ||
+            content.length > 1500 || (reserved.test(content) && !reviewValid)) throw Error("reply_denied");
         used = true;
         await client.sendMessage({ kind, openid, msgId: messageId, msgSeq: 1,
-          content, replyValid: current });
+          content, replyValid: live });
       },
     };
   }

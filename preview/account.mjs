@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { enroll, describe } from "./catalog.mjs";
 import { roles } from "./roles.mjs";
+import { checkReview } from "./review.mjs";
 
 const send = p => { if (process.connected) process.send(p, () => {}) };
 const load = (dir, file) => import(pathToFileURL(join(dir, file)).href);
@@ -32,7 +33,7 @@ process.on("message", p => {
   else if (p.type === "stop") stop();
 });
 
-function reply(id, text) {
+function reply(id, text, review) {
   if (!process.connected || stopping) throw Error("gateway_gone");
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => ack(false), 15000);
@@ -42,7 +43,7 @@ function reply(id, text) {
       if (ok) resolve(); else reject(Error("send_unconfirmed"));
     }
     waiters.set(id, ack);
-    send({ type: "reply", id, text });
+    send({ type: "reply", id, text, review });
   });
 }
 
@@ -70,6 +71,18 @@ async function run({ joint, home, appId, channels, retired, workspace, agentId, 
     });
     const hook = body => invokeHost(body, owner);
     const permissions = roles(hook, channels);
+    const proposed = new Map();
+    async function review(id, text) {
+      const rows = await hook({ op: "ls", status: true });
+      const permission = (await permissions.views(rows)).dm;
+      const preview = checkReview(text, rows, permission);
+      const dm = rows.find(r => r.scope === "qq1/dm" && r.kind === "private");
+      const version = dm?.id + "/" + dm?.version;
+      const count = dm?.activity?.counts?.change_proposed ?? 0;
+      if (!preview || count <= (proposed.get(version) ?? 0)) throw Error("invalid_proposal");
+      proposed.set(version, count);
+      return reply(id, preview.text, { ticket: preview.ticket, mode: preview.mode });
+    }
     let timer, refreshing = false, editing = false, last;
     async function refresh() {
       if (refreshing || stopping) return;
@@ -91,6 +104,7 @@ async function run({ joint, home, appId, channels, retired, workspace, agentId, 
       deliver = ({ id, event }) => {
         if (input?.owns(event)) input.onOwned(event, text => {
           if (!id) throw Error("no_reply_to_control");
+          if (event.kind === "c2c" && text.includes("/confirm ")) return review(id, text);
           return reply(id, text);
         });
       };

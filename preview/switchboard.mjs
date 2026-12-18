@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { admission, places } from "./admission.mjs";
 import { load } from "./penguin.mjs";
 import { launch } from "./process.mjs";
+import { reviews } from "./review.mjs";
 
 export async function switchboard({ pg, appId, client, update = () => {} }) {
   const world = join(pg.fields.joint, "receiver/runtime/node_modules/world");
@@ -11,8 +12,16 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
   const bot = "qq-" + digest(["qq", appId]).slice(0, 24);
   const db = join(pg.fields.home, "trial-" + randomUUID() + ".db");
   const rooms = new Map(), retired = new Set(), titled = new Set();
-  const gate = admission({ allowControl(name, action) {
+  function ticket() {
+    const role = rooms.get("dm")?.role;
+    if (!stopped && online && !changing && role?.state === "granted" &&
+        Object.keys(places).every(n => rooms.get(n)?.state === "ready" && !gate.status(n).paused))
+      return role.ticket;
+  }
+  const review = reviews(ticket);
+  const gate = admission({ allowControl(name, action, text) {
     const r = rooms.get(name);
+    if (action === "confirm" && name === "dm") return review.consume(text);
     return !changing && r?.state === "ready" && action === "pair" && r.role?.state === "waiting";
   } });
   let online = false, stopped = false, worker, changing = false;
@@ -20,7 +29,7 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
 
   function snapshot() {
     return {
-      online, model: pg.model, rooms: Object.entries(places).map(([name, label]) => {
+      online, model: pg.model, review: review.status(), rooms: Object.entries(places).map(([name, label]) => {
         const r = rooms.get(name);
         return { ...gate.status(name), label, state: r?.state ?? "idle",
           received: r?.received ?? 0, replies: r?.replies ?? 0, version: r?.version,
@@ -83,7 +92,9 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
       let ok = false;
       try {
         if (turn && r && turn.current()) {
-          await turn.reply(client, m.text);
+          const live = m.review && (() => turn.name === "dm" && !!m.review.ticket && m.review.ticket === ticket());
+          await turn.reply(client, m.text, live);
+          if (live?.()) review.delivered({ ...m.review, text: m.text });
           ok = true;
           r.replies++;
           delete r.issue;
@@ -111,6 +122,7 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
     }
   }
   function reload(interrupt = false) {
+    review.clear();
     const rev = ++revision;
     changing = true;
     const current = () => revision === rev && !stopped;
@@ -170,6 +182,7 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
       if (turn.type === "pair") return pair(turn);
       if (turn.type === "control") {
         worker?.send({ type: "message", event: turn.event });
+        notify();
         return;
       }
       const r = rooms.get(turn.name);
@@ -189,6 +202,7 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
           r.role.ticket !== ticket || (gate.status(name).paused && cmd !== "drop") ||
           !["begin", "cancelRole", "grant", "drop"].includes(cmd)) throw Error("role_unavailable");
       const w = worker;
+      if (cmd === "drop") review.clear();
       const code = await w.manage({ id: randomUUID(), cmd, name, ticket });
       if (worker !== w || stopped || changing || !online) throw Error("role_changed");
       return code;
@@ -204,6 +218,7 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
       else if (cmd === "viewed" && r?.session) r.changed = false;
       else if ((cmd === "pause" || cmd === "resume") && r?.channel) {
         gate.pause(name, cmd === "pause");
+        review.clear();
         r.queue.length = 0;
         if (cmd === "pause" && worker && [...worker.pending.values()].some(t => t.name === name))
           reload(true);

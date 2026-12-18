@@ -23,7 +23,7 @@ function permissions(r) {
   const top = make("div", null, "row");
   const name = dm ? "两群会话管理" : "重开本群会话";
   const can = dm ? "仅私聊配对人能申请共享或拆分两个群。每次变更仍要在私聊确认，私聊不会加入共享。" :
-    "仅允许最初配对的人在这个群用 /new 重开，不影响其他会话。";
+    "仅允许配对人在本群 @ 机器人，发 /new 或说“我们重新开个对话吧”。其他群不变。";
   const verified = state === "verified";
   const active = state === "granted";
   const waiting = state === "waiting" && Date.now() < until;
@@ -45,6 +45,7 @@ function permissions(r) {
   let note = can;
   top.append(make("b", name), make("span", active ? "已授权" : verified ? "身份已验证" : waiting ? "待验证" : "未授权"));
   if (active) {
+    if (dm) note = "私聊说“请让 4 人群和 5 人群共用一个新会话”，或要求拆分。核对预览后在原私聊确认。";
     if (dropping === ticket) {
       note = dm ? "撤销后停止使用旧的共享上下文，私聊仍可使用。" : "撤销后配对人仍可聊天，不能再重开本群。";
       run("keep", "保留");
@@ -104,10 +105,19 @@ function paint() {
     let title = "未配对", note = r.name === "dm" ? "直接对话，回复仅送回这个私聊" : "仅回应点名，回复留在本群";
     if (r.paired) {
       title = r.paused ? "已暂停" : r.state === "starting" ? "正在配对" : r.state === "checking" ? "检查中" : status.online ? "已配对" : "已离线";
+      if (title === "已配对" && r.shared) title = "两群共享";
+      if (title === "已配对" && r.role?.state === "granted") title = r.name === "dm" ? "可管理两群" : "可重开";
       if (r.state === "ready" && !r.paused && status.online) card.className = "active";
       note = r.hasSession ? "已接收 " + r.received + " 条 · 已回复 " + r.replies + " 条 · 会话 " + r.version :
         r.state === "ready" ? "首次 @ 并发送文字后建立会话" : "正在连接…";
       if (r.changed) note = "已切换，点「会话」查看新对话";
+      if (r.name === "dm" && status.review && status.review.until > Date.now()) {
+        const clock = make("span");
+        clock.dataset.expires = String(status.review.until);
+        top.append(clock);
+        title = "待确认";
+        note = "请在 QQ 私聊核对" + (status.review.mode === "share" ? "共享" : "拆分") + "预览，确认前维持原会话";
+      }
       if (r.queued) note = "有 " + r.queued + " 条等待接入，稍后自动处理";
       if (r.issue) {
         card.classList.add("warn");
