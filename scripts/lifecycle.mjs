@@ -2,7 +2,7 @@
 // Only a generated local home and a synthetic receiver without a gateway may participate.
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { execFile, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import {
   mkdir,
   lstat,
@@ -318,21 +318,73 @@ async function active(wanted, expected = info) {
     assert.equal(inspect(installed).digest, expected.digest)
   }
 }
+// Only the actual installation path is trusted. Load the installed MCP tool
+// using the same minimal registration Penguin checks before a delegated Task.
+function probeAgentTool(record) {
+  const rpc = (method, id, params) =>
+    JSON.stringify({ jsonrpc: '2.0', method, id, params }) + '\n'
+  const input =
+    rpc('initialize', 1, {}) +
+    rpc('tools/list', 2, {}) +
+    rpc('tools/call', 3, {
+      name: 'inspect_current',
+      arguments: { event: '0'.repeat(64) },
+    })
+  const output = execFileSync(record.config.command, record.config.args, {
+    input,
+    env: { ...bare, ...record.config.env },
+    cwd: work,
+    windowsHide: true,
+    timeout: 18000,
+    encoding: 'utf8',
+    stdio: 'pipe',
+  })
+  const packets = output
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  assert.deepEqual(
+    packets.map((p) => p.id),
+    [1, 2, 3],
+  )
+  assert.equal(packets[0].result.serverInfo.name, 'world-current')
+  const names = packets[1].result.tools.map((t) => t.name).sort()
+  assert.deepEqual(
+    names,
+    [
+      'rotate_current',
+      'inspect_current',
+      'reply_current',
+      'list_bindings',
+      'propose_bindings',
+      'create_report',
+      'send_artifact',
+    ].sort(),
+  )
+  assert.equal(packets[2].result.isError, true)
+  return { tools: names.length, unboundEvent: 'denied' }
+}
+
 try {
   await mkdir(project, { recursive: true })
   await mkdir(workspace)
   const agent = join(project, 'agents', config.agentId, 'agent_state')
   await mkdir(agent, { recursive: true })
+  // The host can re-serialize the on-disk YAML as it provisions project
+  // defaults. Build both fixtures from immutable inputs instead of parsing
+  // a previous Agent's workspace as JSON.
+  const agentConfig = {
+    name: 'Local probe',
+    description: 'Temporary lifecycle test',
+    version: 1,
+    kernel_version: '2026-12-10',
+    system_prompt: 'Local probe',
+    tools: { builtin: [], mcpServers: [] },
+  }
   await writeFile(
     join(agent, 'system_config.yaml'),
-    JSON.stringify({
-      name: 'Local probe',
-      description: 'Temporary lifecycle test',
-      version: 1,
-      kernel_version: '2026-12-10',
-      system_prompt: 'Local probe',
-      tools: { builtin: [], mcpServers: [] },
-    }),
+    JSON.stringify(agentConfig),
+    { flag: 'wx' },
   )
   await writeFile(
     join(project, '.project_config.toml'),
@@ -348,8 +400,8 @@ try {
   stage = 'loaded'
   await matchVersion(info)
   stage = 'session'
-  const create = (approvalMode) =>
-    api('projects/' + projectId + '/agents/' + config.agentId + '/sessions', {
+  const create = (approvalMode, id = config.agentId) =>
+    api('projects/' + projectId + '/agents/' + id + '/sessions', {
       workspace,
       client: 'cli',
       source: 'cli',
@@ -446,6 +498,60 @@ try {
   await ask(['binding', 'rm', 'probe', '--if-version', '1'], auth)
   saved = undefined
   await ready()
+  stage = 'agent-registration'
+  await stop()
+  const toolEnv = {
+    WORLD_AGENT_PROFILE: 'delegated',
+    WORLD_AGENT_TOKEN: random(),
+    WORLD_HOOK_PORT,
+  }
+  const record = {
+    name: 'world',
+    config: {
+      command: process.execPath,
+      args: [join(installed, 'local-world/agent.mjs')],
+      env: toolEnv,
+    },
+  }
+  const agentId = 'tool_test'
+  const registered = join(project, 'agents', agentId, 'agent_state')
+  await mkdir(registered, { recursive: true })
+  await writeFile(
+    join(registered, 'system_config.yaml'),
+    JSON.stringify({
+      ...agentConfig,
+      name: 'Delegated test',
+      tools: { builtin: [], mcpServers: [record] },
+    }),
+    { flag: 'wx', mode: 0o600 },
+  )
+  stage = 'agent-start'
+  await start({
+    ...env,
+    ...toolEnv,
+    PENGUIN_IM_DELEGATED: '1',
+    PENGUIN_WORLD_HOOK: JSON.stringify({
+      ...config,
+      agentId,
+      db: join(home, 'delegated.db'),
+    }),
+  })
+  await matchVersion(info)
+  stage = 'agent-session'
+  const unsafe = await create('deny-all', agentId)
+  await assert.rejects(set(unsafe.session.sessionId), (e) =>
+    /unsafe_session/.test(e.stderr),
+  )
+  const delegate = await create('always-ask', agentId)
+  await set(delegate.session.sessionId)
+  saved = delegate.session.sessionId
+  await ready()
+  stage = 'agent-tool'
+  const registeredMcp = probeAgentTool(record)
+  await ready()
+  await ask(['binding', 'rm', 'probe', '--if-version', '1'], auth)
+  saved = undefined
+  await ready()
   stage = 'remove2'
   await plugin('remove', info.name)
   await quiet()
@@ -460,7 +566,8 @@ try {
       removals: other ? 4 : 2,
       otherArchive: fallback?.sha256,
       unloadedSwitches: other ? 2 : 0,
-      restarts: 4 + switches.filter((x) => x === 'restart').length,
+      registeredMcp,
+      restarts: 5 + switches.filter((x) => x === 'restart').length,
       workerVersion: info.version,
       otherVersion: other?.version,
       switches,
