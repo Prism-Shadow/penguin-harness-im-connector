@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Penguin · QQ 试用</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#1b2d38;background:#f5f7f9;font:13px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif}
+aside{width:306px;background:#f6f8fa;position:fixed;inset:0 0 0 auto;border-left:1px solid #dfe5e9;display:flex;flex-direction:column}
+header{padding:23px 18px 15px;background:white;border-bottom:1px solid #e1e6eb}
+.row{display:flex;align-items:center;gap:9px}h1,h2,p{margin:0}h1{font-size:17px;letter-spacing:.1px}h2{font-size:14px}p{color:#566b78}
+header p{margin-top:7px;font-size:12px}svg{display:block;color:#0d7969}#live{margin-left:auto;color:#7c5a20;font-size:12px;display:flex;align-items:center;gap:5px}
+#live::before{content:"";width:7px;height:7px;border-radius:7px;background:currentColor}#live.on{color:#0c7c63}
+main{padding:17px 16px;overflow:auto;flex:1}#banner{padding:10px 12px;background:#fff1db;color:#795625;border-radius:8px;margin-bottom:12px}
+.kicker{font-weight:600;color:#4c606f;font-size:12px;justify-content:space-between;margin:0 1px 10px}
+#count{font-variant-numeric:tabular-nums;color:#096656}
+article{background:white;border:1px solid #dfe5e9;border-radius:11px;margin:0 0 10px;padding:13px 14px;box-shadow:0 1px 2px #17262f04}
+article p{font-size:12px;margin:5px 0 10px;min-height:18px;word-break:break-word}
+article span{margin-left:auto;font-size:12px;color:#627785}
+article.active{border-color:#acdacf}article.active span{color:#127260}
+button{border:1px solid #d5dee3;border-radius:7px;background:#fff;color:#294451;font:inherit;line-height:1.5;padding:6px 10px;cursor:pointer;white-space:nowrap}
+button:hover{background:#eef2f6}button.primary{background:#126e61;color:#fff;border:1px solid #126e61;flex:1}
+button.primary:hover{background:#095e52}button.small{color:#89433b;border:0;padding:6px 4px;background:transparent}
+button:disabled{cursor:default;opacity:.45}button:focus-visible{outline:2px solid #2862c9;outline-offset:1px}
+.help{padding:7px 3px 0;color:#476170;font-size:12px}.help p{margin-top:5px}.help b{color:#263b46}
+footer{border-top:1px solid #dfe5e9;padding:13px 18px 16px;background:white}footer p{font-size:12px;margin-top:7px}footer button{width:100%}
+@media(max-height:750px){header{padding:14px 16px 10px}main{padding:11px 14px}article{padding:9px 12px;margin-bottom:8px}article p{margin:4px 0 7px}footer{padding:9px 16px}}
+</style>
+</head>
+<body>
+<aside>
+<header>
+<div class="row"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" width="23" height="23" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14a4 4 0 0 1-4 4H9l-5 3v-3a3 3 0 0 1-2-3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z"/><path d="M6 9h10M6 13h6"/></svg><h1>QQ 试用</h1><span id="live">正在连接</span></div>
+<p id="model">正在启动独立项目…</p>
+</header>
+<main>
+<p id="banner" role="status" hidden></p>
+<div class="row kicker">会话配对 <span id="count">0 / 3</span></div>
+<div id="rooms"></div>
+<div class="help"><b>怎么开始</b><p>复制口令后，在对应的 QQ 会话粘贴发送。进群先选中 @阿卡林酱。配对完成后再发问题。</p>
+<p>口令 5 分钟有效。各处记录分开，群内只回复 @。配对人可发 /new 重开当前会话。</p></div>
+</main>
+<footer><button id="local">打开本地试聊</button><p>在 Penguin 输入不会发往 QQ。关闭窗口会断开连接，重新打开需重新配对。</p></footer>
+</aside>
+</body></html>
