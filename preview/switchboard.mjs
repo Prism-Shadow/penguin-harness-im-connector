@@ -1,126 +1,167 @@
-import { fork } from "node:child_process";
-import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { admission, places } from "./admission.mjs";
-import { load, safeEnv } from "./penguin.mjs";
+import { load } from "./penguin.mjs";
+import { launch } from "./process.mjs";
 
 export async function switchboard({ pg, appId, client, update = () => {} }) {
   const world = join(pg.fields.joint, "receiver/runtime/node_modules/world");
   const { qqPeer } = await load(world, "src/qq-receiver.mjs");
-  const gate = admission(), rooms = new Map(), closing = new Set();
-  let online = false, stopped = false;
+  const { channelKey, digest } = await load(world, "src/event.mjs");
+  const bot = "qq-" + digest(["qq", appId]).slice(0, 24);
+  const db = join(pg.fields.home, "trial-" + randomUUID() + ".db");
+  const gate = admission(), rooms = new Map(), retired = new Set(), titled = new Set();
+  let online = false, stopped = false, worker, changing = false;
+  let revision = 0, serial = Promise.resolve();
+
   function snapshot() {
     return {
       online, model: pg.model, rooms: Object.entries(places).map(([name, label]) => {
-        const item = rooms.get(name);
-        return { ...gate.status(name), label, state: item?.state ?? "idle",
-          received: item?.received ?? 0, replies: item?.replies ?? 0, version: item?.version,
-          hasSession: !!item?.session, issue: item?.issue };
+        const r = rooms.get(name);
+        return { ...gate.status(name), label, state: r?.state ?? "idle",
+          received: r?.received ?? 0, replies: r?.replies ?? 0, version: r?.version,
+          queued: r?.queue?.length ?? 0, shared: !!r?.shared, changed: !!r?.changed,
+          hasSession: !!r?.session, issue: r?.issue };
       }),
     };
   }
   function notify() { if (!stopped) update(snapshot()) }
-  function retire(name, abnormal) {
+  function retire(name, issue) {
     gate.revoke(name);
-    const item = rooms.get(name);
-    if (!item) return;
+    const room = rooms.get(name);
+    if (room?.channel) retired.add(room.channel.key);
     rooms.delete(name);
-    item.pending?.clear();
-    if (abnormal) rooms.set(name, { state: "failed", issue: abnormal });
-    if (item.child) {
-      if (item.child.connected) item.child.send({ type: "stop" }, () => {});
-      const p = (async () => {
-        await Promise.race([item.closed, delay(4500, undefined, { ref: false })]);
-        if (item.child.exitCode === null && item.child.signalCode === null) item.child.kill();
-        await item.closed;
-      })();
-      closing.add(p);
-      p.finally(() => closing.delete(p));
+    if (issue) rooms.set(name, { state: "failed", issue });
+    if (room?.channel) reload(true);
+    notify();
+  }
+  function pair({ name, kind, openid, senderOpenid }) {
+    const type = kind === "group" ? "group" : "private";
+    const peer = qqPeer(appId, type, openid);
+    const key = channelKey({ platform: "qq", bot, kind: type, topic: null, peer });
+    const channel = { name, kind: type, peer, key, sender: digest([key, senderOpenid]) };
+    rooms.set(name, { state: "starting", channel, received: 0, replies: 0, queue: [] });
+    reload();
+  }
+  function dispatch(r, turn) {
+    if (!turn.current()) { r.issue = "expired"; return }
+    const w = worker;
+    const id = randomUUID();
+    w.pending.set(id, turn);
+    setTimeout(() => w.pending.delete(id), 60000).unref();
+    r.received++;
+    w.send({ type: "message", id, event: turn.event });
+  }
+  function apply(row) {
+    const r = rooms.get(row.name);
+    if (!r?.channel) return;
+    r.state = "ready";
+    if (r.session && r.session !== row.session) r.changed = true;
+    r.session = row.session;
+    r.version = row.version;
+    r.shared = row.shared;
+    if (r.session && !titled.has(r.session)) {
+      titled.add(r.session);
+      const label = r.shared ? "两群共享" : places[row.name];
+      pg.api("sessions/" + encodeURIComponent(r.session), { title: "QQ · " + label }, "PATCH").catch(() => {});
+    }
+    const counts = row.counts ?? {};
+    if (Object.entries(counts).some(([k, n]) => n > (r.counts?.[k] ?? 0) &&
+      /failed|timeout|denied|unknown|expired/.test(k))) r.issue = "turn";
+    r.counts = counts;
+    for (const t of r.queue.splice(0)) dispatch(r, t);
+  }
+  async function receive(w, rev, m) {
+    if (worker !== w || stopped) return;
+    if (m.type === "reply") {
+      const turn = w.pending.get(m.id);
+      const r = rooms.get(turn?.name);
+      let ok = false;
+      try {
+        if (turn && r && turn.current()) {
+          await turn.reply(client, m.text);
+          ok = true;
+          r.replies++;
+          delete r.issue;
+        }
+      } catch { r.issue = "unconfirmed" }
+      w.send({ type: "receipt", id: m.id, ok });
+      w.pending.delete(m.id);
+    } else if (revision === rev && m.type === "bindings") {
+      changing = false;
+      retired.clear();
+      for (const row of m.rows) apply(row);
+    } else if (revision === rev && m.type === "checking") {
+      for (const r of rooms.values()) if (r.channel) r.state = "checking";
     }
     notify();
   }
-  async function pair({ name, kind, openid, senderOpenid }) {
-    const item = { state: "starting", received: 0, replies: 0, pending: new Map() };
-    rooms.set(name, item);
-    const current = () => rooms.get(name) === item && !stopped;
+  function invalidate() {
+    for (const r of rooms.values()) if (r.channel) {
+      gate.revoke(r.channel.name);
+      retired.add(r.channel.key);
+    }
+  }
+  function reload(interrupt = false) {
+    const rev = ++revision;
+    changing = true;
+    const current = () => revision === rev && !stopped;
+    for (const r of rooms.values()) if (r.channel) r.state = "starting";
+    if (interrupt) worker?.close();
     notify();
-    try {
-      const session = await pg.create("QQ · " + places[name]);
+    const fail = reason => {
       if (!current()) return;
-      const child = item.child = fork(new URL("./room.mjs", import.meta.url), [], {
-        stdio: ["ignore", "ignore", "ignore", "ipc"],
-        env: { ...safeEnv(), HOME: pg.fields.home, USERPROFILE: pg.fields.home },
-        execArgv: ["--import", pg.loader], windowsHide: true, cwd: pg.fields.workspace,
-      });
-      item.closed = once(child, "close").catch(() => {});
-      const fail = (why) => { if (current()) retire(name, why) };
-      child.on("error", () => fail("process"));
-      child.once("exit", () => fail("stopped"));
-      const timer = setTimeout(() => fail("timeout"), 35000);
-      item.closed.then(() => clearTimeout(timer));
-      child.on("message", async (m) => {
-        if (!current()) return;
-        if (m.type === "error") return fail(m.stage + "/" + m.code);
-        if (m.type === "checking") item.state = "checking";
-        if (m.type === "binding") {
-          clearTimeout(timer);
-          item.state = "ready";
-          item.session = m.session;
-          item.version = m.version;
-          const counts = m.counts ?? {};
-          if (Object.entries(counts).some(([k, n]) => n > (item.counts?.[k] ?? 0) &&
-            /failed|timeout|denied|unknown|expired/.test(k))) item.issue = "turn";
-          item.counts = counts;
-        }
-        if (m.type === "reply") {
-          const turn = item.pending.get(m.id);
-          item.pending.delete(m.id);
-          let ok = false;
-          try {
-            if (turn && current()) {
-              await turn.reply(client, m.text);
-              ok = true;
-              item.replies++;
-              delete item.issue;
-            }
-          } catch { item.issue = "unconfirmed" }
-          if (child.connected) child.send({ type: "receipt", id: m.id, ok }, () => {});
-        }
-        notify();
-      });
-      const type = kind === "group" ? "group" : "private";
-      child.send({ type: "init", ...pg.fields, name, kind: type, peer: qqPeer(appId, type, openid),
-        appId, session, senderOpenid, db: join(pg.fields.home, "trial-" + randomUUID() + ".db") });
-    } catch { if (current()) retire(name, "session") }
+      invalidate();
+      for (const [name, r] of rooms) if (r.channel) rooms.set(name, { state: "failed", issue: reason });
+      reload(true);
+    };
+    serial = serial.then(async () => {
+      if (!current()) return;
+      const old = worker;
+      if (old && !interrupt) await old.drain();
+      if (!current()) return;
+      worker = undefined;
+      await old?.close();
+      if (!current() || !online) return;
+      const channels = [...rooms.values()].map(r => r.channel).filter(Boolean);
+      if (!channels.length) { changing = false; return }
+      const dm = channels.find(c => c.name === "dm");
+      if (dm && !dm.session) {
+        dm.session = await pg.create("QQ · " + places.dm);
+        titled.add(dm.session);
+      }
+      if (!current()) return;
+      const w = launch(pg, { appId, db, channels, retired: [...retired] },
+        m => receive(w, rev, m), fail);
+      worker = w;
+    }).catch(() => fail("startup"));
   }
   function network(value) {
-    online = value && !stopped;
+    if (online === value || stopped) return;
+    online = value;
     gate.network(online);
-    for (const r of rooms.values()) r.pending?.clear();
-    notify();
+    for (const r of rooms.values()) if (r.channel) r.queue.length = 0;
+    reload(true);
   }
   const handlers = {
     receivesGroup: (_, mentioned) => !stopped && mentioned === true,
     onReady: () => network(true),
     onError: () => network(false),
     onPermission(change) {
-      if (change?.removed !== true) return;
+      if (change?.removed !== true || stopped) return;
       const name = gate.lookup(change);
       if (name) retire(name, "removed");
     },
     onMessage(e) {
+      if (stopped) return;
       const turn = gate.accept(e);
       if (!turn) return;
-      if (turn.type === "pair") return void pair(turn);
-      const item = rooms.get(turn.name);
-      if (item?.state !== "ready" || !item.child.connected) return;
-      const id = randomUUID();
-      item.pending.set(id, turn);
-      setTimeout(() => item.pending.delete(id), 60000).unref();
-      item.received++;
-      item.child.send({ type: "message", id, event: turn.event }, () => {});
+      if (turn.type === "pair") return pair(turn);
+      const r = rooms.get(turn.name);
+      if (!r?.channel) return;
+      if (!changing && r.state === "ready") dispatch(r, turn);
+      else if (r.queue.length < 8) r.queue.push(turn);
+      else r.issue = "queue";
       notify();
     },
   };
@@ -129,23 +170,31 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
     session(name) { return rooms.get(name)?.session },
     act(cmd, name) {
       if (stopped || !Object.hasOwn(places, name)) throw Error("invalid_location");
+      const r = rooms.get(name);
       let code;
       if (cmd === "code") {
         code = gate.issue(name);
         rooms.delete(name);
       } else if (cmd === "remove") retire(name);
-      else if (cmd === "pause" || cmd === "resume") {
+      else if (cmd === "viewed" && r?.session) r.changed = false;
+      else if ((cmd === "pause" || cmd === "resume") && r?.channel) {
         gate.pause(name, cmd === "pause");
-        rooms.get(name)?.pending?.clear();
+        r.queue.length = 0;
+        if (cmd === "pause" && worker && [...worker.pending.values()].some(t => t.name === name))
+          reload(true);
       } else throw Error("invalid_action");
       notify();
       return code;
     },
     async close() {
       stopped = true;
-      network(false);
-      for (const name of rooms.keys()) retire(name);
-      await Promise.all([...closing]);
+      online = false;
+      gate.network(false);
+      invalidate();
+      await worker?.close();
+      await serial;
+      await worker?.close();
+      rooms.clear();
     },
   };
 }

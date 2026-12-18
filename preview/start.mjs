@@ -63,7 +63,10 @@ async function run() {
     if (!Object.hasOwn(places, m.name)) return;
     if (m.cmd === "open") {
       const roomSession = board.session(m.name);
-      if (roomSession) post({ type: "open", session: roomSession });
+      if (roomSession) {
+        post({ type: "open", session: roomSession });
+        board.act("viewed", m.name);
+      }
       return;
     }
     try {

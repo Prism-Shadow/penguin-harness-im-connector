@@ -43,10 +43,15 @@ function paint() {
     if (r.paired) {
       title = r.paused ? "已暂停" : r.state === "starting" ? "正在配对" : r.state === "checking" ? "检查中" : status.online ? "已配对" : "已离线";
       if (r.state === "ready" && !r.paused && status.online) card.className = "active";
-      note = r.hasSession ? "已接收 " + r.received + " 条 · 已回复 " + r.replies + " 条 · 会话 " + r.version : "正在创建独立会话…";
+      note = r.hasSession ? "已接收 " + r.received + " 条 · 已回复 " + r.replies + " 条 · 会话 " + r.version :
+        r.state === "ready" ? "首次 @ 并发送文字后建立会话" : "正在连接…";
+      if (r.changed) note = "已切换，点「会话」查看新对话";
+      if (r.queued) note = "有 " + r.queued + " 条等待接入，稍后自动处理";
       if (r.issue) {
         card.classList.add("warn");
-        note = r.issue === "unconfirmed" ? "未确认回复成功，未自动重发" : "有消息未完成，请查看会话";
+        note = r.issue === "unconfirmed" ? "未确认回复成功，未自动重发" :
+          r.issue === "queue" ? "等候消息已满，稍后请重发" :
+          r.issue === "expired" ? "有消息已过期，请重新发送" : "有消息未完成，请查看会话";
       }
       if (confirming === r.name) {
         note = "解除后不再收件，原会话会保留。";
@@ -54,7 +59,7 @@ function paint() {
         button("取消", "cancel");
       } else {
         button("会话", "open", "primary", !r.hasSession);
-        button(r.paused ? "恢复" : "暂停", r.paused ? "resume" : "pause", "", !r.hasSession);
+        button(r.paused ? "恢复" : "暂停", r.paused ? "resume" : "pause");
         button("解除", "ask", "small");
       }
     } else {

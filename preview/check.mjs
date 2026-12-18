@@ -40,22 +40,27 @@ try {
   board.handlers.onReady();
   assert.equal(board.handlers.receivesGroup("five", false), false);
   receive("dm", "未配对");
-  for (const name of ids) receive(name, board.act("code", name));
-  await wait(rows => rows.every(r => r.state === "ready"));
-  const before = ids.map(name => board.session(name));
-  assert.equal(new Set(before).size, 3);
-  console.log("3 independent bindings ready");
+  receive("four", board.act("code", "four"));
+  await wait(rows => rows[1].state === "ready");
+  assert.ok(!board.session("four"));
   receive("five", "普通消息", { mentioned: false });
   receive("other", "其他群");
+  const expected = ["D71", "A72", "B73"];
+  const a = receive("four", "只回复 " + expected[1]);
+  receive("dm", board.act("code", "dm"));
+  receive("five", board.act("code", "five"));
   board.act("pause", "dm");
   receive("dm", "暂停");
   board.act("resume", "dm");
-  assert.equal(board.snapshot().rooms.every(r => !r.received), true);
+  assert.deepEqual(board.snapshot().rooms.map(r => r.received), [0, 1, 0]);
   board.handlers.onPermission({ kind: "group", openid: "five", allow: false });
-  const expected = ["D71", "A72", "B73"];
-  const events = ids.map((name, i) => receive(name, "只回复 " + expected[i]));
+  const events = ids.map((name, i) => i === 1 ? a : receive(name, "只回复 " + expected[i]));
+  assert.equal(board.snapshot().rooms[2].queued, 1);
   board.handlers.onMessage(events[2]);
-  await wait(() => replies.length >= 3);
+  await wait(rows => replies.length >= 3 && rows.every(r => r.hasSession));
+  const before = ids.map(name => board.session(name));
+  assert.equal(new Set(before).size, 3);
+  console.log("3 independent bindings ready");
   for (const [i, name] of ids.entries()) {
     const r = replies.find(p => p.openid === name);
     assert.ok(r && r.msgId === events[i].messageId && r.content.trim() === expected[i]);
@@ -65,6 +70,17 @@ try {
   assert.notEqual(board.session("four"), before[1]);
   assert.equal(board.session("dm"), before[0]);
   assert.equal(board.session("five"), before[2]);
+  const rotated = board.session("four");
+  assert.equal(board.snapshot().rooms[1].changed, true);
+  board.act("viewed", "four");
+  const unexpected = board.act.bind(board, "code", "five");
+  assert.throws(unexpected);
+  board.handlers.onError();
+  receive("four", "/new");
+  board.handlers.onReady();
+  await wait(rows => rows.every(r => r.state === "ready"));
+  assert.equal(board.session("four"), rotated);
+  assert.equal(board.snapshot().rooms[1].changed, false);
   board.handlers.onPermission({ kind: "group", openid: "five", allow: false });
   board.handlers.onPermission({ kind: "c2c", openid: "five", removed: true });
   assert.equal(board.session("five"), before[2]);
@@ -74,9 +90,15 @@ try {
   assert.ok(!board.session("five"));
   assert.ok(board.session("four"));
   assert.equal(board.session("dm"), before[0]);
+  receive("five", board.act("code", "five"));
+  await wait(rows => rows.every(r => r.state === "ready"));
+  assert.ok(!board.session("five"));
+  assert.equal(board.session("four"), rotated);
+  assert.equal(board.session("dm"), before[0]);
   assert.equal(replies.length, 3);
   console.log(JSON.stringify({ mode: "simulated_qq", model: pg.model, sendsToQQ: 0,
-    matched: 3, distinct: 3, rotated: 1, deniedAfterRemoval: true }));
+    matched: 3, distinct: 3, rotated: 1, reconnect: true, deniedAfterRemoval: true,
+    freshRejoin: true }));
 } finally {
   await board?.close();
   await pg?.close();
