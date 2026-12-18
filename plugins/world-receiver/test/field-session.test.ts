@@ -183,3 +183,12 @@ it("requires a one-shot credential-time check before a field reply can count", a
     ),
   ).rejects.toThrow();
 });
+
+it("names only fixed failure counters, without surfacing conversation text", () => {
+  expect(lab.workerFailure({ replied: 1, arbitrary: 1, task_failed: 0 })).toBeUndefined();
+  expect(lab.workerFailure({ task_completed: 1, reply_unconfirmed: 1 })).toBe("reply_unconfirmed");
+  expect(lab.workerFailure({ input_expired: 1 })).toBe("input_expired");
+});
+it("requires a separate opt-in for a provider replay", async () => {
+  await expect(lab.providerReplay({})).rejects.toThrow("field_check_failed");
+});

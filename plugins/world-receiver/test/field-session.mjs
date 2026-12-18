@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { body, delegatedModel, report, share } from "./delegated-model.mjs";
+import { fieldModel, sample } from "./field-model.mjs";
 import { qqFieldWire } from "./qq-field-wire.mjs";
 
 const rooms = ["a", "b", "dm"];
@@ -140,6 +141,21 @@ async function trace(history, session, turns, tools = []) {
   check(!log.some((m) => m?.role === "user" && /\/(?:pair|confirm) /.test(m.text)));
 }
 
+export function workerFailure(counts) {
+  return [
+    "task_failed",
+    "task_timeout",
+    "reply_unconfirmed",
+    "reply_check_failed",
+    "incomplete_task",
+    "input_expired",
+    "completed_without_reply",
+    "reply_not_available",
+    "unsafe_session",
+    "session_busy",
+  ].find((reason) => counts[reason] > 0);
+}
+
 export async function fieldSession({
   world,
   trigger,
@@ -149,6 +165,7 @@ export async function fieldSession({
   dial,
   op,
   mode,
+  provider,
   plain = false,
   progress = () => {},
   signal,
@@ -191,10 +208,11 @@ export async function fieldSession({
       ...(name === "b" && { send: true, sendMedia: true }),
     };
   });
-  const sha256 = createHash("sha256").update(body).digest("hex");
+  const source = provider === undefined ? body : sample;
+  const sha256 = createHash("sha256").update(source).digest("hex");
   const stats = {
     mode,
-    model: "loopback",
+    model: provider === undefined ? "loopback" : "provider",
     plain,
     controls: {},
     steps: 0,
@@ -244,7 +262,7 @@ export async function fieldSession({
       },
       async prepareMedia(kind, id, file, live) {
         check(current() && step === "report" && active.seen && !stats.uploads && live());
-        check(file.data.equals(Buffer.from(body)));
+        check(file.data.equals(Buffer.from(source)));
         stats.uploads++;
         const commit = await client.prepareMedia(kind, id, file, () => current() && live());
         return async (fresh) => {
@@ -335,14 +353,8 @@ export async function fieldSession({
       for (const row of rows) {
         const room = rooms.find((r) => row.scope === "qq1/" + r);
         check(room && !result[room]);
-        const counts = row.activity.counts;
-        if (
-          counts.task_failed ||
-          counts.task_timeout ||
-          counts.reply_unconfirmed ||
-          counts.reply_check_failed
-        )
-          fail("worker_failed");
+        const reason = workerFailure(row.activity.counts);
+        if (reason) fail(reason);
         result[room] = row;
       }
       return result;
@@ -522,14 +534,19 @@ export async function fieldSession({
     }
   }
   try {
-    await delegatedModel((options, modelCheck) =>
+    const exercise = (options, modelCheck) =>
       agentLab(
         world,
         trigger,
         (lab) => host(world, { appId, alias: "qq1", channels }, (ctx) => run(lab, ctx, modelCheck)),
         { ...options, delegated: true, pairedServer: true },
-      ),
-    );
+      );
+    if (provider === undefined) await delegatedModel(exercise);
+    else
+      stats.usage = await fieldModel(
+        { ...provider, interactive: mode === "live", signal, progress },
+        exercise,
+      );
     return { ...stats, sessions: 5, tasks: 9, toolCalls: 4 };
   } catch {
     progress({ step, state: "failed", reason: failure ?? "check" });
@@ -540,6 +557,16 @@ export async function fieldSession({
 // Explicit in-memory replay using QQ's normalizer. No live adapter, target or
 // operator callback can be passed into this entry point.
 export async function mockFieldSession({ world, trigger, progress, signal }) {
+  return simulatedPlatform({ world, trigger, progress, signal });
+}
+
+// Explicitly opt in to a configured model. Targets and uploads remain local.
+export async function providerReplay({ world, trigger, provider, progress, signal }) {
+  check(provider && typeof provider === "object");
+  return simulatedPlatform({ world, trigger, provider, progress, signal });
+}
+
+async function simulatedPlatform({ world, trigger, provider, progress, signal }) {
   const { normalizeDispatch } = await import(
     pathToFileURL(resolve(trigger, "library/messaging/dist/qq-api.js")).href
   );
@@ -566,7 +593,9 @@ export async function mockFieldSession({ world, trigger, progress, signal }) {
     async prepareMedia(kind, id, file, live) {
       check(kind === "group" && id === targets.b.openid && live());
       check(
-        file.name === "report.txt" && file.kind === "file" && file.data.equals(Buffer.from(body)),
+        file.name === "report.txt" &&
+          file.kind === "file" &&
+          file.data.equals(Buffer.from(provider === undefined ? body : sample)),
       );
       return async (fresh) => check(fresh());
     },
@@ -577,6 +606,7 @@ export async function mockFieldSession({ world, trigger, progress, signal }) {
     appId: "12345",
     targets,
     mode: "mock",
+    provider,
     plain: true,
     progress,
     signal,
