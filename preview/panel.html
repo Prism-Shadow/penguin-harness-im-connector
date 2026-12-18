@@ -2,44 +2,39 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'">
 <title>Penguin · QQ 试用</title>
-<style>
-*{box-sizing:border-box}body{margin:0;color:#1b2d38;background:#f5f7f9;font:13px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif}
-aside{width:306px;background:#f6f8fa;position:fixed;inset:0 0 0 auto;border-left:1px solid #dfe5e9;display:flex;flex-direction:column}
-header{padding:23px 18px 15px;background:white;border-bottom:1px solid #e1e6eb}
-.row{display:flex;align-items:center;gap:9px}h1,h2,p{margin:0}h1{font-size:17px;letter-spacing:.1px}h2{font-size:14px}p{color:#566b78}
-header p{margin-top:7px;font-size:12px}svg{display:block;color:#0d7969}#live{margin-left:auto;color:#7c5a20;font-size:12px;display:flex;align-items:center;gap:5px}
-#live::before{content:"";width:7px;height:7px;border-radius:7px;background:currentColor}#live.on{color:#0c7c63}
-main{padding:17px 16px;overflow:auto;flex:1}#banner{padding:10px 12px;background:#fff1db;color:#795625;border-radius:8px;margin-bottom:12px}
-.kicker{font-weight:600;color:#4c606f;font-size:12px;justify-content:space-between;margin:0 1px 10px}
-#count{font-variant-numeric:tabular-nums;color:#096656}
-article{background:white;border:1px solid #dfe5e9;border-radius:11px;margin:0 0 10px;padding:13px 14px;box-shadow:0 1px 2px #17262f04}
-article p{font-size:12px;margin:5px 0 10px;min-height:18px;word-break:break-word}
-article span{margin-left:auto;font-size:12px;color:#627785}
-article.active{border-color:#acdacf}article.active span{color:#127260}
-button{border:1px solid #d5dee3;border-radius:7px;background:#fff;color:#294451;font:inherit;line-height:1.5;padding:6px 10px;cursor:pointer;white-space:nowrap}
-button:hover{background:#eef2f6}button.primary{background:#126e61;color:#fff;border:1px solid #126e61;flex:1}
-button.primary:hover{background:#095e52}button.small{color:#89433b;border:0;padding:6px 4px;background:transparent}
-button:disabled{cursor:default;opacity:.45}button:focus-visible{outline:2px solid #2862c9;outline-offset:1px}
-.help{padding:7px 3px 0;color:#476170;font-size:12px}.help p{margin-top:5px}.help b{color:#263b46}
-footer{border-top:1px solid #dfe5e9;padding:13px 18px 16px;background:white}footer p{font-size:12px;margin-top:7px}footer button{width:100%}
-@media(max-height:750px){header{padding:14px 16px 10px}main{padding:11px 14px}article{padding:9px 12px;margin-bottom:8px}article p{margin:4px 0 7px}footer{padding:9px 16px}}
-</style>
+<link rel="stylesheet" href="panel.css">
 </head>
 <body>
+<svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="chat" viewBox="0 0 24 24"><path d="M21 12V7a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v13l5-3h9a4 4 0 0 0 4-4Z"/><path d="M7.5 8.5h9m-9 4h5"/></symbol>
+  <symbol id="users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1a6.5 5 0 0 1 13 0v1M16 5a3.3 3.3 0 0 1 0 6.3M18 14c2.2.7 3.5 2.2 3.5 4.6V20"/></symbol>
+  <symbol id="person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a7 5 0 0 1 14 0v1"/></symbol>
+  <symbol id="copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="12" rx="2"/><path d="M5.5 15A2.5 2.5 0 0 1 3 12.5v-7A2.5 2.5 0 0 1 5.5 3h7A2.5 2.5 0 0 1 15 5.5"/></symbol>
+  <symbol id="side" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16"/></symbol>
+  <symbol id="ok" viewBox="0 0 24 24"><path d="m5 12 5 5 9-10"/></symbol>
+  <symbol id="monitor" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></symbol>
+  <symbol id="go" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+  <symbol id="hint" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></symbol>
+</svg>
 <aside>
-<header>
-<div class="row"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" width="23" height="23" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M20 14a4 4 0 0 1-4 4H9l-5 3v-3a3 3 0 0 1-2-3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z"/><path d="M6 9h10M6 13h6"/></svg><h1>QQ 试用</h1><span id="live">正在连接</span></div>
-<p id="model">正在启动独立项目…</p>
-</header>
-<main>
-<p id="banner" role="status" hidden></p>
-<div class="row kicker">会话配对 <span id="count">0 / 3</span></div>
-<div id="rooms"></div>
-<div class="help"><b>怎么开始</b><p>复制口令后，在对应的 QQ 会话粘贴发送。进群先选中 @阿卡林酱。配对完成后再发问题。</p>
-<p>口令 5 分钟有效。各处记录分开，群内只回复 @。配对人可发 /new 重开当前会话。</p></div>
-</main>
-<footer><button id="local">打开本地试聊</button><p>在 Penguin 输入不会发往 QQ。关闭窗口会断开连接，重新打开需重新配对。</p></footer>
-</aside>
-</body></html>
+  <header>
+    <div class="row title"><button id="fold" class="icon" title="收起 QQ 面板" aria-label="收起 QQ 面板"><svg><use href="#side"/></svg></button><h1>QQ 接入</h1><span id="live">连接中</span></div>
+    <div class="row account"><div class="avatar"><svg><use href="#chat"/></svg></div>
+      <div><h2>阿卡林酱</h2><p id="model">正在载入模型</p></div>
+    </div>
+  </header>
+  <main>
+    <p id="banner" role="status" hidden></p>
+    <div class="row section">消息来源<span id="count">0 / 3 已启用</span></div>
+    <div id="rooms"></div>
+    <div class="guide"><div class="row"><svg><use href="#hint"/></svg><b>首次配对</b></div>
+      <p>复制口令，发到对应的 QQ 会话。群聊请先选中 <strong>@阿卡林酱</strong>。看到“已配对”后再开始聊天。</p>
+      <p>口令有效期 5 分钟。每处独立记忆，配对人发送 <code>/new</code> 可重开当前会话。</p>
+    </div>
+  </main>
+  <footer><button id="local"><svg><use href="#monitor"/></svg>本地试聊<svg class="end"><use href="#go"/></svg></button>
+    <p>本地输入不会发到 QQ。退出后断开连接，下次需重新配对。</p>
+  </footer>
+</aside></body></html>

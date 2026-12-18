@@ -11,7 +11,7 @@ async function start() {
   process.once("disconnect", () => app.quit());
   await app.whenReady();
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
-  const rail = 306;
+  let rail = 306;
   const win = new BrowserWindow({
     width: Math.min(1580, width - 26), height: Math.min(990, height - 26),
     minWidth: Math.min(1024, width - 26), minHeight: Math.min(660, height - 26),
@@ -53,6 +53,10 @@ async function start() {
   ipcMain.on("qq-preview", (e, cmd, name) => {
     if (e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame ||
         e.senderFrame.url !== pathToFileURL(page).href) return;
+    if (cmd === "fold" || cmd === "expand") {
+      rail = cmd === "fold" ? 46 : 306;
+      return size();
+    }
     if (["local", "open", "code", "remove", "pause", "resume"].includes(cmd)) tell(cmd, name);
   });
   const show = (p) => { if (!win.isDestroyed()) win.webContents.send("state", p) };

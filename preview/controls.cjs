@@ -1,6 +1,14 @@
 const { ipcRenderer } = require("electron");
 const $ = id => document.getElementById(id);
 const act = (cmd, name) => ipcRenderer.send("qq-preview", cmd, name);
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const use = document.createElementNS(svg.namespaceURI, "use");
+  use.setAttribute("href", "#" + name);
+  svg.setAttribute("aria-hidden", "true");
+  svg.append(use);
+  return svg;
+}
 let status, confirming = "", copied = "";
 function make(tag, text, cls) {
   const el = document.createElement(tag);
@@ -12,13 +20,16 @@ function paint() {
   if (!status) return;
   $("live").textContent = status.online ? "网关在线" : "未连接";
   $("live").className = status.online ? "on" : "";
-  $("model").textContent = "阿卡林酱  ·  " + status.model;
-  $("count").textContent = status.rooms.filter(r => r.state === "ready" && !r.paused).length + " / 3";
+  $("model").textContent = status.model;
+  $("count").textContent = status.rooms.filter(r => status.online && r.state === "ready" && !r.paused).length + " / 3 已启用";
   $("rooms").replaceChildren(...status.rooms.map(r => {
     const card = make("article"), top = make("div", null, "row"), bar = make("div", null, "row");
     const waiting = r.waiting && Date.now() < r.until;
     const button = (text, cmd, cls = "", disabled = false) => {
       const el = make("button", text, cls);
+      if (cmd === "code") el.prepend(icon(waiting && copied === r.name ? "ok" : "copy"));
+      if (cmd === "open") el.append(icon("go"));
+      el.setAttribute("aria-label", r.label + " · " + text);
       el.disabled = disabled;
       el.onclick = () => {
         if (cmd === "ask") { confirming = r.name; return paint() }
@@ -28,23 +39,27 @@ function paint() {
       };
       bar.append(el);
     };
-    let title = "未配对", note = r.name === "dm" ? "私聊阿卡林酱，直接粘贴口令" : "群内先 @阿卡林酱，再粘贴口令";
+    let title = "未配对", note = r.name === "dm" ? "直接对话，回复仅送回这个私聊" : "仅回应点名，回复留在本群";
     if (r.paired) {
       title = r.paused ? "已暂停" : r.state === "starting" ? "正在配对" : r.state === "checking" ? "检查中" : status.online ? "已配对" : "已离线";
       if (r.state === "ready" && !r.paused && status.online) card.className = "active";
       note = r.hasSession ? "已接收 " + r.received + " 条 · 已回复 " + r.replies + " 条 · 会话 " + r.version : "正在创建独立会话…";
-      if (r.issue) note = r.issue === "unconfirmed" ? "未确认回复成功，未自动重发" : "有消息未完成，请查看会话";
+      if (r.issue) {
+        card.classList.add("warn");
+        note = r.issue === "unconfirmed" ? "未确认回复成功，未自动重发" : "有消息未完成，请查看会话";
+      }
       if (confirming === r.name) {
         note = "解除后不再收件，原会话会保留。";
         button("确认解除", "remove", "primary");
         button("取消", "cancel");
       } else {
-        button("查看", "open", "primary", !r.hasSession);
+        button("会话", "open", "primary", !r.hasSession);
         button(r.paused ? "恢复" : "暂停", r.paused ? "resume" : "pause", "", !r.hasSession);
         button("解除", "ask", "small");
       }
     } else {
       if (waiting) {
+        card.className = "pending";
         title = "待发送";
         const clock = make("span");
         clock.dataset.expires = String(r.until);
@@ -52,9 +67,9 @@ function paint() {
         note = copied === r.name ? "已复制，请在对应会话发送" : "等待口令，重新复制会使旧口令失效";
       }
       if (r.state === "failed") { title = "未完成"; note = "配对未完成，请重新复制口令" }
-      button(waiting ? "重新复制口令" : "复制配对口令", "code", "primary", !status.online);
+      button(waiting ? "换一个口令" : "复制配对口令", "code", "primary", !status.online);
     }
-    top.prepend(make("h2", r.label));
+    top.prepend(icon(r.name === "dm" ? "person" : "users"), make("h2", r.label));
     top.append(make("span", title));
     card.append(top, make("p", note), bar);
     return card;
@@ -70,6 +85,13 @@ function tick() {
 }
 window.addEventListener("DOMContentLoaded", () => {
   $("local").onclick = () => act("local");
+  $("fold").onclick = () => {
+    const collapsed = document.body.classList.toggle("folded");
+    const label = collapsed ? "展开 QQ 面板" : "收起 QQ 面板";
+    $("fold").title = label;
+    $("fold").setAttribute("aria-label", label);
+    act(collapsed ? "fold" : "expand");
+  };
   setInterval(tick, 1000);
 });
 ipcRenderer.on("state", (_, p) => {
