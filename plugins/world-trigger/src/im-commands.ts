@@ -127,6 +127,7 @@ export function registerIM(
       let server: ReturnType<typeof controls> | undefined;
       try {
         unlock = workerLock(resolve(o.db));
+        hooks.recover();
         life = lifetime();
         server = controls(
           worker,

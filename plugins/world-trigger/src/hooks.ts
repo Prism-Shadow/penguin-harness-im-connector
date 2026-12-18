@@ -1,5 +1,14 @@
 import type { DatabaseSync } from "node:sqlite";
 import { IdentityStore } from "./identity.js";
+import {
+  initRecovery,
+  recordReceipt,
+  ackReceipt,
+  markInterrupted,
+  recoveryStatus,
+  type RecoveryLive,
+} from "./recovery.js";
+import type { Pending } from "./accounts.js";
 import { Accounts } from "./accounts.js";
 import { randomUUID } from "node:crypto";
 import { check, identifier } from "./delivery.js";
@@ -92,6 +101,7 @@ export class Hooks {
           CREATE TABLE IF NOT EXISTS rotations (
             event TEXT PRIMARY KEY,hook TEXT NOT NULL,state TEXT NOT NULL,result TEXT);
         `);
+        initRecovery(this.db);
       });
       this.identity = new IdentityStore(this.db, {
         list: () => this.list(),
@@ -109,6 +119,18 @@ export class Hooks {
       this.db.close();
       throw e;
     }
+  }
+  recover() {
+    this.change(() => markInterrupted(this.db));
+  }
+  received(event: string, sources: readonly (Hook | Pending)[]) {
+    this.change(() => recordReceipt(this.db, event, sources));
+  }
+  acknowledged(event: string, sources: readonly (Hook | Pending)[]) {
+    this.change(() => ackReceipt(this.db, event, sources));
+  }
+  recovery(live: RecoveryLive) {
+    return recoveryStatus(this.db, live);
   }
   close() {
     this.db.close();
@@ -290,14 +312,20 @@ export class Hooks {
   }
   // Mark before sending. A crash or ambiguous transport result must never
   // cause a second Task or an automatic retry of the same reply.
-  finish(h: Hook, event: string, success: boolean, permit = success) {
+  finish(h: Hook, event: string, success: boolean, permit = success, interrupted = false) {
     return this.change(() => {
       const changed = this.db
         .prepare(
           "UPDATE runs SET state=? WHERE hook=? AND event=? AND version=? AND state='started'",
         )
-        .run(success ? "completed" : "failed", h.id, event, h.version).changes;
+        .run(
+          interrupted ? "interrupted" : success ? "completed" : "failed",
+          h.id,
+          event,
+          h.version,
+        ).changes;
       if (
+        interrupted ||
         !changed ||
         !success ||
         !permit ||

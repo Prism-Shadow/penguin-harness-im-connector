@@ -6,6 +6,7 @@ import type { Worker } from "./worker.js";
 import type { AccountEdit } from "./accounts.js";
 
 export type Request =
+  | { op: "binding.health" }
   | ({ op: "identity.begin" } & PairRequest)
   | { op: "identity.ls" | "identity.pending" }
   | { op: "identity.confirm"; id: string; sender: string }
@@ -107,6 +108,9 @@ export function controls(
         "unexpected_option",
       );
     switch (p.op) {
+      case "binding.health":
+        only();
+        return worker.recovery();
       case "identity.begin":
         only("name", "role", "targets", "version", "sender");
         return manager.beginPair(p);
@@ -226,7 +230,8 @@ export function controls(
       const input = JSON.parse(Buffer.concat(parts).toString());
       if (!tool)
         check(
-          (typeof input?.op === "string" && input.op.startsWith("identity.")) === owner,
+          (typeof input?.op === "string" &&
+            (input.op.startsWith("identity.") || input.op === "binding.health")) === owner,
           "unknown_operation",
         );
       if (!tool)
@@ -280,13 +285,14 @@ export async function request(
         input.emit !== undefined ||
         input.markdown !== undefined ||
         input.split !== undefined));
-  const path = input.op.startsWith("identity.")
-    ? "/v4/hook"
-    : input.op.startsWith("account.")
-      ? "/v3/hook"
-      : v2
-        ? "/v2/hook"
-        : "/im/hook";
+  const path =
+    input.op.startsWith("identity.") || input.op === "binding.health"
+      ? "/v4/hook"
+      : input.op.startsWith("account.")
+        ? "/v3/hook"
+        : v2
+          ? "/v2/hook"
+          : "/im/hook";
   const res = await fetch("http://127.0.0.1:" + port + path, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: "Bearer " + token },

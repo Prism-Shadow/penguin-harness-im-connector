@@ -60,6 +60,10 @@ test("identity requires the v4 owner, the selected QQ sender, a current binding 
       expect((await post(path, admin, begin)).ok).toBe(false);
     expect((await post("/v4/hook", admin, { op: "rm", name: "a", version: 1 })).ok).toBe(false);
     expect(await request({ op: "identity.pending" }, port, admin)).toEqual([]);
+    const health = await request({ op: "binding.health" }, port, admin);
+    expect(health).toMatchObject({ exclusiveScope: "worker", state: "unavailable" });
+    expect(JSON.stringify(health)).not.toContain(h.scope);
+    expect((await post("/v4/hook", agent, { op: "binding.health" })).status).toBe(403);
     const issued = (await request(begin, port, admin)) as { id: string; code: string };
     const e = {
       key,

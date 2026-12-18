@@ -58,6 +58,15 @@ export class Worker {
     return this.manager.hooks;
   }
 
+  recovery() {
+    return this.hooks.recovery({
+      exclusive: !this.stopped,
+      subscribed: (key, on, origin) => {
+        const f = this.feeds.get(key + ":" + on);
+        return !!f && f.until > this.now() && (!origin || f.origin) && !this.stopped;
+      },
+    });
+  }
   private remember(h: Hook, e: Input) {
     const slot = h.id + ":" + h.version;
     const list = this.observed.get(slot) ?? [];
@@ -335,7 +344,7 @@ export class Worker {
         failure = "reply_unconfirmed";
         await publish(result.text, true);
       }
-      this.hooks.finish(h, e.eventId, !!fresh, false);
+      this.hooks.finish(h, e.eventId, !!fresh, false, !fresh || this.stopped);
       if (sent || a?.sent) return;
       if (a?.grants.replying) this.record("agent_reply_unconfirmed", h);
       else if (!fresh) this.record("input_expired", h);
@@ -346,7 +355,7 @@ export class Worker {
       accepting = false;
       failed = true;
       await tail;
-      this.hooks.finish(h, e.eventId, false);
+      this.hooks.finish(h, e.eventId, false, false, this.stopped);
       if (
         failure === "task_failed" &&
         err instanceof Error &&
@@ -396,6 +405,14 @@ export class Worker {
     // queued turn. An observer's copy cannot invoke the Task Hook a second time.
     const e = busy ? pending[1] : head;
     if (!e) return;
+    const rotate = !e.control && this.resolveCommand(e.text) === "hook.rotate.current";
+    if (busy && !e.control && !rotate) return;
+    const sources = group.filter((h) => admitted(h, e));
+    this.hooks.received(e.eventId, sources);
+    const acknowledge = async () => {
+      await this.ack(f, e);
+      this.hooks.acknowledged(e.eventId, sources);
+    };
     if (e.control) {
       // Never allow a challenge, including malformed or stale proof, to
       // provision a Session, enter a prompt, or appear in observations.
@@ -403,15 +420,14 @@ export class Worker {
         const ok = this.hooks.identity.accept(this.manager.lease, e);
         this.audit(ok ? "pair_verified" : "pair_refused");
       } else this.audit("control_refused");
-      await this.ack(f, e);
+      await acknowledge();
       return;
     }
-    if (this.resolveCommand(e.text) === "hook.rotate.current") {
+    if (rotate) {
       await this.control(f, e);
-      await this.ack(f, e);
+      await acknowledge();
       return;
     }
-    if (busy) return;
     const work = async () => {
       if (!e.self) {
         // Provision in the same delivery, before resolving the Task list.
@@ -440,7 +456,7 @@ export class Worker {
         }
         await Promise.all(tasks);
       }
-      await this.ack(f, e);
+      await acknowledge();
     };
     this.busy.set(f.subscription, {
       deliveryId: e.deliveryId,
