@@ -29,7 +29,7 @@ node scripts/build.mjs ../im-preview
 
 构建只安装依赖并编译。不会连接 QQ 或切换日用账号。`receiver/dist/index.js` 是插件入口，`receiver/runtime/node_modules/world/src/cli.mjs` 是随包提供的 CLI。宿主与 Worker 分别使用同一目录中的 `penguin/packages/server/dist/index.js` 与 `penguin/packages/cli/dist/penguin.js`。请保留整个目录，Penguin 依赖工作区，无法只复制入口脚本。
 
-本地安装统一使用 `world` 依赖键。World 从固定提交打成本地包，按锁文件安装并验证运行协议和 Silk 编码器。`installed.json` 记录来源、Connector 提交和插件树、包摘要及关键文件的摘要。它用于本地一致性检查，不能验证来源可信度，不能替代签名。构建中断时请选新的输出目录。请勿上传安装目录、私有包或账号配置。
+本地安装统一使用 `world` 依赖键。World 从固定提交打成本地包，按锁文件安装并验证运行协议和 Silk 编码器。`installed.json` 记录来源、Connector 提交和插件树、包摘要及关键文件的摘要。检查还包括验收脚本、它们导入的消息库、Core 构建和相关源码。请使用生成安装目录时的 Connector 版本验收，旧清单无法覆盖新增文件。它用于本地一致性检查，不能验证来源可信度，不能替代签名。构建中断时请选新的输出目录。请勿上传安装目录、私有包或账号配置。
 
 ## 在本地验收同一份安装
 

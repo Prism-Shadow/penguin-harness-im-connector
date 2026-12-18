@@ -20,10 +20,7 @@ function manifests(root) {
   assert.match(commit, /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)
   assert.match(tree, /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)
   assert.equal(commit.length, tree.length, 'invalid connector identity')
-  assert.ok(
-    Number.isSafeInteger(modules) && modules > 0,
-    'invalid module count',
-  )
+  assert.ok(Number.isSafeInteger(modules) && modules > 0, 'invalid module count')
   return { versions, connector }
 }
 
@@ -120,12 +117,26 @@ function inventory(root) {
     'receiver/runtime/node_modules/silk-wasm',
     'penguin/packages/cli/dist',
     'penguin/packages/server/dist',
+    // The joint tests also execute workspace imports through tsx and the
+    // built messaging transport. Include the fixtures themselves in the seal.
+    'penguin/packages/core/dist',
+    'penguin/packages/hmr/src',
+    'penguin/packages/server/src/ifaces.json',
+    'penguin/library/messaging/dist',
+    'penguin/plugins/world-receiver/src',
+    'penguin/plugins/world-receiver/test',
   ])
     record(path)
   for (const file of [
     'receiver/dist/index.js',
     'penguin/packages/cli/dist/penguin.js',
     'penguin/packages/server/dist/index.js',
+    'penguin/packages/core/dist/index.js',
+    'penguin/packages/hmr/src/resources.ts',
+    'penguin/packages/server/src/ifaces.json',
+    'penguin/library/messaging/dist/qq-api.js',
+    'penguin/plugins/world-receiver/src/runtime.ts',
+    'penguin/plugins/world-receiver/test/qq-host.mjs',
     world + '/package.json',
     world + '/src/cli.mjs',
   ])

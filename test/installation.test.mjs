@@ -26,6 +26,12 @@ function fixture(t, slot = 'world') {
     'receiver/runtime/node_modules/' + slot + '/src/runtime.mjs',
     'penguin/packages/server/dist/index.js',
     'penguin/packages/cli/dist/penguin.js',
+    'penguin/packages/core/dist/index.js',
+    'penguin/packages/hmr/src/resources.ts',
+    'penguin/packages/server/src/ifaces.json',
+    'penguin/library/messaging/dist/qq-api.js',
+    'penguin/plugins/world-receiver/src/runtime.ts',
+    'penguin/plugins/world-receiver/test/qq-host.mjs',
   ])
     put(path)
   put('receiver/runtime/package.json', {
@@ -53,12 +59,32 @@ test('an incomplete or incompatible install never passes preflight', (t) => {
 test('detect changes outside the bin entry as well as additional files', (t) => {
   const { root, stamp, put } = fixture(t)
   put('installed.json', stamp)
-  assert.equal(verify(root).files, 12)
+  assert.equal(verify(root).files, 18)
   const runtime = 'receiver/runtime/node_modules/world/src/runtime.mjs'
   put(runtime, 'changed')
   assert.throws(() => verify(root), /installation changed/)
   put(runtime)
   put('penguin/packages/cli/dist/extra.js')
+  assert.throws(() => verify(root), /installation changed/)
+})
+
+test('offline verification checks its own fixtures and loaded transport', (t) => {
+  const { root, stamp, put } = fixture(t)
+  put('installed.json', stamp)
+  for (const path of [
+    'penguin/packages/core/dist/index.js',
+    'penguin/packages/hmr/src/resources.ts',
+    'penguin/packages/server/src/ifaces.json',
+    'penguin/library/messaging/dist/qq-api.js',
+    'penguin/plugins/world-receiver/src/runtime.ts',
+    'penguin/plugins/world-receiver/test/qq-host.mjs',
+  ]) {
+    put(path, 'edited')
+    assert.throws(() => verify(root), /installation changed/)
+    put(path)
+    verify(root)
+  }
+  put('penguin/plugins/world-receiver/test/unrecorded.mjs')
   assert.throws(() => verify(root), /installation changed/)
 })
 
