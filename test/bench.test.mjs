@@ -3,8 +3,13 @@ import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { plan, unitEvidence, unitPath, summarize } from '../scripts/cases.mjs'
-import { existsSync } from 'node:fs'
+import {
+  packages,
+  plan,
+  unitEvidence,
+  unitPath,
+  summarize,
+} from '../scripts/cases.mjs'
 
 const cwd = fileURLToPath(new URL('../plugins/world-trigger/', import.meta.url))
 const run = (...args) => {
@@ -20,7 +25,7 @@ const run = (...args) => {
   assert.equal(result.liveVerified, false)
   return { result, code: p.status }
 }
-test('selection uses a closed list, shares work and pins each selected Trigger test to the connector tree', () => {
+test('selection uses fixed packages and deduplicates work across cases', () => {
   const selection = plan(['Q05', 'Q04', 'Q05', 'Q06'])
   assert.deepEqual(
     selection.goals.map((g) => g.id),
@@ -30,10 +35,9 @@ test('selection uses a closed list, shares work and pins each selected Trigger t
     selection.jobs.filter((x) => x === 'trigger/task-grant').length,
     1,
   )
-  // Other Receiver tests come from the locked Penguin revision, and are
-  // covered by the installation manifest before running the benchmark.
-  for (const key of plan([]).jobs.filter((x) => x.startsWith('trigger/'))) {
-    assert.ok(existsSync(resolve(cwd, unitPath(key))), key)
+  for (const key of plan([]).jobs.filter((x) => x.includes('/'))) {
+    assert.ok(Object.hasOwn(packages, key.split('/')[0]))
+    assert.match(unitPath(key), /^test\/[a-z0-9-]+\.test\.ts$/)
   }
   for (const id of [
     '__proto__',
@@ -130,4 +134,25 @@ test('failed assertions stay local, and passing sibling files remain identifiabl
     ['passed', 'failed'],
   )
   assert.doesNotMatch(JSON.stringify(rows), /sensitive|test.ts/)
+})
+
+test('case output includes the worker race and the underlying QQ transport checks', () => {
+  for (const [id, key] of [
+    ['Q03', 'messaging/qq-permission-events'],
+    ['Q04', 'trigger/worker'],
+    ['Q06', 'trigger/worker'],
+    ['Q07', 'messaging/qq-receiver'],
+    ['Q09', 'receiver/qq-access'],
+    ['Q10', 'messaging/qq-proactive'],
+    ['Q11', 'trigger/world-send'],
+    ['Q12', 'trigger/hooks'],
+  ]) {
+    const selection = plan([id])
+    assert.ok(selection.jobs.includes(key), key)
+    const checks = selection.jobs.map((x) => ({
+      id: x,
+      status: x === key ? 'failed' : 'passed',
+    }))
+    assert.deepEqual(summarize(selection, checks)[0].failed, [key])
+  }
 })

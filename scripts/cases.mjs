@@ -2,17 +2,25 @@
 import { suites } from './suites.mjs'
 import { resolve } from 'node:path'
 
+export const packages = {
+  trigger: 'plugins/world-trigger',
+  receiver: 'plugins/world-receiver',
+  messaging: 'library/messaging',
+}
 export const cases = {
   Q01: [
     '宿主启停与独占接管',
     'managed',
     'trigger/qq-health',
+    'trigger/preflight',
+    'receiver/qq',
     'receiver/hook-host',
   ],
   Q02: [
     '首次分配和账号隔离',
     'account-agent',
     'account-isolation',
+    'trigger/accounts',
     'field-replay',
   ],
   Q03: [
@@ -21,11 +29,14 @@ export const cases = {
     'field-replay',
     'receiver/field-session',
     'receiver/qq-field-wire',
+    'messaging/qq-receiver',
+    'messaging/qq-permission-events',
   ],
   Q04: [
     '可信身份和重开权限',
     'trigger/identity',
     'trigger/identity-control',
+    'trigger/worker',
     'trigger/grant-upgrade',
     'trigger/pairing-worker',
     'trigger/queued-authority',
@@ -43,17 +54,19 @@ export const cases = {
     '共享后回复原处与单群重开',
     'field-replay',
     'trigger/history',
+    'trigger/worker',
     'trigger/pairing-worker',
     'trigger/task-grant',
     'receiver/field-session',
   ],
-  Q07: ['入站附件和转写缺失', 'qq-voice', 'qq', 'receiver/qq'],
+  Q07: ['入站附件和转写缺失', 'qq-voice', 'qq', 'messaging/qq-receiver'],
   Q08: [
     '报告生成与限定投递',
     'field-replay',
     'trigger/artifacts',
     'trigger/delegation',
     'trigger/report-pdf',
+    'messaging/qq-proactive',
   ],
   Q09: [
     '文件替换、重复与撤权',
@@ -61,14 +74,28 @@ export const cases = {
     'trigger/artifacts',
     'trigger/delegation',
     'trigger/queued-authority',
+    'receiver/qq-access',
+    'messaging/qq-permission-events',
   ],
-  Q10: ['主动文字与多媒体回环', 'qq', 'qq-output', 'receiver/qq-access'],
-  Q11: ['异常退出与未知投递', 'trigger/restart-journal', 'trigger/recovery'],
+  Q10: [
+    '主动文字与多媒体回环',
+    'qq',
+    'qq-output',
+    'receiver/qq-access',
+    'messaging/qq-proactive',
+  ],
+  Q11: [
+    '异常退出与未知投递',
+    'trigger/restart-journal',
+    'trigger/recovery',
+    'trigger/world-send',
+  ],
   Q12: [
     '解绑、拆分与历史封存',
     'session-hook',
     'managed',
     'trigger/history',
+    'trigger/hooks',
     'trigger/grant-upgrade',
     'trigger/group-change',
   ],
@@ -82,7 +109,11 @@ export function plan(ids) {
       throw Error('unknown_case')
     const [title, ...checks] = cases[id]
     for (const key of checks) {
-      if (!suites.includes(key) && !/^(receiver|trigger)\/[a-z0-9-]+$/.test(key))
+      if (
+        !suites.includes(key) &&
+        (!Object.hasOwn(packages, key.split('/')[0]) ||
+          !/^[a-z]+\/[a-z0-9-]+$/.test(key))
+      )
         throw Error('invalid_check')
       jobs.add(key)
     }

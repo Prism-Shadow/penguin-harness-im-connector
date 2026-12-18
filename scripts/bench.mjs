@@ -6,7 +6,7 @@ import { performance } from 'node:perf_hooks'
 import { isDeepStrictEqual } from 'node:util'
 import { prepared, verify } from './installation.mjs'
 import { smoke, suites, testEnv } from './suites.mjs'
-import { plan, unitEvidence, unitPath, summarize } from './cases.mjs'
+import { packages, plan, unitEvidence, unitPath, summarize } from './cases.mjs'
 
 function run(cwd, args, env) {
   const child = spawnSync(process.execPath, args, {
@@ -53,14 +53,15 @@ function bench() {
       ms: Math.round(performance.now() - start),
     })
   }
-  for (const plugin of ['trigger', 'receiver']) {
+  for (const [plugin, path] of Object.entries(packages)) {
     const keys = selection.jobs.filter((id) => id.startsWith(plugin + '/'))
     if (!keys.length) continue
-    const cwd = join(root, 'penguin', 'plugins', 'world-' + plugin)
+    const cwd = join(root, 'penguin', path)
     const args = [
       'node_modules/vitest/vitest.mjs',
       'run',
       '--silent',
+      '--retry=0',
       '--reporter=json',
       ...keys.map(unitPath),
     ]
