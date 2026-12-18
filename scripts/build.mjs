@@ -9,7 +9,7 @@ const [out, arg, ...extra] = process.argv.slice(2)
 if (!out || (arg && arg !== '--offline') || extra.length)
   throw Error('build <prepared> [--offline]')
 const root = resolve(out)
-const versions = prepared(root)
+const { versions, connector } = prepared(root)
 const main = join(root, 'penguin')
 const plugin = join(root, 'receiver')
 if (existsSync(plugin)) throw Error('choose a fresh output directory')
@@ -49,6 +49,7 @@ const contract = negotiate({
     'qq.permissions',
     'qq.media',
     'inbox.lease',
+    'inbox.controls',
     'origin.reply',
     'accounts.autoSession',
   ],
@@ -58,8 +59,11 @@ assert.equal(typeof encoder.encode, 'function')
 const files = filesOf(root)
 writeFileSync(
   join(root, 'installed.json'),
-  JSON.stringify({ versions, contract, files, packageIntegrity }, null, 2) +
-    '\n',
+  JSON.stringify(
+    { versions, connector, contract, files, packageIntegrity },
+    null,
+    2,
+  ) + '\n',
   { flag: 'wx' },
 )
 console.log(

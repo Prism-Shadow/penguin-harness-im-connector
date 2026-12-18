@@ -6,7 +6,7 @@ import { verify } from './installation.mjs'
 const [out, ...more] = process.argv.slice(2)
 if (!out || more.length) throw Error('verify <installation>')
 const root = resolve(out)
-const { versions, files, world } = verify(root)
+const { versions, connector, files, world } = verify(root)
 const cwd = join(root, 'penguin')
 const plugin = join(root, 'receiver')
 // Pass only machine essentials, never a default account, model profile or
@@ -47,4 +47,6 @@ for (const suite of [
   passed.push(suite)
 }
 verify(root)
-console.log(JSON.stringify({ versions, files, mode: 'loopback', passed }))
+console.log(
+  JSON.stringify({ versions, connector, files, mode: 'loopback', passed }),
+)

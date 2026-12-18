@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { readFileSync, readdirSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
@@ -6,14 +7,68 @@ import assert from 'node:assert/strict'
 export const pins = JSON.parse(
   readFileSync(new URL('../sources.lock.json', import.meta.url)),
 )
-export function prepared(root) {
+function manifests(root) {
   const versions = JSON.parse(readFileSync(join(root, 'versions.json')))
   assert.deepEqual(
     versions,
     pins,
     'prepared sources differ from sources.lock.json',
   )
-  return versions
+  const connector = JSON.parse(readFileSync(join(root, 'connector.json')))
+  const { commit, tree, modules } = connector
+  assert.deepEqual(connector, { commit, tree, modules }, 'invalid connector')
+  assert.match(commit, /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)
+  assert.match(tree, /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)
+  assert.equal(commit.length, tree.length, 'invalid connector identity')
+  assert.ok(
+    Number.isSafeInteger(modules) && modules > 0,
+    'invalid module count',
+  )
+  return { versions, connector }
+}
+
+function git(...args) {
+  return execFileSync('git', args, {
+    cwd: new URL('..', import.meta.url),
+    windowsHide: true,
+    encoding: 'utf8',
+    env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+  })
+}
+
+// Check the committed overlay before executing the prepared sources. A
+// documentation-only commit can change HEAD without changing this tree.
+export function prepared(root, readGit = git) {
+  const result = manifests(root)
+  const { commit, tree, modules } = result.connector
+  for (const ref of ['HEAD', commit])
+    assert.equal(
+      readGit('rev-parse', '--verify', ref + '^{commit}:plugins').trim(),
+      tree,
+      'prepared connector tree mismatch',
+    )
+  const entries = readGit('ls-tree', '-rz', tree).split('\0').filter(Boolean)
+  assert.equal(entries.length, modules, 'prepared module count mismatch')
+  for (const record of entries) {
+    const [meta, path] = record.split('\t')
+    assert.match(meta, /^100644 blob [a-f0-9]{40}(?:[a-f0-9]{24})?$/)
+    assert.match(
+      path,
+      /^world-(?:receiver|trigger)\/(?:src|test)\/[a-z0-9-]+(?:\.test)?\.(?:ts|mjs)$/,
+    )
+    let file = root
+    for (const part of ['penguin', 'plugins', ...path.split('/')]) {
+      file = join(file, part)
+      assert.ok(!lstatSync(file).isSymbolicLink(), 'unexpected module link')
+    }
+    const data = readFileSync(file)
+    const blob = createHash(tree.length === 64 ? 'sha256' : 'sha1')
+      .update('blob ' + data.length + '\0')
+      .update(data)
+      .digest('hex')
+    assert.equal(blob, meta.split(' ')[2], 'changed prepared module: ' + path)
+  }
+  return result
 }
 
 // R77 used the old dependency key. Never probe the legacy package as a
@@ -55,6 +110,7 @@ function inventory(root) {
     files[path] = createHash('sha256').update(readFileSync(file)).digest('hex')
   }
   for (const path of [
+    'connector.json',
     'receiver/dist',
     'receiver/ifaces.json',
     'receiver/package.json',
@@ -78,9 +134,11 @@ function inventory(root) {
 }
 
 export function verify(root) {
-  const expected = prepared(root)
+  // A distributed installation must remain verifiable without a Git checkout.
+  const { versions, connector } = manifests(root)
   const stamp = JSON.parse(readFileSync(join(root, 'installed.json')))
-  assert.deepEqual(stamp.versions, expected, 'stale installation')
+  assert.deepEqual(stamp.versions, versions, 'stale installation')
+  assert.deepEqual(stamp.connector, connector, 'stale connector installation')
   assert.equal(stamp.contract?.major, 1, 'incompatible World installation')
   const { files, world } = inventory(root)
   assert.deepEqual(
@@ -88,5 +146,5 @@ export function verify(root) {
     files,
     'installation changed, rebuild before testing',
   )
-  return { versions: expected, files: Object.keys(files).length, world }
+  return { versions, connector, files: Object.keys(files).length, world }
 }
