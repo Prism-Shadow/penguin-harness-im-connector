@@ -67,6 +67,7 @@ function fixture(text: string, now: () => number = Date.now) {
     expect(
       hooks.identity.accept(manager.lease, {
         ...input,
+        cursor: { epoch: "one", seq: 1 },
         eventId: digest(["pair", ++n]),
         text: "",
         control: { op: "pair", proof: digest(["world.control.v1", "pair", code]) },

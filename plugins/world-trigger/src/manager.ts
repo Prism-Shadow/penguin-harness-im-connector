@@ -111,7 +111,7 @@ export class Manager {
   }
   private async pairScopes(names: string[]) {
     const rows = await Promise.all(
-      names.map(async (name) => {
+      [...new Set(names)].map(async (name) => {
         const h = this.hooks.get(identifier(name));
         check(h, "missing_hook");
         const row = await this.binding(h);
@@ -122,10 +122,11 @@ export class Manager {
             row.events.includes(h.on),
           "not_qq_input",
         );
-        return row.channel.bot;
+        return { row, h };
       }),
     );
-    check(new Set(rows).size === 1, "different_account");
+    check(new Set(rows.map(({ row }) => row.channel.bot)).size === 1, "different_account");
+    return rows[0]!;
   }
   async beginPair(p: PairRequest) {
     check(
@@ -148,9 +149,13 @@ export class Manager {
   }
   async confirmPair(id: string, sender: string) {
     const pending = this.hooks.identity.pending(this.lease).find((x) => x.id === identifier(id));
-    check(pending && pending.sender === sender, "pair_unverified");
-    await this.pairScopes([pending.name, ...pending.targets]);
-    return this.hooks.identity.confirm(this.lease, id, sender);
+    check(pending?.sender && pending.sender === sender, "pair_unverified");
+    const { row, h } = await this.pairScopes([pending.name, ...pending.targets]);
+    check(h.on !== "none", "not_qq_input");
+    // Include events still in the Receiver, even those outside the pending
+    // page or received between the challenge and the owner's decision.
+    const after = await this.subscribe(this.feed(row, h.on, h.back));
+    return this.hooks.identity.confirm(this.lease, id, sender, after);
   }
   async preview(account: string) {
     return this.hooks.accounts.preview(

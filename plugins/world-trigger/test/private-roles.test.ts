@@ -86,6 +86,7 @@ test.each(["current", "steward", "concurrent"])(
     };
     const p: Input = {
       ...fields,
+      cursor: { epoch: "e", seq: 0 },
       key,
       platform: "qq",
       sender,

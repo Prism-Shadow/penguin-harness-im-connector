@@ -71,6 +71,7 @@ test.each(["before", "during", "lostScope", "same"])(
       expect(
         hooks.identity.accept(m.lease, {
           ...input,
+          cursor: { epoch: "t", seq: 0 },
           eventId: digest(["pair", ++seq]),
           text: "",
           control: { op: "pair", proof: digest(["world.control.v1", "pair", p.code]) },

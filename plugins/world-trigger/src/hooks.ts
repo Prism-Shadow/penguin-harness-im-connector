@@ -84,7 +84,7 @@ export class Hooks {
         }
         check(
           this.db.prepare("PRAGMA application_id").get()?.application_id === 0x494d4831 &&
-            [1, 2, 3, 4, 5].includes(
+            [1, 2, 3, 4, 5, 6].includes(
               Number(this.db.prepare("PRAGMA user_version").get()?.user_version),
             ),
           "not_hook_database",
@@ -237,7 +237,8 @@ export class Hooks {
       .prepare("INSERT OR IGNORE INTO blocked_contexts VALUES (?)")
       .run(session).changes;
     // Older Workers do not enforce the history fence.
-    if (changed) this.db.exec("PRAGMA user_version=5");
+    if (changed && Number(this.db.prepare("PRAGMA user_version").get()?.user_version) < 5)
+      this.db.exec("PRAGMA user_version=5");
   }
   blocked(session: string) {
     return !!this.db.prepare("SELECT 1 FROM blocked_contexts WHERE session=?").get(session);

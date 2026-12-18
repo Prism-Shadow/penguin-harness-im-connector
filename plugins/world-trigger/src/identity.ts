@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { check, digest, identifier } from "./delivery.js";
-import type { Hook } from "./hooks.js";
+import { cursor, type Cursor, type Hook } from "./hooks.js";
 import { admitted, type Input } from "./manager.js";
 
 export type Role = "operator" | "steward" | "reporter";
@@ -28,6 +28,7 @@ type Challenge = {
   role: Role;
   expected?: string;
   sender?: string;
+  after?: Cursor;
   source: Binding & Selection;
   targets: (Binding & Selection)[];
 };
@@ -83,6 +84,9 @@ export class IdentityStore {
         sender TEXT NOT NULL,role TEXT NOT NULL,targets TEXT NOT NULL,
         UNIQUE(lease,hook,sender,role));
       CREATE TABLE IF NOT EXISTS identity_events(event TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS identity_checkpoints(
+        grant_id TEXT PRIMARY KEY REFERENCES identity_grants(id) ON DELETE CASCADE,
+        epoch TEXT NOT NULL,seq INTEGER NOT NULL);
     `);
   }
 
@@ -186,6 +190,7 @@ export class IdentityStore {
       }
     });
     if (!accepted) return false;
+    accepted.after = cursor(e.cursor);
     accepted.sender = e.sender;
     return true;
   }
@@ -197,16 +202,21 @@ export class IdentityStore {
       .map((p) => ({ ...summary(p), sender: p.sender }));
   }
 
-  confirm(lease: string, id: string, sender: string): Grant {
+  confirm(lease: string, id: string, sender: string, checkpoint?: Cursor): Grant {
     const grant = this.access.transaction(() => {
       this.prune();
       const p = this.challenges.get(identifier(id));
-      check(p && p.lease === lease && p.sender && p.sender === sender, "pair_unverified");
+      check(
+        p && p.lease === lease && p.sender && p.sender === sender && p.after,
+        "pair_unverified",
+      );
       check(this.current(p), "stale_hook");
+      const after = checkpoint ? cursor(checkpoint) : p.after;
+      check(after.epoch === p.after.epoch && after.seq >= p.after.seq, "stale_checkpoint");
       const grantId = randomUUID();
-      // A legacy process must not open a database with delegated authority.
-      if (Number(this.db.prepare("PRAGMA user_version").get()?.user_version) < 4)
-        this.db.exec("PRAGMA user_version=4");
+      // Older Workers ignore the grant's lower bound on input positions.
+      if (Number(this.db.prepare("PRAGMA user_version").get()?.user_version) < 6)
+        this.db.exec("PRAGMA user_version=6");
       const targets = p.targets.map(({ id, key }) => ({ id, key }));
       const previous = this.db
         .prepare("SELECT id FROM identity_grants WHERE lease=? AND hook=? AND sender=? AND role=?")
@@ -215,6 +225,9 @@ export class IdentityStore {
       this.db
         .prepare("INSERT OR REPLACE INTO identity_grants VALUES (?,?,?,?,?,?,?)")
         .run(grantId, lease, p.source.id, p.source.key, sender, p.role, JSON.stringify(targets));
+      this.db
+        .prepare("INSERT INTO identity_checkpoints VALUES (?,?,?)")
+        .run(grantId, after.epoch, after.seq);
       return {
         id: grantId,
         name: p.source.name,
@@ -295,11 +308,14 @@ export class IdentityStore {
       return;
     const r = this.db
       .prepare(
-        `SELECT id,targets FROM identity_grants
+        `SELECT id,targets,epoch,seq FROM identity_grants
+      LEFT JOIN identity_checkpoints ON grant_id=id
       WHERE lease=? AND hook=? AND source=? AND sender=? AND role=?`,
       )
       .get(lease, source.id, source.key, e.sender, role);
-    if (!r) return;
+    // Pre-v6 grants have no checkpoint. A new Receiver epoch has no pending
+    // deliveries from the old in-memory queue and restarts sequence numbers.
+    if (!r || (r.epoch === e.cursor.epoch && Number(r.seq) >= e.cursor.seq)) return;
     const allowed: Binding[] = JSON.parse(String(r.targets));
     for (const t of targets) {
       if (!allowed.some((s) => same(s, t))) return;

@@ -96,7 +96,7 @@ world identity begin --binding a --if-version 1 --role operator --sender <群A�
 world identity begin --binding b --if-version 1 --role reporter --sender <群B发送者摘要>
 ```
 
-每次只处理一个挑战。本人五分钟内在对应私聊直接发 `/pair <短码>`，群内还要点名机器人。本机管理员执行 `world identity pending`，核对发起人、来源、角色和目标，再执行 `world identity confirm <挑战ID> --sender <实际发送者摘要>`。仅提交短码不会自动生效。
+每次只处理一个挑战。本人五分钟内在对应私聊直接发 `/pair <短码>`，群内还要点名机器人。本机管理员执行 `world identity pending`，核对发起人、来源、角色和目标，再执行 `world identity confirm <挑战ID> --sender <实际发送者摘要>`。仅提交短码不会自动生效。新授权只接纳管理员确认时记录的收件位置之后的新请求。正在等待处理的消息不会继承新权限，确认后请重新提出操作请求。
 
 - 管理员私聊说“请让群 A 和群 B 共用一个新的会话”。Agent 获取自己有权查看的绑定并提议变更。只有同一个人的同一私聊直接发送预览里的 `/confirm <短码>` 才会执行。任一版本或权限失效整批停止。默认新会话为空，旧历史不导入。私聊和旧群会话分别保留。
 - 共享后在 A 点名发送 `/new`，A 进入新会话，B 仍在原共享会话。旧任务不能继续从 A 自动回发。确定性命令不交给模型。自然语言重开需要模型提交实际工具请求。
@@ -120,4 +120,4 @@ Agent 只能提交本次登记的产物 ID，不能浏览本机文件。平台�
 1. 先查 `world status --json`，再查 `world binding health`。关注 `qq.connection` 以及 `qq.coverage` 中的 `exclusiveWithoutBinding`、`awaitingFirstInput`、`observing` 和 `subscribed`。不能确认连接或账号时不会推测各群状态。工作进程独占锁与 QQ 接管是两个不同指标。
 2. 用 `world binding ls --scope qq1/a --status` 检查当前版本与最近行为。`world binding rm <名字> --if-version <版本>` 只解除该关系。自动管理的来源会暂停，原 Session 保留。
 3. 断线或重启后先核对任务、`groupChanges`、`artifactSends` 和未确认输出。未知提交不自动补发。请求正文没有持久恢复保证，必要时请本人重发。切换或分配中断可能保留空 Session。
-4. 回退时先停止新宿主，核实端口、Worker 和网关均已退出，恢复原插件和账号配置，再启动旧接入。启用角色会将绑定库升至 v4，封存时升至 v5。旧版本请恢复与它兼容的停写备份，勿手工改版本号或让两个实例同时接收。
+4. 回退时先停止新宿主，核实端口、Worker 和网关均已退出，恢复原插件和账号配置，再启动旧接入。首次写入新角色授权会把绑定库升至 v6。v4 和 v5 的原授权仍可读，没有记录当时的收件位置，需要设置这项限制时请重新配对。封存历史至少需要 v5。旧版本请恢复与它兼容的停写备份，勿手工改版本号或让两个实例同时接收。

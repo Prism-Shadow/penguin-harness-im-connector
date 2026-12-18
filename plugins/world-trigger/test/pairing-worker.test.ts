@@ -21,6 +21,7 @@ test("the selected sender can reset only after owner verification; revoke while 
   const sender = digest(["user"]);
   const session = vi.fn(async () => ({ sessionId: "next" }));
   let packets: unknown[] = [];
+  let seq = 0;
   let exclusive = true;
   const m = new Manager(
     hooks,
@@ -31,7 +32,7 @@ test("the selected sender can reset only after owner verification; revoke while 
       if (op === "ls") return { channel, exclusive, on: h.scope, key, events: ["mention"] };
       if (op === "subscriptions.create") {
         if (!p.controls) throw Error("no control lease");
-        return { ...p, key, cursor: { epoch: "t", seq: 0 } };
+        return { ...p, key, cursor: { epoch: "t", seq } };
       }
       if (op === "inbox.pending") return packets;
       if (op === "inbox.ack") {
@@ -46,14 +47,20 @@ test("the selected sender can reset only after owner verification; revoke while 
   });
   const worker = new Worker(m, run);
   const feed = m.feed(await m.binding(h), "mention", "none");
-  const send = async (messageId: string, proof?: string, actor = sender, original = true) => {
+  const send = async (
+    messageId: string,
+    proof?: string,
+    actor = sender,
+    original = true,
+    position = ++seq,
+  ) => {
     const eventId = digest(["message.created", key, messageId]);
     const { subscription, consumer } = feed;
     packets = [
       {
         subscription,
         consumer,
-        cursor: { epoch: "t", seq: 1 },
+        cursor: { epoch: "t", seq: position },
         deliveryId: digest([consumer, subscription, eventId]),
         ...(proof ? { control: { op: "pair", proof } } : {}),
         event: {
@@ -89,7 +96,10 @@ test("the selected sender can reset only after owner verification; revoke while 
     exclusive = false;
     await expect(m.confirmPair(pair.id, sender)).rejects.toThrow("not_qq_input");
     exclusive = true;
+    // World received this /new after /pair but the Worker has not polled it.
+    const delayed = ++seq;
     const grant = await m.confirmPair(pair.id, sender);
+    await send("waitingAtReceiver", undefined, sender, true, delayed);
     await send("early");
     await send("quote", undefined, sender, false);
     await send("fake", undefined, digest(["other"]));

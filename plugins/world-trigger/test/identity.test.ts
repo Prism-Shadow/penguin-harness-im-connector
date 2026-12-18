@@ -119,11 +119,13 @@ test("group pairing requires a preselected sender and separate local verificatio
   const grant = store.confirm(lease, id, e.sender);
   expect(store.list(lease)).toEqual([grant]);
   expect(store.list(other)).toEqual([]);
-  expect(store.token(lease, input, "rotate", [a])).toBe(grant.id);
-  expect(store.token(lease, input, "inspect", [a])).toBe(grant.id);
-  expect(store.token(lease, input, "report", [a])).toBeUndefined();
-  expect(store.token(lease, input, "share", [a, b])).toBeUndefined();
-  expect(store.token(lease, input, "inspect", [b])).toBeUndefined();
+  expect(store.token(lease, input, "rotate", [a])).toBeUndefined();
+  const fresh = event(a);
+  expect(store.token(lease, fresh, "rotate", [a])).toBe(grant.id);
+  expect(store.token(lease, fresh, "inspect", [a])).toBe(grant.id);
+  expect(store.token(lease, fresh, "report", [a])).toBeUndefined();
+  expect(store.token(lease, fresh, "share", [a, b])).toBeUndefined();
+  expect(store.token(lease, fresh, "inspect", [b])).toBeUndefined();
   expect(() => store.confirm(lease, id, e.sender)).toThrow("pair_unverified");
 });
 
@@ -190,7 +192,8 @@ test("persistent grants are generation-bound and replay cannot answer a new chal
   expect(next.accept(lease, e)).toBe(true);
   const fresh = next.confirm(lease, p.id, e.sender);
   expect(fresh.id).not.toBe(old.id);
-  expect(store.token(lease, input, "rotate", [a])).toBe(fresh.id);
+  expect(store.token(lease, input, "rotate", [a])).toBeUndefined();
+  expect(store.token(lease, event(a), "rotate", [a])).toBe(fresh.id);
   const rows = JSON.stringify(
     ["identity_events", "identity_grants"].map((table) =>
       db.prepare("SELECT * FROM " + table).all(),
@@ -259,4 +262,43 @@ test("changing a key invalidates both local and delegated access in the caller t
   store.invalidate(a.id);
   db.exec("COMMIT");
   expect(store.list(lease)).toEqual([]);
+  expect(db.prepare("SELECT * FROM identity_checkpoints").all()).toHaveLength(0);
 });
+
+test.each(["operator", "reporter", "steward"] as const)(
+  "%s cannot use a message received before local confirmation",
+  (role) => {
+    const { a, b, d, store, open, begin, db } = fixture();
+    const dm = role === "steward";
+    const h = dm ? d : a;
+    const targets = dm ? [a, b] : [a];
+    const action = dm ? "share" : role === "operator" ? "rotate" : "report";
+    const { id, code } = begin(h, role, dm ? targets : undefined);
+    const e = event(h, code);
+    expect(store.accept(lease, e)).toBe(true);
+    const waiting = event(h);
+    const checkpoint = waiting.cursor;
+    for (const bad of [
+      { ...checkpoint, epoch: "other" },
+      { ...checkpoint, seq: e.cursor.seq - 1 },
+    ])
+      expect(() => store.confirm(lease, id, e.sender, bad)).toThrow("stale_checkpoint");
+    expect(store.list(lease)).toEqual([]);
+    store.confirm(lease, id, e.sender, checkpoint);
+    const reader = open();
+    expect(reader.token(lease, waiting, action, targets)).toBeUndefined();
+    const current = event(h);
+    expect(reader.token(lease, current, action, targets)).toBeDefined();
+    const replacement = begin(h, role, dm ? targets : undefined);
+    const next = event(h, replacement.code);
+    expect(store.accept(lease, next)).toBe(true);
+    const grant = store.confirm(lease, replacement.id, next.sender, next.cursor);
+    expect(reader.token(lease, current, action, targets)).toBeUndefined();
+    expect(db.prepare("SELECT grant_id FROM identity_checkpoints").all()).toEqual([
+      { grant_id: grant.id },
+    ]);
+    expect(reader.token(lease, event(h), action, targets)).toBe(grant.id);
+    expect(reader.revoke(lease, grant.id)).toBe(true);
+    expect(db.prepare("SELECT * FROM identity_checkpoints").all()).toHaveLength(0);
+  },
+);
