@@ -9,6 +9,8 @@ const rooms = ["dm", "four", "five"].map((name, i) => ({
   version: i ? 2 : 1, hasSession: true, received: 15, replies: 14,
   role: { role: i ? "operator" : "steward", state: i === 2 ? "granted" : "none", ticket: "test" },
 }));
+if (process.argv.includes("--shared")) rooms[1].shared = rooms[2].shared = true;
+if (process.argv.includes("--retained")) rooms[2].retainedHistory = true;
 if (process.argv.includes("--blocked")) {
   delete rooms[0].role;
   rooms[2].state = "blocked";

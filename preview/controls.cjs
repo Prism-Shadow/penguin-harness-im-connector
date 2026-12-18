@@ -106,13 +106,16 @@ function paint() {
     let title = "未配对", note = r.name === "dm" ? "直接对话，回复仅送回这个私聊" : "仅回应点名，回复留在本群";
     if (r.paired) {
       title = r.paused ? "已暂停" : r.state === "starting" ? "正在配对" : r.state === "checking" ? "检查中" : status.online ? "已配对" : "已离线";
-      if (title === "已配对" && r.shared) title = "两群共享";
-      if (title === "已配对" && r.role?.state === "granted") title = r.name === "dm" ? "可管理两群" : "可重开";
+      // A binding version is local to one source. Equal versions do not imply shared history.
+      if (title === "已配对" && r.hasSession && r.state === "ready") {
+        title = r.shared ? "两群共享" : r.retainedHistory ? "含共享历史" : "独立会话";
+        if (r.role?.state === "granted") title += r.name === "dm" ? " · 可管理两群" : " · 可重开";
+      }
       if (r.state === "ready" && !r.paused && status.online) card.className = "active";
-      note = r.hasSession ? "已接收 " + r.received + " 条 · 已回复 " + r.replies + " 条 · 会话 " + r.version :
+      note = r.hasSession ? "已接收 " + r.received + " 条 · 已回复 " + r.replies + " 条" :
         r.state === "ready" ? "首次 @ 并发送文字后建立会话" : "正在连接…";
       if (r.changed) note = "已切换，点「会话」查看新对话";
-      if (r.retainedHistory && !r.paused) note = "仍含两群共享时的记录，新消息只来自本群。";
+      if (r.retainedHistory && !r.paused) note = "保留共享记录，只收本群新消息。";
       if (r.name === "dm" && status.review && status.review.until > Date.now()) {
         const clock = make("span");
         clock.dataset.expires = String(status.review.until);
