@@ -62,43 +62,57 @@ function request(g: Gate, data: unknown, token = g.token) {
   });
 }
 
-test("reconstructs a synthetic turn, pins the upstream and withholds the confirmation code", async () => {
-  const send = vi.fn(async (_url: string, _options: RequestInit) => stream());
-  const result = await modelGate({ ...config, fetchImpl: send }, async (g: Gate) => {
-    const p = input();
-    const proposalId = "c".repeat(24);
-    const fn = {
-      name: "mcp__world__propose_bindings",
-      arguments: JSON.stringify({ event, mode: "share", names: ["private-a", "private-b"] }),
-    };
-    const data = {
-      ...p,
-      messages: [
-        ...p.messages,
-        { role: "assistant", tool_calls: [{ type: "function", id: "private-call", function: fn }] },
-        { role: "tool", tool_call_id: "private-call", content: JSON.stringify({ proposalId }) },
-      ],
-    };
-    expect((await request(g, data, "wrong")).status).toBe(403);
-    const res = await request(g, data);
-    expect(await res.text()).toBe("data: [DONE]\n\n");
-    expect(send).toHaveBeenCalledTimes(1);
-    const [url, options] = send.mock.calls[0]!;
-    expect(url).toBe(config.endpoint);
-    expect(options.redirect).toBe("error");
-    expect(options.headers).toEqual({
-      authorization: "Bearer " + config.key,
-      "content-type": "application/json",
+test.each([true, false])(
+  "withholds the confirmation code from reconstructed turns (legacy=%s)",
+  async (legacy) => {
+    const send = vi.fn(async (_url: string, _options: RequestInit) => stream());
+    const result = await modelGate({ ...config, fetchImpl: send }, async (g: Gate) => {
+      const p = input();
+      const proposalId = "c".repeat(24);
+      const fn = {
+        name: "mcp__world__propose_bindings",
+        arguments: JSON.stringify({ event, mode: "share", names: ["private-a", "private-b"] }),
+      };
+      const data = {
+        ...p,
+        messages: [
+          ...p.messages,
+          {
+            role: "assistant",
+            tool_calls: [{ type: "function", id: "private-call", function: fn }],
+          },
+          {
+            role: "tool",
+            tool_call_id: "private-call",
+            content: JSON.stringify(legacy ? { proposalId } : { pending: true }),
+          },
+        ],
+      };
+      expect((await request(g, data, "wrong")).status).toBe(403);
+      const res = await request(g, data);
+      expect(await res.text()).toBe("data: [DONE]\n\n");
+      expect(send).toHaveBeenCalledTimes(1);
+      const [url, options] = send.mock.calls[0]!;
+      expect(url).toBe(config.endpoint);
+      expect(options.redirect).toBe("error");
+      expect(options.headers).toEqual({
+        authorization: "Bearer " + config.key,
+        "content-type": "application/json",
+      });
+      const body = String(options.body);
+      expect(JSON.parse(body)).toMatchObject({
+        model: config.model,
+        stream: true,
+        max_tokens: 512,
+      });
+      expect(body).toContain("pending");
+      for (const secret of ["private-", proposalId, g.token, config.key])
+        expect(body).not.toContain(secret);
     });
-    const body = String(options.body);
-    expect(JSON.parse(body)).toMatchObject({ model: config.model, stream: true, max_tokens: 512 });
-    expect(body).toContain("pending");
-    for (const secret of ["private-", proposalId, g.token, config.key])
-      expect(body).not.toContain(secret);
-  });
-  expect(result).toMatchObject({ tasks: 1, requests: 1, refused: 1, maxOutputTokens: 512 });
-  expect(Object.values(result).every(Number.isSafeInteger)).toBe(true);
-});
+    expect(result).toMatchObject({ tasks: 1, requests: 1, refused: 1, maxOutputTokens: 512 });
+    expect(Object.values(result).every(Number.isSafeInteger)).toBe(true);
+  },
+);
 
 test("rejects untrusted inputs, unsafe destinations and exhausted byte budgets before fetch", async () => {
   const fetchImpl = vi.fn(async () => stream());

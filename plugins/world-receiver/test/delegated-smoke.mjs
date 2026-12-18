@@ -171,8 +171,12 @@ async function exercise({ hook, chat, history }, receiver, check) {
       assert.ok(summary.includes(value));
     for (const name of ["a", "b", "dm"]) assert.ok(pending[name].session === first[name].session);
     await trace(chat, 2, ["list_bindings", "propose_bindings"]);
+    const checkSecret = async () =>
+      assert.ok(!JSON.stringify(await history(chat)).includes(code), "private code in session");
+    await checkSecret();
     send("dm", "confirm", "/confirm " + code);
     const shared = await wait("private confirmation", ({ a, b }) => a.session === b.session);
+    await checkSecret();
     const session = shared.a.session;
     assert.ok(![first.a.session, first.b.session, chat].includes(session));
     assert.ok(shared.dm.session === chat && shared.dm.version === first.dm.version);

@@ -88,7 +88,12 @@ function receipt(name, content) {
         }),
       };
     case "mcp__world__propose_bindings":
-      check(typeof value.proposalId === "string" && /^[a-f0-9]{24}$/.test(value.proposalId));
+      check(
+        value.pending === true ||
+          (value.pending === undefined &&
+            typeof value.proposalId === "string" &&
+            /^[a-f0-9]{24}$/.test(value.proposalId)),
+      );
       return { pending: true };
     case "mcp__world__create_report":
       check(

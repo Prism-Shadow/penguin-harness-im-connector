@@ -49,7 +49,10 @@ function respond({ messages, tools }, seen) {
     if (results.length === 1)
       return call("propose_bindings", { mode: "share", names: bindings.map((b) => b.name) });
     assert.equal(results.length, 2);
-    assert.match(payload(results[1]).proposalId, /^[a-f0-9]{24}$/);
+    assert.ok(
+      JSON.stringify(payload(results[1])) === JSON.stringify({ pending: true }),
+      "unexpected proposal receipt",
+    );
     // The worker must replace this entire answer with a trusted preview.
     return { content: "UNTRUSTED_PROPOSAL_TEXT" };
   }

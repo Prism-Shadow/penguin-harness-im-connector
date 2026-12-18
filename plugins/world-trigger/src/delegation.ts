@@ -196,11 +196,12 @@ export class Delegation {
         return { bindings: this.proposals.list(input), artifacts };
       }
       case "propose": {
-        const { proposalId, summary } = this.proposals.propose(input, hook, a.mode, a.names);
+        const { summary } = this.proposals.propose(input, hook, a.mode, a.names);
         check(summary.length <= 1500, "preview_too_long");
         t.summary = summary;
         this.record("change_proposed", hook);
-        return { proposalId };
+        // The host owns the preview. The tool history must not contain the private code.
+        return { pending: true };
       }
       case "report": {
         const file = t.file!;
