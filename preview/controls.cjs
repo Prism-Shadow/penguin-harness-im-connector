@@ -66,7 +66,14 @@ function paint() {
         top.append(clock);
         note = copied === r.name ? "已复制，请在对应会话发送" : "等待口令，重新复制会使旧口令失效";
       }
-      if (r.state === "failed") { title = "未完成"; note = "配对未完成，请重新复制口令" }
+      if (r.state === "failed") {
+        title = "未完成";
+        note = "配对未完成，请重新复制口令";
+        if (r.issue === "removed") {
+          title = "已解除";
+          note = "QQ 已移除机器人，重新添加后请重新配对";
+        }
+      }
       button(waiting ? "换一个口令" : "复制配对口令", "code", "primary", !status.online);
     }
     top.prepend(icon(r.name === "dm" ? "person" : "users"), make("h2", r.label));

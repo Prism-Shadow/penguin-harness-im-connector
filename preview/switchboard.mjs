@@ -105,6 +105,11 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
     receivesGroup: (_, mentioned) => !stopped && mentioned === true,
     onReady: () => network(true),
     onError: () => network(false),
+    onPermission(change) {
+      if (change?.removed !== true) return;
+      const name = gate.lookup(change);
+      if (name) retire(name, "removed");
+    },
     onMessage(e) {
       const turn = gate.accept(e);
       if (!turn) return;

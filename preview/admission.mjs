@@ -1,4 +1,4 @@
-// An operating-session admission code never grants World management permissions.
+// An operating-session admission code is local to this account and process.
 // The QQ adapter supplies normalized, direct text. Keep raw routing in the gateway.
 import { randomBytes, createHmac } from "node:crypto";
 
@@ -50,6 +50,11 @@ export function admission({ now = Date.now } = {}) {
     epoch++;
     for (const r of rooms.values()) delete r.proof;
   }
+  function lookup({ kind, openid } = {}) {
+    if (!["c2c", "group"].includes(kind) || !valid(openid)) return;
+    const peer = digest(kind, openid);
+    return [...rooms.values()].find(r => r.kind === kind && r.peer === peer)?.name;
+  }
   function accept(e) {
     if (!online || !e || !["c2c", "group"].includes(e.kind) || !valid(e.openid) ||
         !valid(e.senderOpenid) || typeof e.messageId !== "string" || !e.messageId.trim() ||
@@ -99,5 +104,5 @@ export function admission({ now = Date.now } = {}) {
       },
     };
   }
-  return { status, issue, network, accept, revoke, pause };
+  return { status, issue, network, accept, revoke, pause, lookup };
 }

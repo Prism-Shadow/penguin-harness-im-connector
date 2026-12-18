@@ -51,6 +51,7 @@ try {
   receive("dm", "暂停");
   board.act("resume", "dm");
   assert.equal(board.snapshot().rooms.every(r => !r.received), true);
+  board.handlers.onPermission({ kind: "group", openid: "five", allow: false });
   const expected = ["D71", "A72", "B73"];
   const events = ids.map((name, i) => receive(name, "只回复 " + expected[i]));
   board.handlers.onMessage(events[2]);
@@ -64,9 +65,15 @@ try {
   assert.notEqual(board.session("four"), before[1]);
   assert.equal(board.session("dm"), before[0]);
   assert.equal(board.session("five"), before[2]);
-  board.act("remove", "five");
+  board.handlers.onPermission({ kind: "group", openid: "five", allow: false });
+  board.handlers.onPermission({ kind: "c2c", openid: "five", removed: true });
+  assert.equal(board.session("five"), before[2]);
+  board.handlers.onPermission({ kind: "group", openid: "five", removed: true });
+  board.handlers.onPermission({ kind: "group", openid: "five", allow: true });
   receive("five", "已解除");
   assert.ok(!board.session("five"));
+  assert.ok(board.session("four"));
+  assert.equal(board.session("dm"), before[0]);
   assert.equal(replies.length, 3);
   console.log(JSON.stringify({ mode: "simulated_qq", model: pg.model, sendsToQQ: 0,
     matched: 3, distinct: 3, rotated: 1, deniedAfterRemoval: true }));
