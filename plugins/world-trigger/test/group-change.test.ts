@@ -15,6 +15,7 @@ function fixture() {
     };
     return {
       key: scopeIdentity(channel).key,
+      exclusive: true,
       channel,
       on: "qq/" + name,
       events: ["mention", "message"],

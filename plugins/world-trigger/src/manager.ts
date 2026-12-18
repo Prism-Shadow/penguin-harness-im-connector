@@ -28,6 +28,7 @@ export type Feed = Receipt & {
   media: boolean;
 };
 type Resource = OutputResource & {
+  exclusive?: boolean;
   autoSession?: boolean;
   on: string;
   channel: { platform: string; bot: string; kind: "private" | "group" };
@@ -115,7 +116,10 @@ export class Manager {
         check(h, "missing_hook");
         const row = await this.binding(h);
         check(
-          row.channel.platform === "qq" && h.on !== "none" && row.events.includes(h.on),
+          row.channel.platform === "qq" &&
+            row.exclusive === true &&
+            h.on !== "none" &&
+            row.events.includes(h.on),
           "not_qq_input",
         );
         return row.channel.bot;
@@ -247,7 +251,9 @@ export class Manager {
     const consumer = identifier(owner?.consumer ?? "penguin");
     const media = row.media?.consumer === consumer && row.media?.subscription === subscription;
     const controls =
-      row.channel.platform === "qq" && (row.channel.kind === "private" || match === "mention");
+      row.channel.platform === "qq" &&
+      row.exclusive === true &&
+      (row.channel.kind === "private" || match === "mention");
     return {
       key: row.key,
       on: row.on,
@@ -371,7 +377,10 @@ export class Manager {
       check(h.kind === "group" && !h.observe && h.on !== "none", "not_group_input");
       const row = await this.binding(h);
       check(
-        row.channel.platform === "qq" && h.scope === row.on && row.channel.kind === "group",
+        row.channel.platform === "qq" &&
+          row.exclusive === true &&
+          h.scope === row.on &&
+          row.channel.kind === "group",
         "changed_scope",
       );
       return this.feed(row, h.on, h.back);

@@ -33,7 +33,7 @@ test("identity requires the v4 owner, the selected QQ sender, a current binding 
     async () => {
       throw Error("unexpected_session");
     },
-    async () => ({ key, channel, events: ["mention"], on: h.scope }),
+    async () => ({ key, channel, exclusive: true, events: ["mention"], on: h.scope }),
   );
   const worker = new Worker(m, async () => {
     throw Error("unexpected_task");

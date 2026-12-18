@@ -114,7 +114,9 @@ export function registerIM(
       };
       const delegated =
         process.env.WORLD_AGENT_PROFILE === "delegated" && process.env.PENGUIN_IM_DELEGATED === "1";
-      const protocol = await preflight(process.env.PENGUIN_IM_HANDSHAKE);
+      const protocol = await preflight(
+        process.env.PENGUIN_IM_HANDSHAKE ?? (delegated ? "live" : undefined),
+      );
       const hooks = new Hooks(resolve(o.db), target.projectId);
       const worker = new Worker(
         new Manager(hooks, target, ctx.imSession, undefined, ctx.createIMSession),

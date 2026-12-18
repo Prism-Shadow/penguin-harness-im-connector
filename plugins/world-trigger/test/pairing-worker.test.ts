@@ -21,13 +21,14 @@ test("the selected sender can reset only after owner verification; revoke while 
   const sender = digest(["user"]);
   const session = vi.fn(async () => ({ sessionId: "next" }));
   let packets: unknown[] = [];
+  let exclusive = true;
   const m = new Manager(
     hooks,
     { projectId: "p", agentId: "a", workspace: ".", port: 1 },
     session,
     async (op, params) => {
       const p = params as Record<string, unknown>;
-      if (op === "ls") return { channel, on: h.scope, key, events: ["mention"] };
+      if (op === "ls") return { channel, exclusive, on: h.scope, key, events: ["mention"] };
       if (op === "subscriptions.create") {
         if (!p.controls) throw Error("no control lease");
         return { ...p, key, cursor: { epoch: "t", seq: 0 } };
@@ -75,10 +76,19 @@ test("the selected sender can reset only after owner verification; revoke while 
     expect(packets).toEqual([]);
   };
   try {
+    exclusive = false;
+    expect(m.feed(await m.binding(h), "mention", "none").controls).toBeUndefined();
+    await expect(m.beginPair({ name: "a", version: 1, role: "operator", sender })).rejects.toThrow(
+      "not_qq_input",
+    );
+    exclusive = true;
     const pair = await m.beginPair({ name: "a", version: 1, role: "operator", sender });
     await send("p", digest(["world.control.v1", "pair", pair.code]));
     await send("early");
     expect(session).not.toHaveBeenCalled();
+    exclusive = false;
+    await expect(m.confirmPair(pair.id, sender)).rejects.toThrow("not_qq_input");
+    exclusive = true;
     const grant = await m.confirmPair(pair.id, sender);
     await send("early");
     await send("quote", undefined, sender, false);
