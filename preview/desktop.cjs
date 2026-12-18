@@ -25,6 +25,17 @@ async function start() {
     partition, sandbox: true, contextIsolation: true, nodeIntegration: false,
   } });
   const appSession = session.fromPartition(partition);
+  // The built-in binding editor starts its own gateway. The trial exclusively
+  // uses the paired receiver and never passes QQ credentials to the webpage.
+  appSession.webRequest.onBeforeRequest({ urls: ["http://localhost/*"] }, (req, next) => {
+    const path = new URL(req.url).pathname;
+    const cancel = !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
+      /^\/api\/.*?\bmessaging(?:\/|$)/.test(path);
+    if (cancel && !win.isDestroyed()) win.webContents.send("state", {
+      type: "notice", text: "试用版请从右栏配对，已阻止原生设置页重复连接。",
+    });
+    next({ cancel });
+  });
   const contents = view.webContents;
   for (const target of [win.webContents, contents]) {
     target.setWindowOpenHandler(() => ({ action: "deny" }));

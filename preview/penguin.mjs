@@ -9,6 +9,7 @@ import { pathToFileURL } from "node:url";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { modelConfig } from "../scripts/model-replay.mjs";
+import { checkProfile } from "./profile.mjs";
 
 export const safeEnv = () => Object.fromEntries(
   ["PATH", "SystemRoot", "TEMP", "TMP", "LANG", "PATHEXT", "COMSPEC", "WINDIR"]
@@ -53,6 +54,7 @@ export async function penguin({ joint, portable, root, source, localModel }) {
   const { liveServerLock } = await load(packages, "server/dist/lock.js");
   if (await realpath(home) === await realpath(source) || await liveServerLock(home))
     throw Error("profile_busy");
+  checkProfile(home);
   if (!existsSync(file)) {
     await writeFile(file, stringify({ default_model: choice, models: [item],
       providers: { [choice.provider]: config.providers[choice.provider] } }), { flag: "wx", mode: 0o600 });

@@ -1,12 +1,13 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { resolve, join, dirname } from "node:path";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { penguin, load, safeEnv } from "./penguin.mjs";
 import { switchboard } from "./switchboard.mjs";
 import { places } from "./admission.mjs";
+import { localSession } from "./profile.mjs";
 import { inspect } from "../scripts/doctor.mjs";
 
 const [build, plugin, dir, electron, flag, data, ...extra] = process.argv.slice(2);
@@ -20,19 +21,6 @@ const ended = new Promise(resolve => { finish = resolve });
 for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => finish());
 function post(p) { if (ui?.connected) ui.send(p, () => {}) }
 function log(code) { console.log(new Date().toISOString(), code) }
-async function localSession() {
-  const file = join(root, "local-session");
-  const saved = (await readFile(file, "utf8").catch(() => "")).trim();
-  if (/^[a-zA-Z0-9_-]{1,128}$/.test(saved)) {
-    const row = (await pg.api("sessions/" + encodeURIComponent(saved)).catch(() => null))?.session;
-    if (row && !row.archived && row.agentId === pg.fields.agentId &&
-        row.projectId === pg.fields.projectId && row.approvalMode === "deny-all" &&
-        resolve(row.workspace) === pg.fields.workspace && !row.messagingChannel) return saved;
-  }
-  const result = await pg.create("Ema · 本地试聊");
-  await writeFile(file, result, { mode: 0o600 });
-  return result;
-}
 async function run() {
   const { liveServerLock } = await load(packages, "server/dist/lock.js");
   if (await liveServerLock(source)) throw Error("daily_server_active");
@@ -53,7 +41,7 @@ async function run() {
   if (stamp.build.commit !== installed.commit || stamp.build.tree !== installed.tree) throw Error("build_mismatch");
   pg = await penguin({ joint, portable, source, root });
   pg.closed.then(finish);
-  const session = await localSession();
+  const session = await localSession(root, pg);
   const { createQQTransport } = await load(joint, "penguin/library/messaging/dist/qq-api.js");
   const transport = createQQTransport();
   board = await switchboard({ pg, appId: account.appId, client: transport.createClient(account),
