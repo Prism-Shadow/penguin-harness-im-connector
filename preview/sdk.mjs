@@ -27,6 +27,7 @@ export const modules = {
     [packages + "hmr/dist/index.js", "HotResources"],
     [messaging + "dist/qq-connector.js", "QQTransportProvider"],
     [messaging + "dist/feishu-connector.js", "FeishuSdkProvider"],
+    [messaging + "dist/telegram-connector.js", "TelegramTransportProvider"],
   ],
 };
 

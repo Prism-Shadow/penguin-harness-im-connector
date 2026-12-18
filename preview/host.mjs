@@ -25,7 +25,7 @@ export async function host(joint, portable, config, run) {
   Object.assign(process.env, {
     WORLD_PORT: String(port), WORLD_TOKEN: token, PENGUIN_WORLD_QQ: JSON.stringify(config),
   });
-  const [{ bootModules, moduleDefOf, readPluginTable, HotResources, QQTransportProvider, FeishuSdkProvider },
+  const [{ bootModules, moduleDefOf, readPluginTable, HotResources, QQTransportProvider, FeishuSdkProvider, TelegramTransportProvider },
     { default: plugin }, platform] = await Promise.all([
     sdk(joint, "account"),
     import(pathToFileURL(join(portable, "dist/index.js")).href),
@@ -45,9 +45,9 @@ export async function host(joint, portable, config, run) {
   try {
     tree = await bootModules({
       manifest: { name: "QQPreview", requires: {}, provides: {}, contributes: {},
-        children: ["QQTransportProvider", "FeishuSdkProvider", "WorldReceiver"] },
+        children: ["QQTransportProvider", "FeishuSdkProvider", "TelegramTransportProvider", "WorldReceiver"] },
       create: () => ({ api: {} }),
-      children: [QQTransportProvider, FeishuSdkProvider, plugin.modules[0]]
+      children: [QQTransportProvider, FeishuSdkProvider, TelegramTransportProvider, plugin.modules[0]]
         .map(c => moduleDefOf(c, { manifests })),
     }, { resources, ifaces, published });
     const { receiver } = tree.api("WorldReceiver", "WorldReceiver");
