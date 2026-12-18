@@ -167,6 +167,30 @@ try {
     const history = (await pg.api("sessions/" + jointSession + "/messages")).messages;
     assert.ok(history.some(m => m.payload.name === "mcp__world__rotate_current"));
     console.log("shared replies stayed in their origins, tool rotated one group");
+    assert.ok(board.snapshot().rooms[2].retainedHistory);
+    await edit("drop", "dm");
+    await wait(rows => rows[2].state === "blocked");
+    const stale = role("five").ticket;
+    const count = board.snapshot().rooms[2].received;
+    receive("five", "只回复 X00");
+    assert.equal(board.snapshot().rooms[2].received, count);
+    assert.equal(board.session("five"), bNow);
+    assert.ok(!role("dm"));
+    await edit("fresh", "five");
+    await wait(rows => rows[2].state === "ready" && board.session("five") !== bNow);
+    await assert.rejects(board.manage("fresh", "five", stale));
+    bNow = board.session("five");
+    assert.ok(!board.snapshot().rooms[2].retainedHistory);
+    assert.equal(role("dm").state, "none");
+    assert.equal(board.session("four"), aNow);
+    assert.equal(board.session("dm"), before[0]);
+    const after = receive("five", "只回复 B76");
+    await wait(() => replies.some(p => p.msgId === after.messageId));
+    const receipt = replies.find(p => p.msgId === after.messageId);
+    assert.ok(receipt.openid === "five" && receipt.content.trim() === "B76");
+    const isolated = JSON.stringify((await pg.api("sessions/" + bNow + "/messages")).messages);
+    assert.ok(isolated.includes("B76") && !/A74|B75|X00/.test(isolated));
+    console.log("revoked shared history isolated, recovered only the blocked group");
   }
   board.handlers.onPermission({ kind: "group", openid: "five", allow: false });
   board.handlers.onPermission({ kind: "c2c", openid: "five", removed: true });
@@ -184,9 +208,9 @@ try {
   assert.ok(!role("dm"));
   assert.equal(board.session("four"), aNow);
   assert.equal(board.session("dm"), before[0]);
-  assert.equal(replies.length, !sharing ? 3 : peer ? 8 : 6);
+  assert.equal(replies.length, !sharing ? 3 : peer ? 9 : 7);
   console.log(JSON.stringify({ mode: "simulated_qq", model: pg.model, sendsToQQ: 0,
-    matched: sharing ? 5 : 3, distinct: 3, rotated: sharing ? 2 : 1, reconnect: true, deniedAfterRemoval: true,
+    matched: sharing ? 6 : 3, distinct: 3, rotated: sharing ? 3 : 1, reconnect: true, deniedAfterRemoval: true,
     freshRejoin: true, verifiedRoles: 2, revoked: true }));
 } finally {
   await board?.close();

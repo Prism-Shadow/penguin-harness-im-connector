@@ -6,12 +6,19 @@ function host() {
   const channels = ["dm", "four", "five"].map((name, i) => ({
     name, key: "key-" + name, sender: "paired-" + name, kind: i ? "group" : "private",
   }));
-  const rows = channels.map(c => ({ ...c, id: "hook-" + c.name, name: "auto-" + c.name, version: 1 }));
+  const rows = channels.map(c => ({ ...c, id: "hook-" + c.name, name: "auto-" + c.name, version: 1,
+    contextBlocked: false, session: "old-" + c.name }));
   const pending = [], grants = [];
   let index = 0;
   const auth = roles(async p => {
     switch (p.op) {
       case "ls": return rows;
+      case "rotate": {
+        const h = rows.find(t => t.name === p.name && t.version === p.version);
+        assert.equal(h.contextBlocked, true);
+        rows[rows.indexOf(h)] = { ...h, version: h.version + 1, contextBlocked: false, session: "new-" + h.name };
+        return rows.find(t => t.name === p.name);
+      }
       case "identity.ls": return grants;
       case "identity.pending": return pending;
       case "identity.begin": {
@@ -76,5 +83,23 @@ test("a private steward can target only the two materialized groups", async () =
   await act("cancelRole", "dm");
   pending[0].sender = pending[0].expected;
   await assert.rejects(act("grant", "dm"));
+  assert.equal((await view("dm")).state, "none");
+});
+
+test("only an inactive shared context can be replaced from a current group card", async () => {
+  const { rows, view, act } = host();
+  const prior = (await view("five")).ticket;
+  await assert.rejects(act("fresh", "dm"));
+  await assert.rejects(act("fresh", "five"));
+  delete rows[2].contextBlocked;
+  assert.ok(!await view("dm"));
+  rows[2].contextBlocked = true;
+  assert.ok(!await view("dm"));
+  await assert.rejects(act("fresh", "five", prior));
+  await assert.rejects(act("begin", "five"));
+  const fresh = (await view("five")).ticket;
+  await act("fresh", "five", fresh);
+  await assert.rejects(act("fresh", "five", fresh));
+  assert.deepEqual(rows.map(h => h.session), ["old-dm", "old-four", "new-auto-five"]);
   assert.equal((await view("dm")).state, "none");
 });

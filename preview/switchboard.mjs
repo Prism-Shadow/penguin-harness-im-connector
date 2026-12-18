@@ -12,6 +12,7 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
   const bot = "qq-" + digest(["qq", appId]).slice(0, 24);
   const db = join(pg.fields.home, "trial-" + randomUUID() + ".db");
   const rooms = new Map(), retired = new Set(), titled = new Set();
+  const sharedHistory = new Set();
   function ticket() {
     const role = rooms.get("dm")?.role;
     if (!stopped && online && !changing && role?.state === "granted" &&
@@ -34,7 +35,8 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
         return { ...gate.status(name), label, state: r?.state ?? "idle",
           received: r?.received ?? 0, replies: r?.replies ?? 0, version: r?.version,
           queued: r?.queue?.length ?? 0, shared: !!r?.shared, changed: !!r?.changed,
-          hasSession: !!r?.session, issue: r?.issue, role: r?.role };
+          hasSession: !!r?.session, issue: r?.issue, role: r?.role,
+          retainedHistory: !!r?.session && !r.shared && sharedHistory.has(r.session) };
       }),
     };
   }
@@ -68,11 +70,12 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
   function apply(row) {
     const r = rooms.get(row.name);
     if (!r?.channel) return;
-    r.state = "ready";
+    r.state = row.blocked ? "blocked" : "ready";
     if (r.session && r.session !== row.session) r.changed = true;
     r.session = row.session;
     r.version = row.version;
     r.shared = row.shared;
+    if (r.shared) sharedHistory.add(r.session);
     if (r.session && !titled.has(r.session)) {
       titled.add(r.session);
       const label = r.shared ? "两群共享" : places[row.name];
@@ -82,7 +85,8 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
     if (Object.entries(counts).some(([k, n]) => n > (r.counts?.[k] ?? 0) &&
       /failed|timeout|denied|unknown|expired/.test(k))) r.issue = "turn";
     r.counts = counts;
-    for (const t of r.queue.splice(0)) dispatch(r, t);
+    if (row.blocked) r.queue.length = 0;
+    else for (const t of r.queue.splice(0)) dispatch(r, t);
   }
   async function receive(w, rev, m) {
     if (worker !== w || stopped) return;
@@ -186,7 +190,7 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
         return;
       }
       const r = rooms.get(turn.name);
-      if (!r?.channel) return;
+      if (!r?.channel || r.state === "blocked") return;
       if (!changing && r.state === "ready") dispatch(r, turn);
       else if (r.queue.length < 8) r.queue.push(turn);
       else r.issue = "queue";
@@ -198,9 +202,11 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
     session(name) { return rooms.get(name)?.session },
     async manage(cmd, name, ticket) {
       const r = rooms.get(name);
-      if (stopped || !online || changing || r?.state !== "ready" || !r.role ||
+      const blocked = r?.state === "blocked";
+      if (stopped || !online || changing || !(blocked || r?.state === "ready") || !r.role ||
           r.role.ticket !== ticket || (gate.status(name).paused && cmd !== "drop") ||
-          !["begin", "cancelRole", "grant", "drop"].includes(cmd)) throw Error("role_unavailable");
+          !(blocked ? ["drop", "fresh"] : ["begin", "cancelRole", "grant", "drop"]).includes(cmd))
+        throw Error("role_unavailable");
       const w = worker;
       if (cmd === "drop") review.clear();
       const code = await w.manage({ id: randomUUID(), cmd, name, ticket });

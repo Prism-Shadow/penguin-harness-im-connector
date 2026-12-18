@@ -98,7 +98,8 @@ function paint() {
         if (cmd === "ask") { confirming = r.name; return paint() }
         confirming = "";
         if (cmd === "cancel") return paint();
-        act(cmd, r.name);
+        if (cmd === "fresh") el.disabled = true;
+        act(cmd, r.name, cmd === "fresh" ? r.role?.ticket : undefined);
       };
       bar.append(el);
     };
@@ -111,6 +112,7 @@ function paint() {
       note = r.hasSession ? "已接收 " + r.received + " 条 · 已回复 " + r.replies + " 条 · 会话 " + r.version :
         r.state === "ready" ? "首次 @ 并发送文字后建立会话" : "正在连接…";
       if (r.changed) note = "已切换，点「会话」查看新对话";
+      if (r.retainedHistory && !r.paused) note = "仍含两群共享时的记录，新消息只来自本群。";
       if (r.name === "dm" && status.review && status.review.until > Date.now()) {
         const clock = make("span");
         clock.dataset.expires = String(status.review.until);
@@ -125,13 +127,20 @@ function paint() {
           r.issue === "queue" ? "等候消息已满，稍后请重发" :
           r.issue === "expired" ? "有消息已过期，请重新发送" : "有消息未完成，请查看会话";
       }
+      if (r.state === "blocked") {
+        card.classList.add("warn");
+        title = "共享已停用";
+        note = "授权已失效。旧记录保留，开新会话后仅本群可用。";
+      }
       if (confirming === r.name) {
         note = "解除后不再收件，原会话会保留。";
         button("确认解除", "remove", "primary");
         button("取消", "cancel");
       } else {
-        button("会话", "open", "primary", !r.hasSession);
-        if (r.role) button(expanded === r.name ? "收起" : "权限", "settings", "", r.paused && r.role.state !== "granted");
+        if (r.state === "blocked") button("开新会话", "fresh", "primary", !status.online || r.paused || !r.role);
+        else button("会话", "open", "primary", !r.hasSession);
+        if (r.role && (r.state !== "blocked" || r.role.state === "granted"))
+          button(expanded === r.name ? "收起" : "权限", "settings", "", r.paused && r.role.state !== "granted");
         button(r.paused ? "恢复" : "暂停", r.paused ? "resume" : "pause");
         button("解除", "ask", "small");
       }
@@ -157,7 +166,8 @@ function paint() {
     top.prepend(icon(r.name === "dm" ? "person" : "users"), make("h2", r.label));
     top.append(make("span", title));
     card.append(top, make("p", note), bar);
-    if (r.role && expanded === r.name && confirming !== r.name) card.append(permissions(r));
+    if (r.role && expanded === r.name && confirming !== r.name &&
+        (r.state !== "blocked" || r.role.state === "granted")) card.append(permissions(r));
     return card;
   }));
   tick();

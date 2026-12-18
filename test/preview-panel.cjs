@@ -9,6 +9,10 @@ const rooms = ["dm", "four", "five"].map((name, i) => ({
   version: i ? 2 : 1, hasSession: true, received: 15, replies: 14,
   role: { role: i ? "operator" : "steward", state: i === 2 ? "granted" : "none", ticket: "test" },
 }));
+if (process.argv.includes("--blocked")) {
+  delete rooms[0].role;
+  rooms[2].state = "blocked";
+}
 app.whenReady().then(async () => {
   if (process.argv.includes("--light")) nativeTheme.themeSource = "light";
   const win = new BrowserWindow({
@@ -38,6 +42,11 @@ app.whenReady().then(async () => {
     }
     if (cmd === "cancelRole" || cmd === "drop") r.role.state = "none";
     if (cmd === "grant") r.role.state = "granted";
+    if (cmd === "fresh" && r.state === "blocked") {
+      r.state = "ready";
+      r.version++;
+      r.changed = true;
+    }
     render();
   });
   await win.loadFile(join(preview, "panel.html"));

@@ -69,7 +69,7 @@ async function start() {
       return size();
     }
     if (["local", "open", "code", "remove", "pause", "resume"].includes(cmd)) tell(cmd, name);
-    if (["begin", "cancelRole", "grant", "drop"].includes(cmd) &&
+    if (["begin", "cancelRole", "grant", "drop", "fresh"].includes(cmd) &&
         typeof ticket === "string" && /^[a-f0-9]{64}$/.test(ticket)) tell(cmd, name, ticket);
   });
   const show = (p) => { if (!win.isDestroyed()) win.webContents.send("state", p) };

@@ -63,13 +63,13 @@ async function run() {
     if (!Object.hasOwn(places, m.name)) return;
     if (m.cmd === "open") {
       const roomSession = board.session(m.name);
-      if (roomSession) {
+      if (roomSession && board.snapshot().rooms.find(r => r.name === m.name)?.state !== "blocked") {
         post({ type: "open", session: roomSession });
         board.act("viewed", m.name);
       }
       return;
     }
-    if (["begin", "cancelRole", "grant", "drop"].includes(m.cmd)) {
+    if (["begin", "cancelRole", "grant", "drop", "fresh"].includes(m.cmd)) {
       board.manage(m.cmd, m.name, m.ticket).then(command => {
         if (command) post({ type: "code", name: m.name, command });
       }).catch(() => post({ type: "notice", text: "权限状态已变化，请查看当前来源再操作。" }));

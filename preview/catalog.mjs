@@ -63,6 +63,7 @@ export function describe(channels, rows) {
     expect(matches.length === 1 || (!matches.length && c.kind === "group"));
     const h = matches[0];
     return { name: c.name, session: h?.session, version: h?.version, counts: h?.activity?.counts,
+      blocked: h?.contextBlocked === true,
       shared: !!h && rows.some(x => x !== h && x.session === h.session) };
   });
 }

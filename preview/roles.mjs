@@ -23,13 +23,13 @@ export function roles(hook, channels) {
       const multi = c.kind === "private";
       const role = multi ? "steward" : "operator";
       const targets = multi ? rows.filter(h => h.kind === "group") : [source];
-      if (multi && targets.length !== 2) continue;
+      if (multi && (targets.length !== 2 || targets.some(t => t.contextBlocked !== false))) continue;
       const expected = p => p.name === source.name && p.role === role && matches(p, targets);
       const grant = grants.find(p => expected(p) && p.sender === c.sender);
       const proof = proofs.find(p => p.id === pending.get(c.name) && expected(p) && p.expected === c.sender);
       if (proof) requireRole(!proof.sender || proof.sender === c.sender);
       const state = grant ? "granted" : proof?.sender ? "verified" : proof ? "waiting" : "none";
-      const ticket = fingerprint([c.key, c.sender, source.id, source.version, role, state, grant?.id,
+      const ticket = fingerprint([c.key, c.sender, source.id, source.version, !!source.contextBlocked, role, state, grant?.id,
         proof?.id, targets.map(t => [t.id, t.version])]);
       result.set(c.name, { source, targets, grant, proof, c,
         view: { role, state, ticket, until: proof?.expiresAt } });
@@ -42,10 +42,17 @@ export function roles(hook, channels) {
       return Object.fromEntries([...(await inspect(rows))].map(([name, info]) => [name, info.view]));
     },
     async act(cmd, name, ticket) {
-      const rows = await hook({ op: "ls" });
+      const rows = await hook({ op: "ls", status: true });
       const info = (await inspect(rows)).get(name);
       requireRole(info && info.view.ticket === ticket);
       const { view, c, source, targets, proof, grant } = info;
+      if (cmd === "fresh") {
+        requireRole(c.kind === "group" && source.contextBlocked === true);
+        const next = await hook({ op: "rotate", ...ref(source) });
+        requireRole(next.key === source.key && next.version > source.version && next.session !== source.session);
+        return;
+      }
+      requireRole(!source.contextBlocked || cmd === "drop");
       if (cmd === "begin") {
         requireRole(!grant && !proof?.sender);
         const issued = await hook({ op: "identity.begin", ...ref(source), role: view.role,
