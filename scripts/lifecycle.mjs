@@ -51,6 +51,7 @@ const projectId = 'default_project',
   project = join(home, 'projects', projectId)
 const random = () => randomBytes(32).toString('hex')
 const bare = {
+  PENGUIN_CONNECTOR_LAB: 'isolated',
   HOME: home,
   USERPROFILE: home,
   PENGUIN_HOME: home,

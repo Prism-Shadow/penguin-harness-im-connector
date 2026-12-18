@@ -15,7 +15,7 @@ export function outputOf(result) {
   return outputs[0]
 }
 
-function notices(main, inputs) {
+export function notices(main, inputs) {
   const roots = new Set()
   for (const path of Object.keys(inputs)) {
     const tail = path.split('node_modules/').at(-1)
