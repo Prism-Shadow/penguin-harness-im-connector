@@ -1,4 +1,4 @@
-#requires -Version 7
+#requires -Version 5.1
 # Windows desktop entry. Keep per-machine paths outside the repository.
 [CmdletBinding()]
 param(
@@ -11,7 +11,7 @@ param(
   [switch]$AllowQQAndModel
 )
 $ErrorActionPreference = 'Stop'
-if (-not $IsWindows -or -not $AllowQQAndModel) { throw 'explicit_windows_qq_and_model_required' }
+if ($env:OS -ne 'Windows_NT' -or -not $AllowQQAndModel) { throw 'explicit_windows_qq_and_model_required' }
 
 function Get-TrialPath([string]$Source, [string]$Kind) {
   if (-not (Test-Path -LiteralPath $Source -PathType $Kind)) { throw 'missing_trial_path' }
@@ -24,7 +24,8 @@ $package = Get-TrialPath $Plugin 'Container'
 $exe = Get-TrialPath $Electron 'Leaf'
 $runtime = Get-TrialPath $Node 'Leaf'
 $source = Get-TrialPath $Data 'Container'
-$trial = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($TrialRoot))
+$trial = [IO.Path]::GetFullPath($TrialRoot).TrimEnd('\', '/')
+if ($trial.Length -lt 4) { throw 'ambiguous_profile' }
 $comparison = [StringComparison]::OrdinalIgnoreCase
 if ($source -eq $trial -or $trial.StartsWith($source + '\', $comparison) -or $source.StartsWith($trial + '\', $comparison)) {
   throw 'ambiguous_profile'
@@ -33,7 +34,7 @@ $logs = Join-Path $env:LOCALAPPDATA 'PenguinQQPreviewLogs'
 [IO.Directory]::CreateDirectory($logs) | Out-Null
 $log = Join-Path $logs ('window-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + $PID)
 $arguments = @($entry, $build, $package, $trial, $exe, '--allow-qq-and-model', $source) |
-  ForEach-Object { '"' + [IO.Path]::TrimEndingDirectorySeparator($_) + '"' }
+  ForEach-Object { '"' + $_.TrimEnd('\', '/') + '"' }
 $child = Start-Process -FilePath $runtime -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru -ArgumentList $arguments -RedirectStandardOutput "$log.log" -RedirectStandardError "$log.err"
 $deadline = [DateTime]::UtcNow.AddSeconds(55)
 do {
