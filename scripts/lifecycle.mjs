@@ -216,6 +216,46 @@ async function ready() {
 }
 const installed = join(home, 'plugins', 'node_modules', info.name)
 const world = join(installed, 'local-world/cli.mjs')
+// One artificial process exit, confined to a disposable server and the Worker
+// it started. No PID lookup, shell or process-wide kill command is involved.
+async function crashAndRecover() {
+  const probe = join(work, 'one-fault.mjs')
+  const worker = join(installed, 'dist/worker.mjs')
+  const script = `
+    import { existsSync, writeFileSync, unlinkSync } from 'node:fs'
+    import { join } from 'node:path'
+    import { pathToFileURL } from 'node:url'
+    const dir = process.env.PENGUIN_HOME
+    if (!process.connected || dir !== ${JSON.stringify(home)}) throw Error('wrong_fixture')
+    const started = join(dir,'test-first')
+    const follow = join(dir,'test-second')
+    writeFileSync(existsSync(started) ? follow : started,'',{flag:'wx'})
+    const fault = join(dir,'test-exit')
+    setInterval(()=>{
+      if(existsSync(fault)){
+        unlinkSync(fault)
+        process.exit(70)
+      }
+    },50).unref()
+    await import(pathToFileURL(${JSON.stringify(worker)}))
+  `
+  await writeFile(probe, script, { flag: 'wx' })
+  await start({ ...env, PENGUIN_WORLD_CLI: probe })
+  await ready()
+  await writeFile(join(home, 'test-exit'), '', { flag: 'wx' })
+  await wait(
+    async () =>
+      readFile(join(home, 'test-second')).then(
+        () => true,
+        () => false,
+      ),
+    20000,
+  )
+  await ready()
+  await active(true)
+  await stop()
+}
+
 async function active(wanted, expected = info) {
   const result = await plugin('list')
   const rows = result.modules.filter((x) => x.specifier === info.name)
@@ -313,6 +353,8 @@ try {
   await active(true)
   await quiet()
   await stop()
+  stage = 'worker-recovery'
+  await crashAndRecover()
   stage = 'restart'
   await start()
   await ready()
@@ -353,7 +395,8 @@ try {
       archive: packed.sha256,
       installs: 2,
       removals: 2,
-      restarts: 3,
+      restarts: 4,
+      workerRecovery: 'confirmed',
       disabled: 'quiet',
       conflict: 'quiet',
       unsafeSession: 'rejected',
