@@ -1,4 +1,6 @@
 {
+  "plugins/world-receiver/src/hook-host.ts": "d7d579ad91472b0729d2d431497774c7d90e66e5",
+  "plugins/world-receiver/test/agent-lab.mjs": "6b22014e77be908c63c030ba4f319279268673d7",
   "plugins/world-trigger/src/accounts.ts": "606ff6344700e2cd3b76ecf98d028c751f138357",
   "plugins/world-trigger/src/command-map.ts": "58234ba0a97ef95116d915863fe8519ffbf6c1e2",
   "plugins/world-trigger/src/control.ts": "bd9fbe24f96581c0983e5c850924015a599d26ea",
