@@ -39,6 +39,12 @@ export function ackReceipt(db: DatabaseSync, event: string, sources: readonly So
   for (const source of sources) ack.run(event, destination(source));
 }
 
+// Older stores may lack group changes or blocked contexts. The artifact
+// service also creates its journal lazily, so do not cache availability.
+function hasTable(db: DatabaseSync, name: string) {
+  return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
+}
+
 // Startup only, inside Hooks.change after workerLock succeeds and before
 // serving any work. Opening another handle or inspecting status must be inert.
 export function markInterrupted(db: DatabaseSync) {
@@ -49,6 +55,8 @@ export function markInterrupted(db: DatabaseSync) {
     UPDATE rotations SET state='interrupted' WHERE state='started';
     UPDATE output_parts SET state='unconfirmed' WHERE state='reserved';
   `);
+  if (hasTable(db, "group_changes"))
+    db.exec("UPDATE group_changes SET state='unconfirmed' WHERE state='started'");
 }
 
 function bindingStatus(db: DatabaseSync, live: RecoveryLive) {
@@ -100,9 +108,33 @@ function bindingStatus(db: DatabaseSync, live: RecoveryLive) {
   return { state: state(), bindings, sessions };
 }
 
-function tally(db: DatabaseSync, table: "runs" | "rotations" | "input_receipts") {
+function tally(db: DatabaseSync, table: "runs" | "rotations" | "input_receipts" | "group_changes") {
   const rows = db.prepare(`SELECT state,COUNT(*) AS n FROM ${table} GROUP BY state`).all();
   return (state: string) => Number(rows.find((r) => r.state === state)?.n ?? 0);
+}
+
+function artifactStatus(db: DatabaseSync) {
+  if (!hasTable(db, "artifact_sends")) return {};
+  // A rejected submission does not imply no bytes left the machine.
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) FILTER (WHERE state='confirmed') AS confirmed,
+        COUNT(*) FILTER (WHERE state='unconfirmed') AS unconfirmed,
+        COUNT(*) FILTER (WHERE state='rejected') AS rejected,
+        COUNT(*) FILTER (WHERE possible=1) AS possible,
+        COUNT(*) FILTER (WHERE state='rejected' AND possible=1) AS rejected_possible
+      FROM artifact_sends`,
+    )
+    .get();
+  return {
+    artifactSends: {
+      confirmed: Number(row?.confirmed),
+      unconfirmed: Number(row?.unconfirmed),
+      rejected: Number(row?.rejected),
+      mayHaveUploaded: Number(row?.possible),
+      rejectedMayHaveUploaded: Number(row?.rejected_possible),
+    },
+  };
 }
 
 function outputStatus(db: DatabaseSync) {
@@ -141,6 +173,10 @@ export function recoveryStatus(db: DatabaseSync, live: RecoveryLive) {
   const receipt = tally(db, "input_receipts");
   const task = tally(db, "runs");
   const rotation = tally(db, "rotations");
+  const group = hasTable(db, "group_changes") ? tally(db, "group_changes") : () => 0;
+  const blocked = hasTable(db, "blocked_contexts")
+    ? db.prepare("SELECT COUNT(*) AS n FROM blocked_contexts").get()
+    : undefined;
   const history = db
     .prepare(
       `
@@ -164,6 +200,12 @@ export function recoveryStatus(db: DatabaseSync, live: RecoveryLive) {
       completed: task("completed"),
     },
     output: outputStatus(db),
+    ...artifactStatus(db),
+    groupChanges: {
+      inFlight: group("started"),
+      completed: group("completed"),
+      unconfirmed: group("unconfirmed"),
+    },
     rotations: {
       inFlight: rotation("started"),
       interrupted: rotation("interrupted"),
@@ -174,6 +216,7 @@ export function recoveryStatus(db: DatabaseSync, live: RecoveryLive) {
     history: {
       trackedSessions: Number(history?.tracked),
       previouslySharedSessions: Number(history?.shared),
+      ...(blocked ? { blockedSessions: Number(blocked.n) } : {}),
     },
   };
 }

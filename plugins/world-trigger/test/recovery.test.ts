@@ -193,9 +193,67 @@ test("operator summary separates worker ownership, live feeds, and retained hist
   for (const id of [event, h.id, h.name, h.session, h.scope, h.key, observer.id, "qq1"])
     expect(json).not.toContain(id);
   for (const row of hooks.list()) hooks.remove(row.name, row.version);
-  expect(status().history).toEqual({ trackedSessions: 1, previouslySharedSessions: 1 });
+  expect(status().history).toMatchObject({ trackedSessions: 1, previouslySharedSessions: 1 });
   hooks.set({ ...chat, session: "out", on: "none", back: "scope" });
   expect(status().state).toBe("output_only");
+});
+
+test("group changes stay fenced and are distinct from rotations and single allocations", () => {
+  const { db, hooks, status, restart } = store();
+  const h = hooks.set(chat);
+  hooks.beginGroupChange(event, () => true);
+  db.prepare("INSERT INTO group_changes VALUES (?, 'completed')").run("a".repeat(64));
+  db.prepare("INSERT INTO group_changes VALUES (?, 'unconfirmed')").run("b".repeat(64));
+  expect(status().groupChanges).toEqual({ inFlight: 1, completed: 1, unconfirmed: 1 });
+  restart();
+  restart();
+  expect(status()).toMatchObject({
+    groupChanges: { inFlight: 0, completed: 1, unconfirmed: 2 },
+    rotations: { inFlight: 0, completed: 0, interrupted: 0 },
+    sessions: { pending: 0, unconfirmed: 0 },
+  });
+  expect(() => hooks.beginGroupChange(event, () => true)).toThrow("proposal_consumed");
+  expect(hooks.get(h.name)).toEqual(h);
+  expect(JSON.stringify(status())).not.toContain(event);
+});
+
+test("optional journals can appear after startup without exposing attempts or blocked Sessions", () => {
+  const { db, hooks, status, restart } = store();
+  db.exec(`
+    DROP TABLE IF EXISTS group_changes;
+    DROP TABLE IF EXISTS blocked_contexts;
+    DROP TABLE IF EXISTS artifact_sends;
+  `);
+  restart();
+  const old = status();
+  expect(old.groupChanges).toEqual({ inFlight: 0, completed: 0, unconfirmed: 0 });
+  expect(old).not.toHaveProperty("artifactSends");
+  expect(old.history).not.toHaveProperty("blockedSessions");
+  hooks.artifacts({ current: () => false });
+  db.exec(`
+    CREATE TABLE blocked_contexts(session TEXT PRIMARY KEY);
+    INSERT INTO blocked_contexts VALUES ('blocked_private'), ('other_private');
+    INSERT INTO artifact_sends VALUES
+      ('secret_attempt_1','confirmed',1),
+      ('secret_attempt_2','unconfirmed',1),
+      ('secret_attempt_3','rejected',0),
+      ('secret_attempt_4','rejected',1);
+  `);
+  const before = db.prepare("SELECT * FROM artifact_sends ORDER BY attempt").all();
+  restart();
+  db.exec("PRAGMA query_only=ON");
+  const result = status();
+  expect(result.artifactSends).toEqual({
+    confirmed: 1,
+    unconfirmed: 1,
+    rejected: 2,
+    mayHaveUploaded: 3,
+    rejectedMayHaveUploaded: 1,
+  });
+  expect(result.output).toMatchObject({ sent: 0, originUnconfirmed: 0, scopeUnconfirmed: 0 });
+  expect(result.history.blockedSessions).toBe(2);
+  expect(db.prepare("SELECT * FROM artifact_sends ORDER BY attempt").all()).toEqual(before);
+  expect(JSON.stringify(result)).not.toMatch(/secret_attempt|blocked_private|other_private/);
 });
 
 test("unknown allocations stay blocked, paused slots stay paused, first input deduplicates", async () => {
