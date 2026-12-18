@@ -18,7 +18,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
 import { archive } from './archive.mjs'
-import { inspect } from './doctor.mjs'
+import { inspect, running } from './doctor.mjs'
 
 const [hostDir, source, alternate, ...extra] = process.argv.slice(2)
 assert.ok(
@@ -216,6 +216,38 @@ async function ready() {
 }
 const installed = join(home, 'plugins', 'node_modules', info.name)
 const world = join(installed, 'local-world/cli.mjs')
+const probe = (expected) =>
+  running(installed, expected.version, { ...bare, ...auth, ...runtime })
+const switches = []
+async function matchVersion(expected, previous) {
+  await active(true, expected)
+  await ready()
+  const health = await ask(['binding', 'health'], auth)
+  if (health.workerVersion !== expected.version) {
+    // A hot reload can preserve an existing process. Only this harness may
+    // restart its own disposable server. Never stop an operator's installation.
+    assert.ok(previous && health.workerVersion === previous.version)
+    assert.throws(() => probe(expected), /worker_restart_required/)
+    await stop()
+    await start()
+    await active(true, expected)
+    await ready()
+    switches.push('restart')
+  } else if (previous) switches.push('hot')
+  const check = probe(expected)
+  assert.equal(check.workerVersion, expected.version)
+  // The previous package may predate --running. Test the installed command
+  // as well whenever this release of the doctor is present.
+  const localDoctor = await readFile(new URL('./doctor.mjs', import.meta.url))
+  if (localDoctor.equals(await readFile(join(installed, 'doctor.mjs')))) {
+    const found = await run([join(installed, 'doctor.mjs'), '--running'], {
+      ...auth,
+      ...runtime,
+    })
+    assert.deepEqual(found.running, check)
+    assert.equal(found.digest, expected.digest)
+  }
+}
 // One artificial process exit, confined to a disposable server and the Worker
 // it started. No PID lookup, shell or process-wide kill command is involved.
 async function crashAndRecover() {
@@ -299,8 +331,7 @@ try {
   const result = await plugin('install', bundle)
   assert.ok(result.installed)
   stage = 'loaded'
-  await active(true)
-  await ready()
+  await matchVersion(info)
   stage = 'session'
   const create = (approvalMode) =>
     api('projects/' + projectId + '/agents/' + config.agentId + '/sessions', {
@@ -362,12 +393,10 @@ try {
   if (other) {
     stage = 'upgrade'
     await plugin('install', resolve(alternate), '--overwrite')
-    await active(true, other)
-    await ready()
+    await matchVersion(other, info)
     stage = 'rollback'
     await plugin('install', bundle, '--overwrite')
-    await active(true)
-    await ready()
+    await matchVersion(info, other)
   }
   stage = 'remove'
   await plugin('remove', info.name)
@@ -377,8 +406,7 @@ try {
   const file = join(work, 'connector.tgz')
   const packed = archive(bundle, file)
   await plugin('install', file)
-  await ready()
-  await active(true)
+  await matchVersion(info)
   stage = 'unbind'
   await ask(['binding', 'rm', 'probe', '--if-version', '1'], auth)
   saved = undefined
@@ -395,7 +423,10 @@ try {
       archive: packed.sha256,
       installs: 2,
       removals: 2,
-      restarts: 4,
+      restarts: 4 + switches.filter((x) => x === 'restart').length,
+      workerVersion: info.version,
+      otherVersion: other?.version,
+      switches,
       workerRecovery: 'confirmed',
       disabled: 'quiet',
       conflict: 'quiet',
