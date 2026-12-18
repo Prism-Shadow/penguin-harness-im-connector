@@ -52,12 +52,13 @@ async function answer(e) {
   return r.content.trim();
 }
 
-async function authorize(name) {
+async function authorize(name, beforeGrant) {
   const edit = op => board.manage(op, name, room(name).role.ticket);
   const code = await edit("begin");
   await wait(() => room(name).role?.state === "waiting");
   send(name, code);
   await wait(() => room(name).role?.state === "verified");
+  beforeGrant?.();
   await edit("grant");
   await wait(() => room(name).role?.state === "granted");
 }
@@ -172,6 +173,56 @@ try {
   assert.ok(!(await history(after[0])).some(m => m.type === "task_begin"));
   assert.ok(!replies.has(command.messageId) && !badReply);
   assert.equal(replies.size, 5 + (source ? negative.length : 0));
+  peer?.check();
+  pass();
+
+  // Preserve both unread switches while the same owner loses permission.
+  stage = "revoked_command_notice";
+  const group = () => room("four");
+  const version = group().version;
+  const received = group().received;
+  const sent = replies.size;
+  assert.ok(group().changed && room("dm").changed && !group().issue);
+  await board.manage("drop", "four", group().role.ticket);
+  await wait(() => group().role?.state === "none");
+  const refused = send("four", "/new");
+  await wait(() => group().issue || board.session("four") !== after[1] || replies.has(refused.messageId));
+  const stillRefused = () => {
+    assert.equal(group().issue, "rotationRefused");
+    assert.equal(group().version, version);
+    assert.deepEqual(sessions(), after);
+    assert.equal(group().received, received + 1);
+    assert.ok(group().changed && room("dm").changed && !room("dm").issue && !room("five").issue);
+    assert.equal(replies.size, sent);
+  };
+  stillRefused();
+  pass();
+
+  stage = "regrant_only_fresh_command";
+  await authorize("four", stillRefused);
+  assert.equal(group().issue, undefined);
+  // Replay the exact event after the grant, then issue identical text with a
+  // new delivery ID. Check admission too, so dedup downstream cannot mask it.
+  board.handlers.onMessage(refused);
+  assert.equal(group().received, received + 1);
+  assert.deepEqual(sessions(), after);
+  const retry = send("four", "/new");
+  board.handlers.onMessage(retry);
+  await wait(() => board.session("four") !== after[1] || group().issue || replies.has(retry.messageId));
+  const [dm, next, five] = sessions();
+  assert.ok(next && ![...initial, ...shared, ...after].includes(next));
+  assert.deepEqual([dm, five], [after[0], after[2]]);
+  assert.equal(group().version, version + 1);
+  assert.equal(group().received, received + 2);
+  assert.ok(!group().issue && group().changed);
+  board.act("viewed", "four");
+  assert.ok(!group().changed && room("dm").changed);
+  const activity = log => log.filter(p => p.type === "task_begin" ||
+    p.type === "task_end" || p.type === "text" && p.role === "user").map(p => p.type);
+  assert.deepEqual(activity(await history(after[1])), activity(fresh));
+  assert.deepEqual(activity(await history(next)), []);
+  assert.equal(replies.size, sent);
+  assert.ok(!badReply);
   peer?.check();
   pass();
   console.log(JSON.stringify({ gateway: "synthetic", model: pg.model, sendsToQQ: 0, passed,
