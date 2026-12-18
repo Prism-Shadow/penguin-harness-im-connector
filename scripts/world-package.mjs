@@ -15,7 +15,15 @@ import assert from 'node:assert/strict'
 // Only fixed options are passed to the Windows package manager shims.
 // Paths chosen by the caller stay in cwd, never in shell expressions.
 export function run(cwd, manager, ...args) {
-  const opts = { cwd, stdio: 'inherit', windowsHide: true }
+  // npm prints the resulting filename even with --silent. A caller such as
+  // archive or lifecycle owns stdout and emits exactly one JSON document.
+  const quietPack =
+    manager === 'npm' && args[0] === 'pack' && args.includes('--silent')
+  const opts = {
+    cwd,
+    stdio: quietPack ? ['ignore', 'ignore', 'inherit'] : 'inherit',
+    windowsHide: true,
+  }
   if (process.platform === 'win32') {
     if (!args.every((a) => /^[a-zA-Z0-9@./=_~-]+$/.test(a)))
       throw Error('invalid build argument')

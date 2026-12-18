@@ -1,11 +1,20 @@
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdtempSync,
+  readFileSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
   entries,
   manifest,
+  digest,
   inventory,
   inspect,
   running,
@@ -132,4 +141,28 @@ test('running probes isolate credentials and reject stale or unversioned workers
       ),
     /worker_probe_failed/,
   )
+})
+
+test('offline archive prints a single JSON result and never replaces a previous file', (t) => {
+  const { dir, root } = build(t)
+  const output = join(dir, '本机 1.tgz')
+  const archive = () =>
+    execFileSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL('../scripts/archive.mjs', import.meta.url)),
+        root,
+        output,
+      ],
+      { encoding: 'utf8', windowsHide: true, stdio: 'pipe', timeout: 30000 },
+    )
+  const result = JSON.parse(archive())
+  const bytes = readFileSync(output)
+  assert.deepEqual(result, {
+    version: '0.1.0-local',
+    size: bytes.length,
+    sha256: digest(bytes),
+  })
+  assert.throws(archive, /choose a new/)
+  assert.deepEqual(readFileSync(output), bytes)
 })
