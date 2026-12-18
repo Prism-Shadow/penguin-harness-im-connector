@@ -1,5 +1,5 @@
 // An operating-session admission code is local to this account and process.
-// The QQ adapter supplies normalized, direct text. Keep raw routing in the gateway.
+// Keep raw routing and signed attachment addresses inside the gateway.
 import { randomBytes, createHmac } from "node:crypto";
 
 export const places = { dm: "私聊", four: "4 人群", five: "5 人群" };
@@ -7,7 +7,7 @@ const lifetime = 5 * 60_000;
 const valid = (s) => typeof s === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(s);
 const reserved = /联接码|\/(?:pair|confirm|link)\b|\b[a-f0-9]{24}\b/i;
 
-export function admission({ now = Date.now, allowControl = () => false } = {}) {
+export function admission({ now = Date.now, allowControl = () => false, prepareMedia } = {}) {
   const key = randomBytes(32);
   const digest = (...parts) => createHmac("sha256", key).update(JSON.stringify(parts)).digest("hex");
   const rooms = new Map(Object.keys(places).map((name) => [name, {
@@ -72,10 +72,13 @@ export function admission({ now = Date.now, allowControl = () => false } = {}) {
     }
     if (seen.has(delivery) || seen.size >= 50000) return;
     seen.set(delivery, t);
-    if (e.original !== true || e.quoted || e.attachments?.length || e.media?.length ||
-        typeof e.content !== "string") return;
+    const hasMedia = Array.isArray(e.attachments) && e.attachments.length > 0;
+    if (e.quoted || e.media != null || typeof e.content !== "string" ||
+        (e.attachments != null && !Array.isArray(e.attachments)) ||
+        (!hasMedia && e.original !== true)) return;
     const text = e.content.trim();
-    if (!text || text.length > 4000) return;
+    if ((!text && !hasMedia) || text.length > 4000) return;
+    if (hasMedia && (!prepareMedia || reserved.test(text) || /^\/new(?:\s|$)/i.test(text))) return;
     const existing = [...rooms.values()].find((r) => r.peer === peer);
     if (reserved.test(text)) {
       const control = /^\/(pair|confirm) [a-f0-9]{24}$/.exec(text);
@@ -102,9 +105,30 @@ export function admission({ now = Date.now, allowControl = () => false } = {}) {
     let used = false;
     const current = () => online && arrival === epoch && existing.generation === gen &&
       existing.peer === peer && !existing.paused && now() - t < 60000;
+    // An attachment is never proof of a control request. Only the admitted
+    // lease can read, even after a disconnect followed by a rapid re-pair.
+    let media, read;
+    if (hasMedia) {
+      let reader;
+      try { reader = prepareMedia(e.attachments.slice(0, 4)) } catch { return }
+      if (!Array.isArray(reader?.kinds) || reader.kinds.length !== Math.min(e.attachments.length, 4) ||
+          !reader.kinds.every(k => ["file", "image", "voice", "unsupported"].includes(k)) ||
+          typeof reader.read !== "function") return;
+      media = [...reader.kinds];
+      read = async () => {
+        if (!current() || !reader) throw Error("media_denied");
+        const before = reader;
+        reader = undefined;
+        const parts = await before.read();
+        if (!current() || !Array.isArray(parts) || parts.length !== media.length ||
+            parts.some((p, i) => typeof p !== "string" || p.length > (media[i] === "image" ? 2800000 : 32768) ||
+              (media[i] !== "image" && reserved.test(p)))) throw Error("media_denied");
+        return parts;
+      };
+    }
     return {
-      type: "message", name: existing.name, current,
-      event: { kind, openid, senderOpenid, messageId, original: true, content: text,
+      type: "message", name: existing.name, current, ...(read && { read }),
+      event: { kind, openid, senderOpenid, messageId, original: !media, content: text, ...(media && { media }),
         ...(e.full ? { full: true, mentioned: true } : {}) },
       async reply(client, content, reviewValid) {
         const live = () => current() && (!reviewValid || kind === "c2c" && reviewValid());
