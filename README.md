@@ -2,7 +2,7 @@
 
 把 World 和 Penguin 的消息插件装配为一组可以复核的 QQ 版本。这里维护联合版本、连接授权和验收。Session 与 Task 仍由 Penguin 提供。
 
-[双群与私聊实测](docs/QQ-FIELD.md) · [QQ 接入、授权与回退](docs/QQ.md) · [Trigger 宿主改动](https://github.com/SXP-Simon/penguin-harness/pull/2) · [Receiver 宿主改动](https://github.com/SXP-Simon/penguin-harness/pull/3)
+[双群与私聊实测](docs/QQ-FIELD.md) · [Q01 到 Q12 回归和评审](docs/VERIFICATION.md) · [QQ 接入、授权与回退](docs/QQ.md) · [Trigger 宿主改动](https://github.com/SXP-Simon/penguin-harness/pull/2) · [Receiver 宿主改动](https://github.com/SXP-Simon/penguin-harness/pull/3)
 
 **World 的源码独立维护，运行时随 Connector 一起安装。** 当前用户入口为 `world`。仓库名、npm 发布名和命令名可以不同。本文命令里的 `../world-im` 只是本地检出目录的一个例子，可以换成其他绝对路径或相对路径。
 
@@ -38,6 +38,18 @@ node scripts/verify.mjs ../im-preview
 ```
 
 前后各校验一次目录。十一个检查依次覆盖宿主启停、QQ 网关与权限、主动输出、语音转写与缺失、飞书话题、历史范围、Binding 双入口、两账号隔离、账号首条自动分配、Agent 受托操作和两群一私聊的完整回放。最后一项按真实网关帧格式重复投递每条合成输入，核对 16 步、5 个会话、9 个任务、4 次工具调用、8 条文字和 1 份报告的内容摘要。它们使用临时配置、回环模型和模拟平台，不需要 QQ 或模型凭据。末尾 JSON 的 `mode` 是 `loopback`，只说明本地验证通过。线上平台回执、客户端显示和文件实际内容需要另行验证。
+
+## 按问题复测
+
+在 Connector 检出中，可以只检查配对权限和进程中断，也可以复测全部 12 组。需要包含单测输入清单的新版安装。JSON 输出按编号列出失败的检查项。所有场景只用本机模拟数据，不调用 QQ 账号或在线模型。
+
+```sh
+node scripts/bench.mjs --list
+node scripts/bench.mjs ../im-preview Q04 Q11
+node scripts/bench.mjs ../im-preview
+```
+
+[逐项查看测试范围和现场证据](docs/VERIFICATION.md)。按编号回归与联合验收有重叠。只有现场记录能说明真实客户端是否收到消息。
 
 ## 模块所有权
 
