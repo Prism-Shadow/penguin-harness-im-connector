@@ -1,8 +1,6 @@
 // One account owns a single set of subscriptions, session queues and grants.
 // Only the parent can access QQ. This process holds no QQ client credentials.
 import { randomBytes } from "node:crypto";
-import { createServer } from "node:net";
-import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -48,15 +46,12 @@ function reply(id, text) {
   });
 }
 
-async function run({ joint, home, appId, channels, retired, workspace, agentId, projectId, db, port, portable }) {
+async function run({ joint, home, appId, channels, retired, workspace, agentId, agentEnv, projectId, db, port, portable }) {
   const world = join(joint, "receiver/runtime/node_modules/world");
   const { invokeHost } = await load(world, "src/hook.mjs");
   const { host } = await load(joint, "penguin/plugins/world-receiver/test/qq-host.mjs");
-  const probe = createServer().listen(0, "127.0.0.1");
-  await once(probe, "listening");
-  const owner = { WORLD_HOOK_PORT: String(probe.address().port), WORLD_HOOK_TOKEN: randomBytes(32).toString("hex") };
-  await new Promise(resolve => probe.close(resolve));
-  Object.assign(process.env, owner, { PENGUIN_HOME: home, PORT: String(port),
+  const owner = { WORLD_HOOK_PORT: agentEnv.WORLD_HOOK_PORT, WORLD_HOOK_TOKEN: randomBytes(32).toString("hex") };
+  Object.assign(process.env, agentEnv, owner, { PENGUIN_HOME: home, PORT: String(port), PENGUIN_IM_DELEGATED: "1",
     WORLD_TEST_PORTABLE: portable,
     PENGUIN_WORLD_HOOK: JSON.stringify({ projectId, agentId, workspace, db }) });
   const catalog = channels.map(({ name, kind, peer, sender }) => ({

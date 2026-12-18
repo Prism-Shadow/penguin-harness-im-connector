@@ -10,6 +10,7 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { modelConfig } from "../scripts/model-replay.mjs";
 import { checkProfile } from "./profile.mjs";
+import { provision } from "./agent.mjs";
 
 export const safeEnv = () => Object.fromEntries(
   ["PATH", "SystemRoot", "TEMP", "TMP", "LANG", "PATHEXT", "COMSPEC", "WINDIR"]
@@ -72,6 +73,9 @@ export async function penguin({ joint, portable, root, source, localModel }) {
   const configPath = join(agent, "system_config.yaml");
   if (!existsSync(configPath)) await writeFile(configPath, JSON.stringify(system, null, 2), { flag: "wx", mode: 0o600 });
   const port = await freePort(), origin = "http://localhost:" + port;
+  let hookPort = await freePort();
+  while (hookPort === port) hookPort = await freePort();
+  const qq = await provision(project, portable, system, hookPort);
   const child = spawn(process.execPath, [join(packages, "server/dist/index.js")], {
     cwd: root, windowsHide: true, stdio: "ignore", env: {
       ...safeEnv(), PENGUIN_HOME: home, HOME: home, USERPROFILE: home,
@@ -80,10 +84,10 @@ export async function penguin({ joint, portable, root, source, localModel }) {
       PENGUIN_CLI_ENTRY: join(packages, "cli/dist/penguin.js"),
     },
   });
-  const closed = once(child, "close");
+  const closed = once(child, "close").finally(() => qq.release());
   let credential;
   const close = async () => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
+    if (child.exitCode !== null || child.signalCode !== null) return closed;
     if (credential) {
       try {
         const r = await fetch(origin + "/api/desktop/shutdown", { method: "POST", redirect: "error",
@@ -113,7 +117,8 @@ export async function penguin({ joint, portable, root, source, localModel }) {
       const found = await api(base).catch(() => null);
       if (found) {
         const info = found.agents.find(a => a.agentId === agentId);
-        if (!info || info.toolCount !== 0) throw Error("unsafe_tools");
+        const selected = found.agents.find(a => a.agentId === qq.agentId);
+        if (!info || info.toolCount !== 0 || selected?.toolCount !== 1) throw Error("unsafe_tools");
         break;
       }
       await delay(250);
@@ -125,15 +130,15 @@ export async function penguin({ joint, portable, root, source, localModel }) {
     const signIn = planSignIn({ root: home, origin, mint: mintApiToken });
     if (signIn.outcome !== "cookie") throw Error("desktop_login");
     credential = signIn.cookie.name + "=" + signIn.cookie.value;
-    const create = async (title) => {
-      const entry = await api(base + "/" + agentId + "/sessions", {
-        workspace, client: "web", approvalMode: "deny-all",
+    const create = async (title, forQQ = false) => {
+      const entry = await api(base + "/" + (forQQ ? qq.agentId : agentId) + "/sessions", {
+        workspace, client: "web", approvalMode: forQQ ? "always-ask" : "deny-all",
       });
       const session = entry.session.sessionId;
       await api("sessions/" + encodeURIComponent(session), { title }, "PATCH");
       return session;
     };
-    return { origin, create, api, close, closed, loader, cookie: signIn.cookie,
+    return { origin, create, api, close, closed, loader, cookie: signIn.cookie, qq,
       model: actual.default_model.model_id, fields: { joint, portable, home, workspace, agentId, projectId, port } };
   } catch (e) { await close(); throw e }
 }

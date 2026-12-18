@@ -138,11 +138,11 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
       if (!channels.length) { changing = false; return }
       const dm = channels.find(c => c.name === "dm");
       if (dm && !dm.session) {
-        dm.session = await pg.create("QQ · " + places.dm);
+        dm.session = await pg.create("QQ · " + places.dm, true);
         titled.add(dm.session);
       }
       if (!current()) return;
-      const w = launch(pg, { appId, db, channels, retired: [...retired] },
+      const w = launch(pg, { appId, db, agentId: pg.qq.agentId, agentEnv: pg.qq.env, channels, retired: [...retired] },
         m => receive(w, rev, m), fail);
       worker = w;
     }).catch(() => fail("startup"));
