@@ -20,7 +20,7 @@
     }
   },
   "packager": "b0f342292d6e8d003f1e7df7019ac5697bf1c51029ce09152d983012f5e35606",
-  "labRunner": "3a6fadf878315739218ab9db72e0122b7a6cde431870dc30a46e86b62e9ee7ad",
+  "labRunner": "4b0565274b025ca60506aa77e496ee3307a1f19f3b4585b1a47a71478a04088c",
   "fingerprint": "83458f2ebad8adefd106a96502139da73f8e93992555f625c1f50b8fac8fd5cd",
   "archives": {
     "current": {
@@ -47,7 +47,11 @@
     "removals": 4,
     "otherArchive": "e0510a98fc1d6f7bef82ac434931cb9a6aeec9704fa460c9ffbc660b656e412e",
     "unloadedSwitches": 2,
-    "restarts": 6,
+    "registeredMcp": {
+      "tools": 7,
+      "unboundEvent": "denied"
+    },
+    "restarts": 7,
     "workerVersion": "0.1.0-connector.g05b31daaf82f.pd98f3d317d3c",
     "otherVersion": "0.1.0-connector.g05b31daaf82f.p4652556cee6d",
     "switches": [
@@ -73,7 +77,11 @@
       "installs": 2,
       "removals": 2,
       "unloadedSwitches": 0,
-      "restarts": 4,
+      "registeredMcp": {
+        "tools": 7,
+        "unboundEvent": "denied"
+      },
+      "restarts": 5,
       "workerVersion": "0.1.0-connector.g05b31daaf82f.p4652556cee6d",
       "switches": [],
       "workerRecovery": "confirmed",
@@ -148,5 +156,6 @@
       "toolCalls": 4
     }
   },
-  "liveEvidence": "qq-model-live-2026-12-18.json"
+  "liveEvidence": "qq-model-live-2026-12-18.json",
+  "modelRunner": "ca8e4377a57cc344828d49c7a81281119196e34ff3b2a994d71d9e1e9122fe44"
 }
