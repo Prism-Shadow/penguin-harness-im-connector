@@ -30,6 +30,7 @@ for (const suite of [
   'account-isolation',
   'account-agent',
   'delegated',
+  'field-replay',
 ]) {
   console.log('Checking ' + suite)
   execFileSync(
