@@ -44,7 +44,11 @@ test("identity requires the v4 owner, the selected QQ sender, a current binding 
   const admin = "a".repeat(48),
     agent = "b".repeat(48),
     observer = "c".repeat(48);
-  const service = controls(worker, admin, { s: observer }, agent, true);
+  const workerVersion = "0.1.0-connector.g0123456789ab.p123456789abc";
+  expect(() => controls(worker, admin, {}, agent, true, "C:/path")).toThrow(
+    "invalid_worker_version",
+  );
+  const service = controls(worker, admin, { s: observer }, agent, true, workerVersion);
   service.listen(0, "127.0.0.1");
   await once(service, "listening");
   const port = (service.address() as { port: number }).port;
@@ -64,9 +68,10 @@ test("identity requires the v4 owner, the selected QQ sender, a current binding 
     expect((await post("/v4/hook", admin, { op: "rm", name: "a", version: 1 })).ok).toBe(false);
     expect(await request({ op: "identity.pending" }, port, admin)).toEqual([]);
     const health = await request({ op: "binding.health" }, port, admin);
-    expect(health).toMatchObject({ exclusiveScope: "worker", state: "unavailable" });
+    expect(health).toMatchObject({ workerVersion, exclusiveScope: "worker", state: "unavailable" });
     expect(JSON.stringify(health)).not.toContain(h.scope);
     expect((await post("/v4/hook", agent, { op: "binding.health" })).status).toBe(403);
+    expect((await post("/v4/hook", observer, { op: "binding.health" })).status).toBe(403);
     const issued = (await request(begin, port, admin)) as { id: string; code: string };
     const e = {
       key,

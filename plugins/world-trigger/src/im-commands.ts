@@ -13,7 +13,7 @@ import { controls, imPort, request, secret, type Request } from "./control.js";
 
 export function registerIM(
   command: Command,
-  ctx: CliCommandContext,
+  ctx: CliCommandContext & { readonly workerVersion?: string },
   call: (x: Request) => Promise<unknown> = request,
 ) {
   const write = (x: unknown) => ctx.stdout.write(JSON.stringify(x) + "\n");
@@ -140,6 +140,7 @@ export function registerIM(
           grants,
           process.env.WORLD_AGENT_TOKEN,
           process.env.WORLD_AGENT_PROFILE === "conversation" || delegated,
+          ctx.workerVersion,
         );
         server.listen(port, "127.0.0.1");
         await once(server, "listening");

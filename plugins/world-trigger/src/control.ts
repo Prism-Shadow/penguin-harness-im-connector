@@ -46,7 +46,12 @@ export function controls(
   grants: Record<string, string> = {},
   agent?: string,
   conversation = false,
+  workerVersion?: string,
 ) {
+  check(
+    workerVersion === undefined || /^[0-9a-zA-Z._-]{1,120}$/.test(workerVersion),
+    "invalid_worker_version",
+  );
   secret(admin);
   const serviceTokens = new Set([process.env.WORLD_TOKEN, process.env.PENGUIN_API_TOKEN]);
   check(!serviceTokens.has(admin), "separate_service_tokens");
@@ -120,7 +125,7 @@ export function controls(
         return worker.delegation.approveFile(p);
       case "binding.health":
         only();
-        return worker.health();
+        return workerVersion ? { ...(await worker.health()), workerVersion } : worker.health();
       case "identity.begin":
         only("name", "role", "targets", "version", "sender");
         return manager.beginPair(p);
