@@ -1,3 +1,4 @@
+import type { PairRequest } from "./identity.js";
 import { createServer } from "node:http";
 import { check, identifier } from "./delivery.js";
 import { positive, type SetHook } from "./manager.js";
@@ -5,6 +6,10 @@ import type { Worker } from "./worker.js";
 import type { AccountEdit } from "./accounts.js";
 
 export type Request =
+  | ({ op: "identity.begin" } & PairRequest)
+  | { op: "identity.ls" | "identity.pending" }
+  | { op: "identity.confirm"; id: string; sender: string }
+  | { op: "identity.revoke"; id: string }
   | { op: "account.ls"; account?: string }
   | ({ op: "account.set" } & AccountEdit)
   | { op: "account.pause" | "account.resume"; name: string; version: number; key: string }
@@ -102,6 +107,21 @@ export function controls(
         "unexpected_option",
       );
     switch (p.op) {
+      case "identity.begin":
+        only("name", "role", "targets", "version", "sender");
+        return manager.beginPair(p);
+      case "identity.confirm":
+        only("id", "sender");
+        return manager.confirmPair(identifier(p.id), p.sender);
+      case "identity.ls":
+        only();
+        return manager.hooks.identity.list(manager.lease);
+      case "identity.pending":
+        only();
+        return manager.hooks.identity.pending(manager.lease);
+      case "identity.revoke":
+        only("id");
+        return { revoked: manager.hooks.identity.revoke(manager.lease, identifier(p.id)) };
       case "account.ls":
         only("account");
         return p.account === undefined
@@ -180,10 +200,12 @@ export function controls(
     const current =
       conversation && req.url === "/v1/current" && agent !== undefined && key === agent;
     const tool = agent !== undefined && key === agent && (req.url === "/v1/hook" || current);
+    const owner = key === admin && req.url === "/v4/hook";
     const account = key === admin && req.url === "/v3/hook";
     if (
       req.method !== "POST" ||
-      (!account &&
+      (!owner &&
+        !account &&
         !current &&
         req.url !== "/v1/hook" &&
         req.url !== "/im/hook" &&
@@ -202,6 +224,11 @@ export function controls(
         parts.push(part);
       }
       const input = JSON.parse(Buffer.concat(parts).toString());
+      if (!tool)
+        check(
+          (typeof input?.op === "string" && input.op.startsWith("identity.")) === owner,
+          "unknown_operation",
+        );
       if (!tool)
         check(
           (typeof input?.op === "string" && input.op.startsWith("account.")) === account,
@@ -253,7 +280,13 @@ export async function request(
         input.emit !== undefined ||
         input.markdown !== undefined ||
         input.split !== undefined));
-  const path = input.op.startsWith("account.") ? "/v3/hook" : v2 ? "/v2/hook" : "/im/hook";
+  const path = input.op.startsWith("identity.")
+    ? "/v4/hook"
+    : input.op.startsWith("account.")
+      ? "/v3/hook"
+      : v2
+        ? "/v2/hook"
+        : "/im/hook";
   const res = await fetch("http://127.0.0.1:" + port + path, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: "Bearer " + token },

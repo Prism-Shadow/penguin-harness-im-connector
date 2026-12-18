@@ -3,6 +3,7 @@ import { check, delivery, digest, identifier, scopeIdentity } from "./delivery.j
 import { Hooks, pathOf, cursor, type Cursor, type Hook, type Mode } from "./hooks.js";
 import { world, type Call } from "./dispatch.js";
 import { accountCatalog } from "./account-plan.js";
+import type { PairRequest } from "./identity.js";
 import type { AccountEdit, Pending } from "./accounts.js";
 import { limits, originAllowed, type OutputResource, type Presentation } from "./output-policy.js";
 
@@ -23,7 +24,7 @@ export type Feed = Receipt & { key: string; on: string; match: Mode; media: bool
 type Resource = OutputResource & {
   autoSession?: boolean;
   on: string;
-  channel: { kind: "private" | "group" };
+  channel: { platform: string; bot: string; kind: "private" | "group" };
   key: string;
   events: Mode[];
   reply?: Receipt;
@@ -88,7 +89,7 @@ export function positive(version: unknown): number {
 export class Manager {
   private enrolling = 0;
   private readonly leases = new Map<string, Feed>();
-  private get lease() {
+  get lease() {
     const { projectId, agentId, workspace } = this.target;
     return digest(["penguin-im", projectId, agentId, workspace]);
   }
@@ -100,6 +101,46 @@ export class Manager {
     private readonly create?: CliCommandContext["createIMSession"],
   ) {
     this.hooks.accounts.checkOwner(this.lease);
+  }
+  private async pairScopes(names: string[]) {
+    const rows = await Promise.all(
+      names.map(async (name) => {
+        const h = this.hooks.get(identifier(name));
+        check(h, "missing_hook");
+        const row = await this.binding(h);
+        check(
+          row.channel.platform === "qq" && h.on !== "none" && row.events.includes(h.on),
+          "not_qq_input",
+        );
+        return row.channel.bot;
+      }),
+    );
+    check(new Set(rows).size === 1, "different_account");
+  }
+  async beginPair(p: PairRequest) {
+    check(
+      !p.targets ||
+        (Array.isArray(p.targets) &&
+          p.targets.length <= 8 &&
+          p.targets.every(
+            (t) =>
+              t &&
+              typeof t === "object" &&
+              Object.keys(t).length === 2 &&
+              positive(t.version) &&
+              identifier(t.name),
+          )),
+      "invalid_targets",
+    );
+    positive(p.version);
+    await this.pairScopes([p.name, ...(p.targets ?? []).map((t) => t.name)]);
+    return this.hooks.identity.begin(this.lease, p);
+  }
+  async confirmPair(id: string, sender: string) {
+    const pending = this.hooks.identity.pending(this.lease).find((x) => x.id === identifier(id));
+    check(pending && pending.sender === sender, "pair_unverified");
+    await this.pairScopes([pending.name, ...pending.targets]);
+    return this.hooks.identity.confirm(this.lease, id, sender);
   }
   async preview(account: string) {
     return this.hooks.accounts.preview(

@@ -203,6 +203,9 @@ export class IdentityStore {
       check(p && p.lease === lease && p.sender && p.sender === sender, "pair_unverified");
       check(this.current(p), "stale_hook");
       const grantId = randomUUID();
+      // A legacy process must not open a database with delegated authority.
+      if (Number(this.db.prepare("PRAGMA user_version").get()?.user_version) < 4)
+        this.db.exec("PRAGMA user_version=4");
       const targets = p.targets.map(({ id, key }) => ({ id, key }));
       this.db
         .prepare("INSERT OR REPLACE INTO identity_grants VALUES (?,?,?,?,?,?,?)")

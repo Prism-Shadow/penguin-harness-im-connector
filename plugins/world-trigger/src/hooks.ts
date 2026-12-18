@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { IdentityStore } from "./identity.js";
 import { Accounts } from "./accounts.js";
 import { randomUUID } from "node:crypto";
 import { check, identifier } from "./delivery.js";
@@ -45,6 +46,7 @@ function valid(spec: HookInput) {
 // One project per file. Never open a legacy Trigger store as a Hook database.
 export class Hooks {
   readonly accounts: Accounts;
+  readonly identity: IdentityStore;
   private readonly db: DatabaseSync;
   constructor(file: string, project: string) {
     identifier(project);
@@ -72,7 +74,9 @@ export class Hooks {
         }
         check(
           this.db.prepare("PRAGMA application_id").get()?.application_id === 0x494d4831 &&
-            [1, 2, 3].includes(Number(this.db.prepare("PRAGMA user_version").get()?.user_version)),
+            [1, 2, 3, 4].includes(
+              Number(this.db.prepare("PRAGMA user_version").get()?.user_version),
+            ),
           "not_hook_database",
         );
         check(this.db.prepare("SELECT id FROM project").get()?.id === project, "wrong_project");
@@ -89,7 +93,13 @@ export class Hooks {
             event TEXT PRIMARY KEY,hook TEXT NOT NULL,state TEXT NOT NULL,result TEXT);
         `);
       });
+      this.identity = new IdentityStore(this.db, {
+        list: () => this.list(),
+        get: (name) => this.get(name),
+        transaction: (fn) => this.change(fn),
+      });
       this.accounts = new Accounts(this.db, {
+        erase: (hook) => this.erase(hook),
         transaction: (fn) => this.change(fn),
         list: () => this.list(),
         next: (name) => this.next(name),
@@ -178,6 +188,8 @@ export class Hooks {
     valid(input);
     const { name, scope, session, key, kind, on, observe, back } = input;
     const id = before?.id ?? randomUUID();
+    if (before && (before.key !== key || before.kind !== kind || on === "none" || observe))
+      this.identity.invalidate(id);
     const format = plan(input);
     // Do not let a v1 Worker silently reinterpret a v2 policy as final reply.
     if (
@@ -245,6 +257,10 @@ export class Hooks {
       .run(id, name, scope, key, session, back, JSON.stringify(hook));
     return hook;
   }
+  private erase(hook: Hook) {
+    this.identity.invalidate(hook.id);
+    this.db.prepare("DELETE FROM hooks WHERE id=?").run(hook.id);
+  }
   remove(name: string, version: number) {
     return this.change(() => {
       const rule = this.accounts.find(name);
@@ -254,7 +270,7 @@ export class Hooks {
       }
       const hook = this.current(name, version);
       if (hook.managedBy) this.accounts.pause(hook.key);
-      this.db.prepare("DELETE FROM hooks WHERE id=?").run(hook.id);
+      this.erase(hook);
       return { removed: name, version };
     });
   }
