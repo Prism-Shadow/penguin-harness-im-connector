@@ -16,9 +16,31 @@ export function prepared(root) {
   return versions
 }
 
+// R77 used the old dependency key. Never probe the legacy package as a
+// recovery path for an incomplete install in the current slot.
+function worldPath(root) {
+  const runtime = 'receiver/runtime'
+  const { dependencies = {} } = JSON.parse(
+    readFileSync(join(root, runtime, 'package.json')),
+  )
+  const current = runtime + '/node_modules/world'
+  if (Object.hasOwn(dependencies, 'world')) return current
+  if (
+    Object.hasOwn(dependencies, 'world-im') &&
+    !lstatSync(join(root, current), { throwIfNoEntry: false })
+  )
+    return runtime + '/node_modules/world-im'
+  throw Error('unrecognized World installation')
+}
+
 // A local consistency check, not a signature. Every path is chosen here,
 // never read from an untrusted list of files in installed.json.
 export function filesOf(root) {
+  return inventory(root).files
+}
+
+function inventory(root) {
+  const world = worldPath(root)
   const files = {}
   function record(path) {
     const file = join(root, path)
@@ -38,7 +60,7 @@ export function filesOf(root) {
     'receiver/package.json',
     'receiver/runtime/package.json',
     'receiver/runtime/package-lock.json',
-    'receiver/runtime/node_modules/world-im',
+    world,
     'receiver/runtime/node_modules/silk-wasm',
     'penguin/packages/cli/dist',
     'penguin/packages/server/dist',
@@ -48,10 +70,11 @@ export function filesOf(root) {
     'receiver/dist/index.js',
     'penguin/packages/cli/dist/penguin.js',
     'penguin/packages/server/dist/index.js',
-    'receiver/runtime/node_modules/world-im/src/cli.mjs',
+    world + '/package.json',
+    world + '/src/cli.mjs',
   ])
     assert.ok(Object.hasOwn(files, file), 'missing entry: ' + file)
-  return files
+  return { files, world }
 }
 
 export function verify(root) {
@@ -59,11 +82,11 @@ export function verify(root) {
   const stamp = JSON.parse(readFileSync(join(root, 'installed.json')))
   assert.deepEqual(stamp.versions, expected, 'stale installation')
   assert.equal(stamp.contract?.major, 1, 'incompatible World installation')
-  const files = filesOf(root)
+  const { files, world } = inventory(root)
   assert.deepEqual(
     stamp.files,
     files,
     'installation changed, rebuild before testing',
   )
-  return { versions: expected, files: Object.keys(files).length }
+  return { versions: expected, files: Object.keys(files).length, world }
 }

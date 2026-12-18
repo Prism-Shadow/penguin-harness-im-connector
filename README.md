@@ -7,7 +7,7 @@
 需要 Node 24+、Git 和 tar。按顺序提供一个尚不存在的输出目录及三份受信任的本地检出。World 仓库需要单独访问权限，构建产物仅供本地使用。
 
 ```sh
-node --test
+npm test
 node scripts/prepare.mjs ../im-preview ../world-im ../penguin-world-trigger ../penguin-world-receiver
 ```
 
@@ -23,9 +23,9 @@ node scripts/prepare.mjs ../im-preview ../world-im ../penguin-world-trigger ../p
 node scripts/build.mjs ../im-preview
 ```
 
-构建只安装依赖并编译。不会连接 QQ 或切换日用账号。`receiver/dist/index.js` 是插件入口，`receiver/runtime/node_modules/world-im/src/cli.mjs` 是随包提供的 CLI。宿主与 Worker 分别使用同一目录中的 `penguin/packages/server/dist/index.js` 与 `penguin/packages/cli/dist/penguin.js`。请保留整个目录，Penguin 依赖工作区，无法只复制入口脚本。
+构建只安装依赖并编译。不会连接 QQ 或切换日用账号。`receiver/dist/index.js` 是插件入口，`receiver/runtime/node_modules/world/src/cli.mjs` 是随包提供的 CLI。宿主与 Worker 分别使用同一目录中的 `penguin/packages/server/dist/index.js` 与 `penguin/packages/cli/dist/penguin.js`。请保留整个目录，Penguin 依赖工作区，无法只复制入口脚本。
 
-World 从固定提交打成本地包，按锁文件安装并验证运行协议和 Silk 编码器。`installed.json` 记录版本、包摘要和关键目录的文件摘要。它用于本地一致性检查，不能验证来源可信度，不能替代签名。构建中断时请选新的输出目录。请勿上传安装目录、私有包或账号配置。
+用户入口为 `world`。独立源码仓库名和 npm 包名由 World 自行决定，本地安装统一使用 `world` 依赖键。World 从固定提交打成本地包，按锁文件安装并验证运行协议和 Silk 编码器。`installed.json` 记录版本、包摘要和关键目录的文件摘要。它用于本地一致性检查，不能验证来源可信度，不能替代签名。构建中断时请选新的输出目录。请勿上传安装目录、私有包或账号配置。
 
 ## 在本地验收同一份安装
 
