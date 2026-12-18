@@ -45,6 +45,9 @@ export const cases = {
   Q05: [
     '私聊提出共享并确认',
     'delegated',
+    'receiver/field-model',
+    'receiver/model-mmsp',
+    'receiver/model-gate',
     'trigger/group-change',
     'trigger/proposals',
     'trigger/private-roles',
@@ -62,6 +65,8 @@ export const cases = {
   Q07: ['入站附件和转写缺失', 'qq-voice', 'qq', 'messaging/qq-receiver'],
   Q08: [
     '报告生成与限定投递',
+    'receiver/field-model',
+    'receiver/model-mmsp',
     'field-replay',
     'trigger/artifacts',
     'trigger/delegation',
@@ -70,6 +75,8 @@ export const cases = {
   ],
   Q09: [
     '文件替换、重复与撤权',
+    'receiver/field-model',
+    'receiver/model-gate',
     'qq',
     'trigger/artifacts',
     'trigger/delegation',
