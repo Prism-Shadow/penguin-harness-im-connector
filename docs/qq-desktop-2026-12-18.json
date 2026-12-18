@@ -1,0 +1,156 @@
+{
+  "date": "2026-12-18",
+  "target": "windows-x64",
+  "node": "26.7.0",
+  "electron": "43.8.3",
+  "desktopCommit": "0f37e27f709668640493ef09553ed50141e977f65d98b18a8f944de8e977765c",
+  "plugin": "0.1.0-connector.g24da1f35fae7.pe08e3a0f31bb",
+  "connector": {
+    "commit": "24da1f35fae75f2a85b5d24464b436b4cc54dd856e5276bdc5ce2faae122f625",
+    "tree": "d1114266c80c0c058d559d93a6d14cf969f8e0460da3b49a12f7d86e766c1a84",
+    "modules": 58
+  },
+  "sources": {
+    "penguin": "389b188dbae24c360f2988cf5664f714a38b1594",
+    "world": "26839a910ee687d4b28add310d10ff138c9ac49e",
+    "trigger": {
+      "base": "3026f46531af2cd6d29676cd9eacdc56d7c671c8",
+      "head": "6e261e38fc740e9be0e8aad99b7017d02149954d"
+    },
+    "receiver": {
+      "base": "548102bc9f69bc0e6e525324a0e2e3f0f932c905",
+      "head": "c9d4d1dfc3aee36e0af269121e6c0d609b9ee523"
+    }
+  },
+  "fingerprint": "bda802bee083e851c7b1c219ff3e72fd3bfce61fefe1a6495358da61a1772bf1",
+  "distribution": {
+    "runtimeFiles": 921,
+    "archiveFilesCompared": 1004,
+    "archiveSHA256": "8f4cd325a3bc6fb79336b98a34b095c9e9eb83e295f2f321dd8284a9a54cdd72",
+    "includesCredentials": false
+  },
+  "repositoryTests": {
+    "passed": 46,
+    "failed": 0
+  },
+  "loopback": {
+    "cases": [
+      "Q01",
+      "Q02",
+      "Q03",
+      "Q04",
+      "Q05",
+      "Q06",
+      "Q07",
+      "Q08",
+      "Q09",
+      "Q10",
+      "Q11",
+      "Q12"
+    ],
+    "checksPassed": 43,
+    "suites": [
+      "managed",
+      "qq",
+      "qq-output",
+      "qq-voice",
+      "feishu",
+      "history",
+      "session-hook",
+      "account-isolation",
+      "account-agent",
+      "delegated",
+      "field-replay"
+    ],
+    "liveQQ": false
+  },
+  "lifecycle": {
+    "mode": "isolated",
+    "version": "0.1.0-connector.g24da1f35fae7.pe08e3a0f31bb",
+    "archive": "4a74a5d0e5c3432868742e1c997d60287e611ee03b4c71cca03f9c4433934e25",
+    "installs": 4,
+    "removals": 4,
+    "otherArchive": "9326a776caca27f4ab0bd72b35a808d2744bb01da697bbe112e4a3cb6b1721bb",
+    "unloadedSwitches": 2,
+    "registeredMcp": {
+      "tools": 7,
+      "unboundEvent": "denied"
+    },
+    "restarts": 7,
+    "workerVersion": "0.1.0-connector.g24da1f35fae7.pe08e3a0f31bb",
+    "otherVersion": "0.1.0-connector.gedc6296495dd.p94289c7d8977",
+    "switches": [
+      "restart",
+      "restart"
+    ],
+    "workerRecovery": "confirmed",
+    "disabled": "quiet",
+    "conflict": "quiet",
+    "unsafeSession": "rejected",
+    "binding": "retained",
+    "upgrade": true,
+    "rollback": true,
+    "sends": 0
+  },
+  "desktopRuns": [
+    {
+      "gateway": "synthetic",
+      "model": "offline",
+      "tools": "real",
+      "repliesMatched": 9,
+      "privateChange": [
+        "share",
+        "split",
+        "share"
+      ],
+      "media": [
+        "png_bytes",
+        "file_utf8",
+        "platform_asr",
+        "unavailable"
+      ],
+      "sendsToQQ": 0,
+      "passed": true
+    },
+    {
+      "gateway": "synthetic",
+      "model": "gemini-4-argon",
+      "tools": "real",
+      "repliesMatched": 9,
+      "privateChange": [
+        "share"
+      ],
+      "media": [
+        "file_code_with_image",
+        "voice_code",
+        "missing_transcript"
+      ],
+      "sendsToQQ": 0,
+      "passed": true
+    }
+  ],
+  "assertions": {
+    "separateInitialSessions": 3,
+    "scopeLocalRotation": true,
+    "revocationStopsSharedInput": true,
+    "restoredGroupHasNoOldMarkers": true,
+    "rejoinRequiresPairing": true,
+    "staleTicketRejected": true
+  },
+  "earlierFailure": {
+    "stage": "model_request_timeout",
+    "test": "share",
+    "committed": false,
+    "independentRetestPassed": true
+  },
+  "liveGateway": {
+    "connected": true,
+    "uiReady": true,
+    "duplicateStartup": "existing_window",
+    "pairedAtLaunch": 0,
+    "realMessageRound": false,
+    "recordedVoiceTest": false,
+    "groupMode": "mention"
+  },
+  "priorLiveRecord": "QQ-MODEL-LIVE.md"
+}

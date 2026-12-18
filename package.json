@@ -1,0 +1,14 @@
+{
+  "name": "penguin-harness-im-connector",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "dev:sync": "node scripts/dev-sync.mjs"
+  }
+}

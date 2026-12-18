@@ -1,0 +1,79 @@
+{
+  "format": 1,
+  "mode": "loopback",
+  "liveVerified": false,
+  "status": "passed",
+  "connector": {
+    "commit": "90b47c46466380c989aa9e9e0d4a410245fb2c8940d132096390c3f596d43556",
+    "tree": "ae920ef6ba12dd3d7c45a10f9a5ac261ddd34b98ac4173d0f865a88df037f949",
+    "modules": 54
+  },
+  "versions": {
+    "penguin": "389b188dbae24c360f2988cf5664f714a38b1594",
+    "world": "d098e1117c5f621e9b3b273a40b5e47c9d21308c",
+    "trigger": {
+      "base": "3026f46531af2cd6d29676cd9eacdc56d7c671c8",
+      "head": "6e261e38fc740e9be0e8aad99b7017d02149954d"
+    },
+    "receiver": {
+      "base": "548102bc9f69bc0e6e525324a0e2e3f0f932c905",
+      "head": "c9d4d1dfc3aee36e0af269121e6c0d609b9ee523"
+    }
+  },
+  "fingerprint": "4eb5f4793d4a167db5962b38d8c76b3f1e0dcdd15f2d77f24d6acbbec8586047",
+  "cases": [
+    {"id":"Q01","title":"宿主启停与独占接管","status":"passed","failed":[]},
+    {"id":"Q02","title":"首次分配和账号隔离","status":"passed","failed":[]},
+    {"id":"Q03","title":"群点名与普通输入","status":"passed","failed":[]},
+    {"id":"Q04","title":"可信身份和重开权限","status":"passed","failed":[]},
+    {"id":"Q05","title":"私聊提出共享并确认","status":"passed","failed":[]},
+    {"id":"Q06","title":"共享后回复原处与单群重开","status":"passed","failed":[]},
+    {"id":"Q07","title":"入站附件和转写缺失","status":"passed","failed":[]},
+    {"id":"Q08","title":"报告生成与限定投递","status":"passed","failed":[]},
+    {"id":"Q09","title":"文件替换、重复与撤权","status":"passed","failed":[]},
+    {"id":"Q10","title":"主动文字与多媒体回环","status":"passed","failed":[]},
+    {"id":"Q11","title":"异常退出与未知投递","status":"passed","failed":[]},
+    {"id":"Q12","title":"解绑、拆分与历史封存","status":"passed","failed":[]}
+  ],
+  "checks": [
+    {"id":"managed","status":"passed","ms":10089},
+    {"id":"account-agent","status":"passed","ms":19504},
+    {"id":"account-isolation","status":"passed","ms":11063},
+    {"id":"field-replay","status":"passed","ms":22209},
+    {"id":"qq","status":"passed","ms":3458},
+    {"id":"delegated","status":"passed","ms":17516},
+    {"id":"qq-voice","status":"passed","ms":1730},
+    {"id":"qq-output","status":"passed","ms":1800},
+    {"id":"session-hook","status":"passed","ms":18497},
+    {"id":"trigger/qq-health","status":"passed","tests":3},
+    {"id":"trigger/preflight","status":"passed","tests":1},
+    {"id":"trigger/accounts","status":"passed","tests":7},
+    {"id":"trigger/identity","status":"passed","tests":10},
+    {"id":"trigger/identity-control","status":"passed","tests":1},
+    {"id":"trigger/worker","status":"passed","tests":17},
+    {"id":"trigger/grant-upgrade","status":"passed","tests":1},
+    {"id":"trigger/pairing-worker","status":"passed","tests":1},
+    {"id":"trigger/queued-authority","status":"passed","tests":6},
+    {"id":"trigger/task-grant","status":"passed","tests":4},
+    {"id":"trigger/group-change","status":"passed","tests":3},
+    {"id":"trigger/proposals","status":"passed","tests":7},
+    {"id":"trigger/private-roles","status":"passed","tests":3},
+    {"id":"trigger/delegated-action","status":"passed","tests":3},
+    {"id":"trigger/history","status":"passed","tests":8},
+    {"id":"trigger/artifacts","status":"passed","tests":19},
+    {"id":"trigger/delegation","status":"passed","tests":9},
+    {"id":"trigger/report-pdf","status":"passed","tests":4},
+    {"id":"trigger/restart-journal","status":"passed","tests":4},
+    {"id":"trigger/recovery","status":"passed","tests":8},
+    {"id":"trigger/world-send","status":"passed","tests":2},
+    {"id":"trigger/hooks","status":"passed","tests":8},
+    {"id":"receiver/qq","status":"passed","tests":2},
+    {"id":"receiver/hook-host","status":"passed","tests":5},
+    {"id":"receiver/field-session","status":"passed","tests":11},
+    {"id":"receiver/qq-field-wire","status":"passed","tests":9},
+    {"id":"receiver/qq-access","status":"passed","tests":4},
+    {"id":"messaging/qq-receiver","status":"passed","tests":13},
+    {"id":"messaging/qq-permission-events","status":"passed","tests":7},
+    {"id":"messaging/qq-proactive","status":"passed","tests":33}
+  ]
+}

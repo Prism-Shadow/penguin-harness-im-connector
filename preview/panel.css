@@ -1,0 +1,92 @@
+:root {
+  color-scheme: light dark;
+  --wall:#f9fafb; --tile:#fff; --hover:#e9edf0; --stroke:#dfe3e6;
+  --fg:#232932; --sub:#606974; --muted:#67727d;
+  --accent:#146c62; --accent-bg:#e5f3ee; --danger:#ae443a;
+  --warn:#84500f; --warn-bg:#fbefd4;
+}
+@media (prefers-color-scheme:dark) {
+  :root {
+    --wall:#222326; --tile:#292a2d; --hover:#343639; --stroke:#383a3e;
+    --fg:#e9eaec; --sub:#b0b4bc; --muted:#9ea2aa;
+    --accent:#8dd8c9; --accent-bg:#223e3a; --danger:#f3988f;
+    --warn:#efbd80; --warn-bg:#433729;
+  }
+}
+* { box-sizing:border-box }
+html,body { margin:0; height:100%; overflow:hidden; color:var(--fg); background:var(--wall);
+  font:13px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif }
+aside { width:306px; position:fixed; inset:0 0 0 auto; border-left:1px solid var(--stroke);
+  display:flex; flex-direction:column; user-select:none }
+svg { display:block; width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.65;
+  stroke-linecap:round; stroke-linejoin:round; flex-shrink:0 }
+.sprite { position:absolute; width:0; height:0 }
+button,.row { display:flex; align-items:center; gap:8px }
+h1,h2,p { margin:0 }
+h1,h2 { font-weight:600; font-size:14px }
+p { font-size:12px; color:var(--sub) }
+.title { height:46px; padding:0 18px 0 12px; border-bottom:1px solid var(--stroke) }
+.title button { padding:5px; color:var(--sub); background:transparent; border:none }
+#live { margin-left:auto; color:var(--warn); font-size:12px; display:flex; align-items:center; gap:6px }
+#live::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor }
+#live.on { color:var(--accent) }
+.account { padding:20px; gap:12px }
+.account h2 { font-size:16px; font-weight:600 }
+#model { color:var(--muted); max-width:195px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.avatar { width:40px; height:40px; border-radius:12px; display:grid; place-items:center;
+  color:var(--accent); background:var(--accent-bg) }
+.avatar svg { width:23px; height:23px }
+main { padding:0 10px 12px 17px; overflow:auto; flex:1; scrollbar-width:thin; scrollbar-gutter:stable }
+#banner { padding:9px 12px; background:var(--warn-bg); color:var(--warn); border-radius:8px; margin-bottom:10px }
+.section { font-weight:600; justify-content:space-between; margin:0 2px 10px; color:var(--sub) }
+#count { font-variant-numeric:tabular-nums; font-size:12px; color:var(--muted); font-weight:400 }
+article { background:var(--tile); border:1px solid var(--stroke); border-radius:10px; margin-bottom:10px; padding:13px 14px }
+article h2 { font-size:14px }
+article .row>svg { color:var(--sub); width:17px; height:17px }
+article p { margin:5px 0 10px; word-break:break-word; color:var(--muted) }
+article span { margin-left:auto; color:var(--muted); font-size:12px }
+article span+span { margin-left:0 }
+[data-expires] { font-variant-numeric:tabular-nums; color:var(--accent) }
+article.active .row>svg, article.active span { color:var(--accent) }
+article.pending span { color:var(--warn) }
+article.warn p:not(.totals) { color:var(--warn) }
+article p.totals { font-variant-numeric:tabular-nums }
+article p.totals:has(+ p) { margin-bottom:2px }
+article p.totals + p { margin-top:0 }
+.settings { margin-top:12px; padding-top:12px; border-top:1px solid var(--stroke); font-size:12px }
+.settings p { color:var(--sub); line-height:1.75 }
+.settings button { flex:1 }
+.settings .row>span { color:var(--sub) }
+.settings .row>span[data-expires] { color:var(--accent) }
+article .row:has(>button:nth-child(4)) { gap:5px }
+article .row:has(>button:nth-child(4)) button { padding-inline:7px }
+button { font:inherit; line-height:1.5; cursor:pointer; justify-content:center; background:var(--wall); border:1px solid var(--stroke);
+  border-radius:7px; color:var(--fg); white-space:nowrap; padding:6px 10px; transition:background-color .12s }
+button:hover,.title button:hover { background:var(--hover) }
+button:active { transform:translateY(1px) }
+button.primary { flex:1; color:var(--accent); border-color:transparent; background:var(--accent-bg) }
+button.primary:hover { background:color-mix(in srgb, var(--accent-bg) 80%, var(--accent) 20%) }
+button.small { color:var(--danger); border:none; padding:6px 4px; background:transparent }
+button.small:hover { text-decoration:underline }
+button:disabled { cursor:default; opacity:.5 }
+button:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+.guide { margin:18px 3px 4px; color:var(--sub); font-size:12px }
+.guide b { font-weight:600; color:var(--fg); font-size:13px }
+.guide p { margin-top:6px; line-height:1.75 }
+.guide strong { font-weight:500; color:var(--fg) }
+code { font:12px Consolas,monospace; padding:1px 4px; border-radius:4px; background:var(--hover); color:var(--fg) }
+footer { border-top:1px solid var(--stroke); padding:12px 18px 15px }
+footer p { margin:8px 2px 0; color:var(--muted) }
+footer button { width:100%; background:var(--tile); padding:9px 12px }
+.end { margin-left:auto }
+.folded aside { width:46px }
+.folded main,.folded footer,.folded .account,.folded .title h1,.folded .title #live { display:none }
+.folded .title { padding:0; justify-content:center }
+@media(max-height:790px) {
+  .account { padding:12px 17px }
+  main { padding:0 7px 9px 14px }
+  article { padding:10px 12px; margin-bottom:8px }
+  article p { margin:3px 0 7px }
+  .guide { margin-top:11px }
+  footer { padding:9px 16px }
+}

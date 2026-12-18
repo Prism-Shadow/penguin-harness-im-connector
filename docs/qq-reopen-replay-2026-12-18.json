@@ -1,0 +1,59 @@
+{
+  "date": "2026-12-18",
+  "script": "scripts/check-reopen.mjs",
+  "gateway": "synthetic",
+  "sendsToQQ": 0,
+  "previous": {
+    "build": "C128",
+    "receipt": "qq-desktop-rotate-2026-12-18.json",
+    "offline": {
+      "model": "offline",
+      "exitCode": 1,
+      "passed": [
+        "share_confirmed_privately",
+        "member_denied",
+        "owner_allowed_same_words",
+        "no_replay_after_rotation",
+        "private_command_once"
+      ],
+      "failed": "revoked_command_notice",
+      "reason": "timeout"
+    }
+  },
+  "current": {
+    "build": "C131",
+    "receipt": "qq-desktop-status-2026-12-18.json",
+    "offline": {
+      "model": "offline",
+      "exitCode": 0,
+      "passed": [
+        "share_confirmed_privately",
+        "member_denied",
+        "owner_allowed_same_words",
+        "no_replay_after_rotation",
+        "private_command_once",
+        "revoked_command_notice",
+        "regrant_only_fresh_command"
+      ],
+      "intentProbes": 0
+    },
+    "onlineModel": {
+      "model": "gemini-4-argon",
+      "exitCode": 0,
+      "passed": [
+        "share_confirmed_privately",
+        "negation",
+        "usage",
+        "reported",
+        "topic",
+        "member_denied",
+        "owner_allowed_same_words",
+        "no_replay_after_rotation",
+        "private_command_once",
+        "revoked_command_notice",
+        "regrant_only_fresh_command"
+      ],
+      "intentProbes": 4
+    }
+  }
+}

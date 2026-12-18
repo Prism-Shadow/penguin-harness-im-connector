@@ -1,0 +1,82 @@
+{
+  "date": "2026-12-18",
+  "timezone": "Asia/Shanghai",
+  "target": "windows-x64",
+  "desktopCommit": "449b80d2346d329618803629d374ff313d178112855c6ab0ab544c70fd38cb00",
+  "previousBuild": "qq-desktop-relay-2026-12-18.json",
+  "node": "26.7.0",
+  "electron": "43.8.3",
+  "plugin": "0.1.0-connector.g24da1f35fae7.pe08e3a0f31bb",
+  "distribution": {
+    "fingerprint": "bda802bee083e851c7b1c219ff3e72fd3bfce61fefe1a6495358da61a1772bf1",
+    "runtimeFiles": 922,
+    "binaryAndReceiptFiles": 78,
+    "runtimeChangesOutsideWeb": 0,
+    "archiveFilesCompared": 1005,
+    "archiveSHA256": "1988c815c9e5f310aeb08775d066654acb48cf4cd8d79c2dcd21127918287f9c",
+    "archiveBytes": 226539231
+  },
+  "repositoryTests": {
+    "passed": 54,
+    "failed": 0
+  },
+  "offline": {
+    "model": "offline",
+    "gateway": "synthetic",
+    "matched": 17,
+    "relayPassed": 7,
+    "sendsToQQ": 0
+  },
+  "presentation": {
+    "previousSessions": 12,
+    "matchingInputBodies": 30,
+    "oldGroupBubbleChecked": true,
+    "sharedMemberLabelsChecked": true,
+    "upRecalledQQInput": false,
+    "clipboardMatchesBody": true,
+    "traceFormatChanged": false
+  },
+  "live": {
+    "time": [
+      "19:20",
+      "19:25"
+    ],
+    "gateway": "QQ",
+    "model": "gemini-4-argon",
+    "accounts": 3,
+    "groupMode": "mention",
+    "pairedAtLaunch": 0,
+    "pairedAtCheck": 3,
+    "temporaryGrants": 0,
+    "scopeOrder": [
+      "dm",
+      "four",
+      "five"
+    ],
+    "distinctSessions": 3,
+    "completedTasks": [
+      1,
+      1,
+      1
+    ],
+    "confirmedReplies": [
+      1,
+      1,
+      1
+    ],
+    "literalExampleVisible": true,
+    "privateMarkerInTaskRecords": [
+      true,
+      false,
+      false
+    ],
+    "clientAnswers": [
+      "example_value",
+      "unknown",
+      "unknown"
+    ],
+    "sharingRetestedOnThisBuild": false,
+    "changedQQPlatformSettings": false,
+    "recordedVoiceTest": false
+  }
+}

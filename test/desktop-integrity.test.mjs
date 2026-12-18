@@ -1,0 +1,30 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, writeFile, unlink } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { inventory, verifyDesktop } from "../scripts/desktop-integrity.mjs";
+
+test("desktop check compares exact bytes and does not follow manifest paths", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "connector-preview-check-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, "plugin"));
+  const test = join(dir, "plugin", "a.js");
+  await writeFile(test, "good");
+  const write = files => writeFile(join(dir, "desktop.json"), JSON.stringify({ schema: 1, mode: "preview", files }));
+  const files = inventory(dir);
+  await write(files);
+  assert.deepEqual(verifyDesktop(dir).files, files);
+  await write({ ...files, "../file-not-in-this-release": "wrong" });
+  assert.throws(() => verifyDesktop(dir), /incomplete_desktop/);
+  await write(files);
+  await writeFile(join(dir, "extra.mjs"), "extra");
+  assert.throws(() => verifyDesktop(dir), /incomplete_desktop/);
+  await unlink(join(dir, "extra.mjs"));
+  await writeFile(test, "edit");
+  assert.throws(() => verifyDesktop(dir), /incomplete_desktop/);
+  await unlink(test);
+  assert.throws(() => verifyDesktop(dir), /incomplete_desktop/);
+  await writeFile(join(dir, ".env"), "");
+  assert.throws(() => inventory(dir), /invalid_desktop_path/);
+});
