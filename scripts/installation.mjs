@@ -140,6 +140,11 @@ function inventory(root) {
   const world = worldPath(root)
   const files = collect(root, [
     'connector.json',
+    // Accept original joint builds for bench. Portable export separately
+    // requires the worker and notices to be present in this exact inventory.
+    ...(lstatSync(join(root, 'worker'), { throwIfNoEntry: false })
+      ? ['worker']
+      : []),
     'receiver/dist',
     'receiver/ifaces.json',
     'receiver/package.json',

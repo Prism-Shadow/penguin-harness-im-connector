@@ -1,3 +1,4 @@
+import { outputOf } from '../scripts/worker.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -198,4 +199,24 @@ test('bench requires its own sources and runner settings, even for the same runt
   assert.throws(bench, /bench inputs changed/)
   put('installed.json', { ...stamp, bench: benchFilesOf(root) })
   assert.notEqual(bench().fingerprint, original.fingerprint)
+})
+
+test('portable worker cannot add unresolved imports or change after the build', (t) => {
+  const result = (imports) => ({
+    metafile: { outputs: { '<stdout>': { imports } } },
+    outputFiles: [{}],
+  })
+  outputOf(result([{ path: 'fs' }, { path: 'node:sqlite' }]))
+  for (const path of ['ws', '../cli.js', '@prismshadow/penguin-core']) {
+    assert.throws(() => outputOf(result([{ path }])), /unbundled/)
+  }
+  const { root, stamp, put } = fixture(t)
+  put('installed.json', stamp)
+  put('worker/worker.mjs', 'v1')
+  put('worker/NOTICES.txt')
+  assert.throws(() => verify(root), /installation changed/)
+  put('installed.json', { ...stamp, files: filesOf(root) })
+  verify(root)
+  put('worker/worker.mjs', 'v2')
+  assert.throws(() => verify(root), /installation changed/)
 })

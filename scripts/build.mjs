@@ -3,6 +3,7 @@ import { mkdirSync, cpSync, writeFileSync, existsSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { installWorld, run, runtimeImport } from './world-package.mjs'
 import assert from 'node:assert/strict'
+import { buildWorker } from './worker.mjs'
 import { benchFilesOf, filesOf, prepared } from './installation.mjs'
 
 const [out, arg, ...extra] = process.argv.slice(2)
@@ -56,6 +57,7 @@ const contract = negotiate({
 })
 const encoder = await runtimeImport(root, 'silk-wasm')
 assert.equal(typeof encoder.encode, 'function')
+await buildWorker(main, join(root, 'worker'))
 const files = filesOf(root)
 const bench = benchFilesOf(root)
 writeFileSync(
@@ -68,5 +70,5 @@ writeFileSync(
   { flag: 'wx' },
 )
 console.log(
-  'Installed packaged World, Penguin Server, CLI and Receiver. No account enabled.',
+  'Installed packaged World, Penguin Server, CLI, Receiver and standalone worker. No account enabled.',
 )
