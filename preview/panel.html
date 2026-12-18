@@ -29,9 +29,10 @@
     <p id="banner" role="status" hidden></p>
     <div class="row section">消息来源<span id="count">0 / 3 已启用</span></div>
     <div id="rooms"></div>
-    <div class="guide"><div class="row"><svg><use href="#hint"/></svg><b>首次配对</b></div>
-      <p>复制口令，发到对应的 QQ 会话。群聊请先选中 <strong>@阿卡林酱</strong>。看到“已配对”后再开始聊天。</p>
-      <p>口令有效期 5 分钟。每处独立记忆，配对人发送 <code>/new</code> 可重开当前会话。</p>
+    <div class="guide"><div class="row"><svg><use href="#hint"/></svg><b id="tip">首次配对</b></div>
+      <p id="onboarding">复制口令，5 分钟内发到对应的 QQ 会话。群聊请先选中 <strong>@阿卡林酱</strong>。</p>
+      <p id="paired" hidden>群里只回应 <strong>@阿卡林酱</strong>。不同来源默认各聊各的。暂停时不接收新消息，恢复后不补发。</p>
+      <p>私聊可用 <code>/new</code> 重开。群内重开需在「权限」里单独授权。</p>
     </div>
   </main>
   <footer><button id="local"><svg><use href="#monitor"/></svg>本地试聊<svg class="end"><use href="#go"/></svg></button>

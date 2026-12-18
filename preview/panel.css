@@ -36,7 +36,7 @@ p { font-size:12px; color:var(--sub) }
 .avatar { width:40px; height:40px; border-radius:12px; display:grid; place-items:center;
   color:var(--accent); background:var(--accent-bg) }
 .avatar svg { width:23px; height:23px }
-main { padding:0 17px 12px; overflow:auto; flex:1; scrollbar-width:thin }
+main { padding:0 10px 12px 17px; overflow:auto; flex:1; scrollbar-width:thin; scrollbar-gutter:stable }
 #banner { padding:9px 12px; background:var(--warn-bg); color:var(--warn); border-radius:8px; margin-bottom:10px }
 .section { font-weight:600; justify-content:space-between; margin:0 2px 10px; color:var(--sub) }
 #count { font-variant-numeric:tabular-nums; font-size:12px; color:var(--muted); font-weight:400 }
@@ -50,6 +50,13 @@ article span+span { margin-left:0 }
 article.active .row>svg, article.active span { color:var(--accent) }
 article.pending span { color:var(--warn) }
 article.warn p { color:var(--warn) }
+.settings { margin-top:12px; padding-top:12px; border-top:1px solid var(--stroke); font-size:12px }
+.settings p { color:var(--sub); line-height:1.75 }
+.settings button { flex:1 }
+.settings .row>span { color:var(--sub) }
+.settings .row>span[data-expires] { color:var(--accent) }
+article .row:has(>button:nth-child(4)) { gap:5px }
+article .row:has(>button:nth-child(4)) button { padding-inline:7px }
 button { font:inherit; line-height:1.5; cursor:pointer; justify-content:center; background:var(--wall); border:1px solid var(--stroke);
   border-radius:7px; color:var(--fg); white-space:nowrap; padding:6px 10px; transition:background-color .12s }
 button:hover,.title button:hover { background:var(--hover) }
@@ -74,7 +81,7 @@ footer button { width:100%; background:var(--tile); padding:9px 12px }
 .folded .title { padding:0; justify-content:center }
 @media(max-height:790px) {
   .account { padding:12px 17px }
-  main { padding:0 14px 9px }
+  main { padding:0 7px 9px 14px }
   article { padding:10px 12px; margin-bottom:8px }
   article p { margin:3px 0 7px }
   .guide { margin-top:11px }

@@ -7,7 +7,7 @@ if (!process.send || !app.requestSingleInstanceLock()) app.quit();
 else start().catch(() => app.quit());
 
 async function start() {
-  const tell = (cmd, name) => { if (process.connected) process.send({ cmd, name }) };
+  const tell = (cmd, name, ticket) => { if (process.connected) process.send({ cmd, name, ticket }) };
   process.once("disconnect", () => app.quit());
   await app.whenReady();
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
@@ -61,7 +61,7 @@ async function start() {
   });
   app.on("second-instance", () => { win.restore(); win.show(); win.focus() });
   const page = join(__dirname, "panel.html");
-  ipcMain.on("qq-preview", (e, cmd, name) => {
+  ipcMain.on("qq-preview", (e, cmd, name, ticket) => {
     if (e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame ||
         e.senderFrame.url !== pathToFileURL(page).href) return;
     if (cmd === "fold" || cmd === "expand") {
@@ -69,6 +69,8 @@ async function start() {
       return size();
     }
     if (["local", "open", "code", "remove", "pause", "resume"].includes(cmd)) tell(cmd, name);
+    if (["begin", "cancelRole", "grant", "drop"].includes(cmd) &&
+        typeof ticket === "string" && /^[a-f0-9]{64}$/.test(ticket)) tell(cmd, name, ticket);
   });
   const show = (p) => { if (!win.isDestroyed()) win.webContents.send("state", p) };
   const open = async id => {
@@ -89,7 +91,7 @@ async function start() {
         tell("mounted");
       } else if (p.type === "code") {
         clipboard.writeText(p.command);
-        show({ type: "copied", name: p.name });
+        show({ type: "copied", name: p.name, role: p.command.startsWith("/pair ") });
       } else if (p.type === "open") await open(p.session);
       else if (p.type === "state" || p.type === "notice") show(p);
     } catch {

@@ -69,6 +69,12 @@ async function run() {
       }
       return;
     }
+    if (["begin", "cancelRole", "grant", "drop"].includes(m.cmd)) {
+      board.manage(m.cmd, m.name, m.ticket).then(command => {
+        if (command) post({ type: "code", name: m.name, command });
+      }).catch(() => post({ type: "notice", text: "权限状态已变化，请查看当前来源再操作。" }));
+      return;
+    }
     try {
       const command = board.act(m.cmd, m.name);
       if (command) post({ type: "code", name: m.name, command });

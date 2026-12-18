@@ -1,6 +1,6 @@
 const { ipcRenderer } = require("electron");
 const $ = id => document.getElementById(id);
-const act = (cmd, name) => ipcRenderer.send("qq-preview", cmd, name);
+const act = (cmd, name, ticket) => ipcRenderer.send("qq-preview", cmd, name, ticket);
 function icon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   const use = document.createElementNS(svg.namespaceURI, "use");
@@ -9,12 +9,63 @@ function icon(name) {
   svg.append(use);
   return svg;
 }
-let status, confirming = "", copied = "";
+let status, confirming = "", copied = "", expanded = "", copiedRole = "", dropping = "";
 function make(tag, text, cls) {
   const el = document.createElement(tag);
   if (text) el.textContent = text;
   if (cls) el.className = cls;
   return el;
+}
+function permissions(r) {
+  const { state, role, ticket, until } = r.role;
+  const dm = role === "steward";
+  const wrap = make("div", null, "settings");
+  const top = make("div", null, "row");
+  const name = dm ? "两群会话管理" : "重开本群会话";
+  const can = dm ? "仅私聊配对人能申请共享或拆分两个群。每次变更仍要在私聊确认，私聊不会加入共享。" :
+    "仅允许最初配对的人在这个群用 /new 重开，不影响其他会话。";
+  const verified = state === "verified";
+  const active = state === "granted";
+  const waiting = state === "waiting" && Date.now() < until;
+  const actions = make("div", null, "row");
+  const run = (cmd, text, primary = false) => {
+    const b = make("button", text, primary ? "primary" : "");
+    b.setAttribute("aria-label", r.label + " · " + text);
+    b.disabled = (!status.online || (r.paused && !active));
+    b.onclick = () => {
+      if (cmd === "askDrop") { dropping = ticket; return paint() }
+      dropping = "";
+      if (cmd === "keep") return paint();
+      b.disabled = true;
+      if (cmd === "begin") copiedRole = "";
+      act(cmd, r.name, ticket);
+    };
+    actions.append(b);
+  };
+  let note = can;
+  top.append(make("b", name), make("span", active ? "已授权" : verified ? "身份已验证" : waiting ? "待验证" : "未授权"));
+  if (active) {
+    if (dropping === ticket) {
+      note = dm ? "撤销后停止使用旧的共享上下文，私聊仍可使用。" : "撤销后配对人仍可聊天，不能再重开本群。";
+      run("keep", "保留");
+      run("drop", "确认撤销");
+    } else run("askDrop", "撤销权限");
+  } else if (verified || waiting) {
+    if (waiting) {
+      const clock = make("span");
+      clock.dataset.expires = String(until);
+      top.append(clock);
+      note = (copiedRole === r.name ? "已复制验证口令。" : "使用验证口令。") +
+        (dm ? "请用原账号发到私聊。" : "请用原账号在本群 @阿卡林酱 后粘贴发送。");
+      run("begin", "换一个口令", true);
+    } else {
+      note = "已核实是配对人。" + can;
+      run("grant", "确认授权", true);
+    }
+    run("cancelRole", "取消");
+  } else run("begin", "复制验证口令", true);
+  wrap.append(top, make("p", note), actions);
+  return wrap;
 }
 function paint() {
   if (!status) return;
@@ -22,6 +73,10 @@ function paint() {
   $("live").className = status.online ? "on" : "";
   $("model").textContent = status.model;
   $("count").textContent = status.rooms.filter(r => status.online && r.state === "ready" && !r.paused).length + " / 3 已启用";
+  const paired = status.rooms.every(r => r.paired);
+  $("tip").textContent = paired ? "对话范围" : "首次配对";
+  $("paired").hidden = !paired;
+  $("onboarding").hidden = paired;
   $("rooms").replaceChildren(...status.rooms.map(r => {
     const card = make("article"), top = make("div", null, "row"), bar = make("div", null, "row");
     const waiting = r.waiting && Date.now() < r.until;
@@ -32,6 +87,13 @@ function paint() {
       el.setAttribute("aria-label", r.label + " · " + text);
       el.disabled = disabled;
       el.onclick = () => {
+        dropping = "";
+        if (cmd === "settings") {
+          expanded = expanded === r.name ? "" : r.name;
+          paint();
+          document.querySelector(".settings")?.scrollIntoView({ block: "nearest" });
+          return;
+        }
         if (cmd === "ask") { confirming = r.name; return paint() }
         confirming = "";
         if (cmd === "cancel") return paint();
@@ -59,6 +121,7 @@ function paint() {
         button("取消", "cancel");
       } else {
         button("会话", "open", "primary", !r.hasSession);
+        if (r.role) button(expanded === r.name ? "收起" : "权限", "settings", "", r.paused && r.role.state !== "granted");
         button(r.paused ? "恢复" : "暂停", r.paused ? "resume" : "pause");
         button("解除", "ask", "small");
       }
@@ -84,6 +147,7 @@ function paint() {
     top.prepend(icon(r.name === "dm" ? "person" : "users"), make("h2", r.label));
     top.append(make("span", title));
     card.append(top, make("p", note), bar);
+    if (r.role && expanded === r.name && confirming !== r.name) card.append(permissions(r));
     return card;
   }));
   tick();
@@ -109,6 +173,8 @@ window.addEventListener("DOMContentLoaded", () => {
 ipcRenderer.on("state", (_, p) => {
   if (p.type === "notice") { $("banner").textContent = p.text; $("banner").hidden = false; return }
   if (p.type === "state") status = p.state;
-  if (p.type === "copied") copied = p.name;
+  if (p.type === "copied") {
+    if (p.role) copiedRole = p.name; else copied = p.name;
+  }
   paint();
 });
