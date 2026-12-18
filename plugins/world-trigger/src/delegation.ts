@@ -71,7 +71,7 @@ export class Delegation {
       renderPdf,
     });
   }
-  private authority(h: Hook, e: Input) {
+  authority(h: Hook, e: Input) {
     const { hooks, lease } = this.manager;
     if (e.kind === "group") return hooks.identity.token(lease, e, "report", [h]);
     for (const target of hooks.list()) {
@@ -113,7 +113,7 @@ export class Delegation {
       return false;
     }
   }
-  open(h: Hook, e: Input, live: () => Promise<boolean>) {
+  open(h: Hook, e: Input, live: () => Promise<boolean>, queued?: string) {
     if (
       !this.running() ||
       this.tasks.has(e.eventId) ||
@@ -127,7 +127,12 @@ export class Delegation {
     const intent = e.kind === "group" ? reportRequest(e.text) : undefined;
     if (e.kind === "group" && !intent) return;
     const generation = this.authority(h, e);
-    if (!generation || this.manager.direct(e).id !== h.id) return;
+    if (
+      !generation ||
+      (queued !== undefined && generation !== queued) ||
+      this.manager.direct(e).id !== h.id
+    )
+      return;
     const expires = this.now() + 45000;
     const t: Flight = { hook: h, input: e, live, expires, generation, grants: new Permissions() };
     if (intent)

@@ -16,6 +16,7 @@ type Source = Hook | Pending;
 import { Manager, incoming, admitted, type Input, type Feed } from "./manager.js";
 
 type Audit = (status: string, hook?: string) => void;
+type QueuedAuthority = { rotation?: string; delegated?: string };
 type Active = {
   input: Input;
   feed: Feed;
@@ -290,7 +291,7 @@ export class Worker {
   private async ack(f: Feed, e: Input) {
     await this.manager.call("inbox.ack", { ...receipt(f), deliveryId: e.deliveryId });
   }
-  private async execute(h: Hook, f: Feed, e: Input) {
+  private async execute(h: Hook, f: Feed, e: Input, queued: QueuedAuthority) {
     if (h.managedBy) await this.manager.binding(h);
     if (!this.hooks.matches(h) || !(await this.live(f, e))) return;
     if (!this.hooks.claim(h, e.eventId)) {
@@ -334,16 +335,18 @@ export class Worker {
       check(e.text.trim() || e.media.length, "empty_input");
       const prompt = await taskInput(e, e.text, this.manager.call, f.media, h.scope);
       if (!this.hooks.matches(h) || this.stopped) throw Error("stale_hook");
-      delegation = this.delegation?.open(h, e, () => this.live(f, e));
+      if (queued.delegated)
+        delegation = this.delegation?.open(h, e, () => this.live(f, e), queued.delegated);
       const refusal = this.delegation && !delegation ? unapprovedReport(e) : undefined;
       try {
         if (
+          queued.rotation &&
           !refusal &&
           (!delegation || e.kind === "private") &&
           this.manager.candidate(e).id === h.id
         ) {
           const generation = this.manager.rotationGrant(e, h);
-          if (generation)
+          if (generation === queued.rotation)
             this.active.set(e.eventId, {
               hook: h,
               feed: f,
@@ -441,9 +444,15 @@ export class Worker {
     }
   }
   private task(h: Hook, f: Feed, e: Input) {
+    // Another group may occupy this Session while the owner replaces a
+    // grant. Capture absence too: a queued request cannot acquire a role.
+    const queued = {
+      rotation: this.manager.rotationGrant(e, h),
+      delegated: this.delegation?.authority(h, e),
+    };
     const previous = this.sessions.get(h.session) ?? Promise.resolve();
     const next = previous
-      .then(() => this.execute(h, f, e))
+      .then(() => this.execute(h, f, e, queued))
       .catch(() => this.record("input_unavailable", h));
     this.sessions.set(h.session, next);
     return next.finally(() => {
