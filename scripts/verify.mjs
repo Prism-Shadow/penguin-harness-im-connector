@@ -29,6 +29,7 @@ for (const suite of [
   'session-hook',
   'account-isolation',
   'account-agent',
+  'delegated',
 ]) {
   console.log('Checking ' + suite)
   execFileSync(

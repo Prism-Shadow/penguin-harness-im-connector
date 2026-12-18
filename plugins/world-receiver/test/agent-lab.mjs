@@ -31,8 +31,15 @@ export async function agentLab(
   world,
   trigger,
   run,
-  { conversation = false, offline = false, offlinePort = 1, pairedServer = false } = {},
+  {
+    conversation = false,
+    delegated = false,
+    offline = false,
+    offlinePort = 1,
+    pairedServer = false,
+  } = {},
 ) {
+  assert.ok(!delegated || (offline && !conversation), "delegated lab needs a loopback model");
   assert.ok(Number.isSafeInteger(offlinePort) && offlinePort > 0 && offlinePort < 65536);
   const source = process.env.WORLD_TEST_PROJECT;
   assert.ok(
@@ -76,7 +83,11 @@ export async function agentLab(
   const agent = join(project, "agents", agentId, "agent_state");
   const tool = resolve(world, "src/agent.mjs"),
     token = secret();
-  const profile = conversation ? { WORLD_AGENT_PROFILE: "conversation" } : {};
+  const profile = delegated
+    ? { WORLD_AGENT_PROFILE: "delegated" }
+    : conversation
+      ? { WORLD_AGENT_PROFILE: "conversation" }
+      : {};
   const record = {
     name: "world",
     config: {
@@ -87,6 +98,7 @@ export async function agentLab(
   };
   const hostEnv = {
     ...profile,
+    ...(delegated ? { PENGUIN_IM_DELEGATED: "1" } : {}),
     PENGUIN_HOME: home,
     PORT,
     WORLD_HOOK_PORT,
@@ -184,7 +196,9 @@ export async function agentLab(
       study = await create();
     assert.ok(chat && study && chat !== study);
     Object.assign(process.env, hostEnv);
-    await run({ chat, study, history, hook: (p) => invokeHost(p, hostEnv), api, create });
+    // Keep operator requests separate from the Agent and its enrollment.
+    const owner = { WORLD_HOOK_PORT, WORLD_HOOK_TOKEN: hostEnv.WORLD_HOOK_TOKEN };
+    await run({ chat, study, history, hook: (p) => invokeHost(p, owner), api, create });
   } finally {
     for (const [k, v] of prior)
       if (v === undefined) delete process.env[k];
