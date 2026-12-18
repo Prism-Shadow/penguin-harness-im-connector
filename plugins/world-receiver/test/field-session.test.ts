@@ -1,10 +1,94 @@
 import { expect, it, vi } from "vitest";
 // @ts-expect-error The standalone lab has no declaration file.
-import { fieldTargets, fieldSession, fieldPreview, plainMatch } from "./field-session.mjs";
+import * as lab from "./field-session.mjs";
+const {
+  fieldTargets,
+  fieldSession,
+  fieldPreview,
+  plainMatch,
+  fieldStep,
+  observePlain,
+  checkRotation,
+} = lab;
 
 const a = { openid: "one", senderOpenid: "first" };
 const b = { openid: "two", senderOpenid: "second" };
 const dm = { openid: "one", senderOpenid: "one" };
+
+it("does not dispatch early arrivals before posting or on a missing acknowledgement", async () => {
+  const turn = fieldStep("live");
+  const deliver = vi.fn();
+  turn.offer(deliver);
+  await turn.dispatch();
+  expect(deliver).not.toHaveBeenCalled();
+  for (const result of [undefined, {}, { posted: false }, { posted: 1 }])
+    expect(() => turn.confirm(result)).toThrow();
+  await turn.dispatch();
+  expect(deliver).not.toHaveBeenCalled();
+  turn.confirm({ posted: true });
+  await turn.dispatch();
+  await turn.dispatch();
+  expect(deliver).toHaveBeenCalledOnce();
+});
+
+it("posting alone never substitutes for the matching inbound event", async () => {
+  const turn = fieldStep("live");
+  const deliver = vi.fn();
+  turn.confirm({ posted: true });
+  await turn.dispatch();
+  expect(deliver).not.toHaveBeenCalled();
+  turn.offer(deliver);
+  turn.offer(() => {
+    throw Error("unexpected second candidate");
+  });
+  await turn.dispatch();
+  expect(deliver).toHaveBeenCalledOnce();
+});
+
+it.each([undefined, true, false])(
+  "needs an explicit negative pending reply flag (%s)",
+  async (replyAvailable) => {
+    const actions: string[] = [];
+    const call = async (name: string) => {
+      actions.push(name);
+      if (name === "inbox.pending")
+        return [{ deliveryId: "one", event: { mentioned: false, text: "B00" }, replyAvailable }];
+      if (name === "inbox.ack") return { acknowledged: "one" };
+      return {};
+    };
+    const result = observePlain(call, () => actions.push("deliver"), "B00");
+    if (replyAvailable === false) await result;
+    else await expect(result).rejects.toThrow();
+    expect(actions).toEqual([
+      "subscriptions.create",
+      "deliver",
+      "inbox.pending",
+      ...(replyAvailable === false ? ["inbox.ack"] : []),
+      "subscriptions.release",
+    ]);
+  },
+);
+
+it("requires one new rotation and preserves both untouched bindings", () => {
+  const first = { a: { session: "oldA" }, b: { session: "oldB" }, dm: { session: "chat" } };
+  const shared = {
+    a: { session: "joint", version: 2 },
+    b: { session: "joint", version: 2 },
+    dm: { session: "chat", version: 1 },
+  };
+  const changed = { session: "fresh", version: 3, activity: { counts: { rotated: 1 } } };
+  const split = { ...shared, a: changed };
+  checkRotation(first, shared, split, "study");
+  for (const patch of [
+    ...["chat", "oldA", "oldB", "joint", "study"].map((session) => ({
+      a: { ...changed, session },
+    })),
+    { a: { ...changed, activity: { counts: { rotated: 2 } } } },
+    { dm: { ...split.dm, version: 2 } },
+    { b: { ...split.b, version: 3 } },
+  ])
+    expect(() => checkRotation(first, shared, { ...split, ...patch }, "study")).toThrow();
+});
 
 it("keeps the DM distinct from a group, even with identical openids", () => {
   const targets = fieldTargets({ a, b, dm });

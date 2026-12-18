@@ -1,6 +1,6 @@
 // Disposable Penguin lab. The caller owns the QQ connection, the operator
 // prompt and all credentials. Never load a saved profile or synthesize a reply.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
@@ -54,6 +54,63 @@ export function plainMatch(event, expected, label) {
       ["kind", "openid", "senderOpenid", "messageId", "content", "full", "mentioned"].includes(k),
     )
   );
+}
+
+// The sender UI and the gateway can complete in either order. Only the
+// operator's positive acknowledgement permits the first matching delivery.
+export function fieldStep(mode) {
+  let posted = false,
+    candidate;
+  return {
+    confirm(result) {
+      check(mode === "mock" || result?.posted === true);
+      posted = true;
+    },
+    offer(deliver) {
+      candidate ??= deliver;
+    },
+    async dispatch() {
+      if (!posted || !candidate) return;
+      const deliver = candidate;
+      candidate = undefined;
+      await deliver();
+    },
+  };
+}
+
+export async function observePlain(call, deliver, label) {
+  // Acquire the short lease after posting. A manual step can take longer
+  // than a lease and no later group commands belong in this queue.
+  const spec = await call("subscriptions.create", {
+    on: "qq1/b",
+    match: "message",
+    subscription: "field",
+    consumer: "passive",
+    lease: randomUUID(),
+  });
+  try {
+    deliver();
+    const pending = await call("inbox.pending", spec);
+    check(pending.length === 1);
+    const [item] = pending;
+    check(
+      item.event.mentioned === false && item.event.text === label && item.replyAvailable === false,
+    );
+    const ack = await call("inbox.ack", { ...spec, deliveryId: item.deliveryId });
+    check(ack.acknowledged === item.deliveryId);
+  } finally {
+    await call("subscriptions.release", spec);
+  }
+}
+
+export function checkRotation(first, shared, split, study) {
+  const used = new Set([study, ...rooms.map((room) => first[room].session), shared.a.session]);
+  check(split.a.session && !used.has(split.a.session));
+  check(split.a.version === shared.a.version + 1 && split.a.activity.counts.rotated === 1);
+  for (const room of ["b", "dm"])
+    check(
+      split[room].session === shared[room].session && split[room].version === shared[room].version,
+    );
 }
 
 async function trace(history, session, turns, tools = []) {
@@ -133,7 +190,7 @@ export async function fieldSession({
   };
   let step = "start",
     failure;
-  async function run({ hook, chat, history }, { receiver, call }, modelCheck) {
+  async function run({ hook, chat, study, history }, { receiver, call }, modelCheck) {
     let wire,
       active,
       ready = false;
@@ -222,15 +279,29 @@ export async function fieldSession({
           return handlers.receivesGroup(id, mentioned);
         },
         onMessage(event) {
-          if (!current() || active.seen || Date.now() >= active.observeUntil) return;
-          if (!active.plain) return handlers.onMessage(event);
+          if (!current() || active.seen || Date.now() >= active.observeUntil) {
+            wire.firstDelivery(event);
+            return;
+          }
+          if (!active.plain) return active.gate.offer(wire.capture(event));
           const { room } = active;
           const expected = endpoints[room];
-          if (!plainMatch(event, expected, step)) return;
-          const admitted = observer.receivesGroup(event.openid, false);
-          if (admitted !== (room === "b")) return fail("receive_scope");
-          if (admitted) observer.onMessage(event);
-          active.seen = true;
+          if (!wire.firstDelivery(event) || !plainMatch(event, expected, step)) return;
+          const input = Object.freeze({ ...event });
+          active.gate.offer(async () => {
+            const admitted = observer.receivesGroup(input.openid, false);
+            if (admitted !== (room === "b")) return fail("receive_scope");
+            if (admitted)
+              await observePlain(
+                call,
+                () => {
+                  check(current() && observer.receivesGroup(input.openid, false));
+                  observer.onMessage(input);
+                },
+                step,
+              );
+            active.seen = true;
+          });
         },
       });
       return {
@@ -265,16 +336,25 @@ export async function fieldSession({
       if (!passive) wire.allow({ ...endpoints[room], text, reply });
       const end = Date.now() + (mode === "live" ? 240000 : 45000);
       progress({ step, state: "waiting" });
-      const turn = (active = { room, plain: passive, reply: !!reply, end, observeUntil: Infinity });
-      Promise.resolve(op({ room, step, text, mention: room !== "dm" && !passive })).then(
-        (result) => {
-          if (passive && mode === "live" && result?.posted === true)
+      const turn = (active = {
+        room,
+        plain: passive,
+        reply: !!reply,
+        end,
+        observeUntil: Infinity,
+        gate: fieldStep(mode),
+      });
+      Promise.resolve(op({ room, step, text, mention: room !== "dm" && !passive }))
+        .then((result) => {
+          if (active !== turn || !current()) return;
+          turn.gate.confirm(result);
+          if (passive && mode === "live")
             turn.observeUntil = Date.now() + (room === "a" ? 6000 : 20000);
-        },
-        () => fail("operator"),
-      );
+        })
+        .catch(() => fail("operator"));
       let snapshot;
       await wait(async () => {
+        await turn.gate.dispatch();
         if (!active.seen && Date.now() >= active.observeUntil) return true;
         if (!active.seen) return false;
         snapshot = await list();
@@ -307,23 +387,7 @@ export async function fieldSession({
     }
     async function contrast(room, label) {
       if (!plain) return;
-      const spec = { on: "qq1/b", match: "message", subscription: "field", consumer: "passive" };
-      if (room === "b") await call("subscriptions.create", spec);
-      await ask(
-        room,
-        label,
-        label,
-        undefined,
-        async () => {
-          if (room === "a") return true;
-          const item = await call("inbox.pull", spec);
-          if (!item) return false;
-          check(!item.event.mentioned && item.event.text === label && !item.replyAvailable);
-          await call("inbox.ack", { ...spec, deliveryId: item.deliveryId });
-          return true;
-        },
-        true,
-      );
+      await ask(room, label, label, undefined, () => true, true);
     }
     async function pair(room, row, role, groups) {
       step = role;
@@ -407,16 +471,18 @@ export async function fieldSession({
       );
       code = undefined;
       const joint = shared.a.session;
-      check(![first.a.session, first.b.session, chat].includes(joint));
+      check(![first.a.session, first.b.session, chat, study].includes(joint));
       check(shared.dm.session === chat && shared.dm.version === first.dm.version);
       for (const room of ["a", "b"]) check(shared[room].version === first[room].version + 1);
       await trace(history, joint, 0);
       await echo("a", "A02");
       await echo("b", "B02");
       await pair("a", shared.a, "operator");
-      const split = await ask("a", "new", "/new", undefined, ({ a }) => a.session !== joint);
-      check(split.b.session === joint && split.dm.session === chat);
-      check(split.a.version === shared.a.version + 1 && split.b.version === shared.b.version);
+      const split = await ask("a", "new", "/new", undefined, (rows) => {
+        if (rows.a.session === joint) return false;
+        checkRotation(first, shared, rows, study);
+        return true;
+      });
       await trace(history, split.a.session, 0);
       await echo("a", "A03");
       await pair("b", split.b, "reporter");
