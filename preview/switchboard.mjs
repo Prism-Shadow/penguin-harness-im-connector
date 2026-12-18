@@ -6,7 +6,7 @@ import { launch } from "./process.mjs";
 import { activityIssue } from "./catalog.mjs";
 import { reviews } from "./review.mjs";
 
-export async function switchboard({ pg, appId, client, update = () => {} }) {
+export async function switchboard({ pg, appId, client, transport, update = () => {} }) {
   const world = join(pg.fields.joint, "receiver/runtime/node_modules/world");
   const { qqPeer } = await load(world, "src/qq-receiver.mjs");
   const { channelKey, digest } = await load(world, "src/event.mjs");
@@ -21,7 +21,9 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
       return role.ticket;
   }
   const review = reviews(ticket);
-  const gate = admission({ allowControl(name, action, text) {
+  const { receiverMedia } = await load(pg.fields.joint, "penguin/library/messaging/src/qq-receiver-media.ts");
+  const prepareMedia = transport && (items => receiverMedia(transport, items));
+  const gate = admission({ prepareMedia, allowControl(name, action, text) {
     const r = rooms.get(name);
     if (action === "confirm" && name === "dm") return review.consume(text);
     return !changing && r?.state === "ready" && action === "pair" && r.role?.state === "waiting";
@@ -61,6 +63,7 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
   }
   function dispatch(r, turn) {
     if (!turn.current()) { r.issue = "expired"; return }
+    if (turn.read && r.channel.kind === "group" && !r.session) { r.issue = "firstText"; return }
     const w = worker;
     const id = randomUUID();
     w.pending.set(id, turn);
@@ -96,6 +99,17 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
   }
   async function receive(w, rev, m) {
     if (worker !== w || stopped) return;
+    if (m.type === "read") {
+      const turn = w.pending.get(m.id);
+      const current = () => !!turn?.read && worker === w && !stopped && turn.current() &&
+        w.pending.get(m.id) === turn && rooms.get(turn.name)?.state !== "blocked";
+      let parts;
+      if (current()) {
+        try { parts = await turn.read() } catch {}
+      }
+      w.send({ type: "parts", id: m.id, parts: current() ? parts : undefined });
+      return;
+    }
     if (m.type === "reply") {
       const turn = w.pending.get(m.id);
       const r = rooms.get(turn?.name);

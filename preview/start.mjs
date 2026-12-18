@@ -44,7 +44,7 @@ async function run() {
   const session = await localSession(root, pg);
   const { createQQTransport } = await load(joint, "penguin/library/messaging/dist/qq-api.js");
   const transport = createQQTransport();
-  board = await switchboard({ pg, appId: account.appId, client: transport.createClient(account),
+  board = await switchboard({ pg, transport, appId: account.appId, client: transport.createClient(account),
     update: state => post({ type: "state", state }) });
   ui = spawn(resolve(electron), [desktop, "--user-data-dir=" + join(root, "ui"), "--lang=zh-CN"], {
     windowsHide: false, stdio: ["ignore", "ignore", "ignore", "ipc"],

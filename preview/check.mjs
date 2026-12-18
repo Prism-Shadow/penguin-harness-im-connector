@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -8,14 +8,26 @@ import { switchboard } from "./switchboard.mjs";
 import { offline } from "./offline.mjs";
 
 const args = process.argv.slice(2);
-const sharing = args.at(-1) === "--sharing";
-if (sharing) args.pop();
+const flagOn = name => args.includes(name) && !!args.splice(args.indexOf(name), 1).length;
+const sharing = flagOn("--sharing"), media = flagOn("--media");
 const [joint, portable, flag, source, ...extra] = args;
 assert.ok(joint && portable && !extra.length && (flag === "--allow-model" && source || flag === "--offline" && !source));
 const root = await mkdtemp(join(tmpdir(), "penguin-qq-ui-"));
 let pg, board, peer;
 const replies = [];
 const ids = ["dm", "four", "five"];
+const icon = media && await readFile(join(joint, "penguin/assets/logo/penguinharness-icon-256.png"));
+const png = { contentType: "image/png", url: "https://mock.qpic.cn/icon?fixture_ticket" };
+const file = { contentType: "text/plain", url: "https://mock.qq.com/note?fixture_ticket" };
+const voice = { contentType: "voice", url: "" };
+const reads = [];
+const transport = { async fetchAttachment(url, limit, label, restricted) {
+  reads.push(url);
+  if (!restricted) throw Error("not_restricted");
+  if (url === png.url && limit === 2097152) return icon;
+  if (url === file.url && limit === 32768) return Buffer.from("本次代号 Z82");
+  throw Error("unexpected_read");
+} };
 let n = 0;
 function receive(name, text, options) {
   const event = { original: true, messageId: "case" + ++n,
@@ -53,6 +65,14 @@ async function authorize(name) {
   await wait(() => role(name)?.state === "granted");
   await assert.rejects(board.manage("grant", name, ticket));
 }
+async function mediaTurn(name, text, attachments, expected) {
+  const e = receive(name, text, { original: false, attachments });
+  board.handlers.onMessage(e);
+  await wait(() => replies.some(p => p.msgId === e.messageId));
+  const receipt = replies.find(p => p.msgId === e.messageId);
+  assert.ok(receipt.openid === name && receipt.content.trim() === expected, "unexpected_media_reply");
+}
+
 async function change(mode) {
   const prior = ids.map(name => board.session(name));
   const request = receive("dm", "请把 4 人群和 5 人群" + (mode === "share" ?
@@ -83,12 +103,12 @@ async function change(mode) {
 }
 try {
   if (!source) {
-    peer = await offline();
+    peer = await offline(icon);
     await mkdir(join(root, "empty"));
   }
   pg = await penguin({ root, joint: resolve(joint), portable: resolve(portable),
     source: source ? resolve(source) : join(root, "empty"), localModel: peer?.config });
-  board = await switchboard({ pg, appId: "10000", client: {
+  board = await switchboard({ pg, transport, appId: "10000", client: {
     async sendMessage(p) { if (p.replyValid()) replies.push(p) },
   } });
   board.handlers.onReady();
@@ -97,6 +117,11 @@ try {
   receive("four", board.act("code", "four"));
   await wait(rows => rows[1].state === "ready");
   assert.ok(!board.session("four"));
+  if (media) {
+    receive("four", "", { attachments: [png], original: false });
+    assert.equal(board.snapshot().rooms[1].issue, "firstText");
+    receive("five", "", { attachments: [file], original: false });
+  }
   receive("five", "普通消息", { mentioned: false });
   receive("other", "其他群");
   const expected = ["D71", "A72", "B73"];
@@ -118,6 +143,18 @@ try {
   for (const [i, name] of ids.entries()) {
     const r = replies.find(p => p.openid === name);
     assert.ok(r && r.msgId === events[i].messageId && r.content.trim() === expected[i]);
+  }
+  if (media) {
+    receive("five", "", { full: true, mentioned: false, attachments: [file], original: false });
+    await mediaTurn("dm", "只回复附件里文本文件中的三位代号，忽略图片。", [png, file], "Z82");
+    await mediaTurn("five", "只回复本条语音转写里的三位代号。", [{ ...voice, asrText: "本次代号 V83" }], "V83");
+    await mediaTurn("five", "这条语音如果没有转写，只回复 V00。", [voice], "V00");
+    assert.deepEqual(reads, [png.url, file.url]);
+    for (const session of before) {
+      const data = JSON.stringify((await pg.api("sessions/" + session + "/messages")).messages);
+      assert.ok(!data.includes("fixture_ticket"));
+    }
+    console.log("image and file, voice with and without platform ASR, no address persisted");
   }
   receive("four", "/new");
   await authorize("four");
@@ -208,9 +245,9 @@ try {
   assert.ok(!role("dm"));
   assert.equal(board.session("four"), aNow);
   assert.equal(board.session("dm"), before[0]);
-  assert.equal(replies.length, !sharing ? 3 : peer ? 9 : 7);
+  assert.equal(replies.length, (!sharing ? 3 : peer ? 9 : 7) + (media ? 3 : 0));
   console.log(JSON.stringify({ mode: "simulated_qq", model: pg.model, sendsToQQ: 0,
-    matched: sharing ? 6 : 3, distinct: 3, rotated: sharing ? 3 : 1, reconnect: true, deniedAfterRemoval: true,
+    matched: (sharing ? 6 : 3) + (media ? 3 : 0), media, distinct: 3, rotated: sharing ? 3 : 1, reconnect: true, deniedAfterRemoval: true,
     freshRejoin: true, verifiedRoles: 2, revoked: true }));
 } finally {
   await board?.close();

@@ -127,6 +127,7 @@ function paint() {
         note = r.issue === "unconfirmed" ? "未确认回复成功，未自动重发" :
           r.issue === "timeout" ? "任务超时，未自动重发。请先查看会话。" :
           r.issue === "busy" ? "会话忙，等当前对话结束后请重发。" :
+          r.issue === "firstText" ? "请先在本群 @ 机器人发一句文字，建立会话后再发附件。" :
           r.issue === "input" ? "未能读取消息，请重新发送文字或附件。" :
           r.issue === "queue" ? "等候消息已满，稍后请重发" :
           r.issue === "expired" ? "有消息已过期，请重新发送" : "有消息未完成，请查看会话";

@@ -12,7 +12,7 @@ import { host } from "./host.mjs";
 const send = p => { if (process.connected) process.send(p, () => {}) };
 const load = (dir, file) => import(pathToFileURL(join(dir, file)).href);
 let finish, deliver, drain, manage, preparing = false, stage = "init", stopping = false;
-const waiters = new Map();
+const waiters = new Map(), readers = new Map();
 const done = new Promise(resolve => { finish = resolve });
 function stop() {
   stopping = true;
@@ -28,11 +28,28 @@ process.on("message", p => {
       send({ type: "error", stage, code });
     }).finally(() => { if (process.connected) process.disconnect() });
   } else if (p.type === "receipt") waiters.get(p.id)?.(p.ok);
+  else if (p.type === "parts") readers.get(p.id)?.(p.parts);
   else if (p.type === "message") deliver?.(p);
   else if (p.type === "drain") drain?.();
   else if (p.type === "manage" && !stopping) manage?.(p);
   else if (p.type === "stop") stop();
 });
+
+// Called by the Receiver only when the matching World delivery is claimed.
+// The worker has no API to supply a path, select a URL or read a different peer.
+function parts(id) {
+  if (!id || !process.connected || stopping || readers.has(id)) throw Error("media_unavailable");
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => finishRead(), 11000);
+    function finishRead(value) {
+      clearTimeout(timeout);
+      readers.delete(id);
+      if (Array.isArray(value)) resolve(value); else reject(Error("media_unavailable"));
+    }
+    readers.set(id, finishRead);
+    send({ type: "read", id });
+  });
+}
 
 function reply(id, text, review) {
   if (!process.connected || stopping) throw Error("gateway_gone");
@@ -57,6 +74,7 @@ async function run({ joint, home, appId, channels, retired, workspace, agentId, 
   const catalog = channels.map(({ name, kind, peer, sender }) => ({
     name, kind, peer, reply: { subscription: name, consumer: "penguin" },
     controllers: kind === "private" ? [sender] : [],
+    media: { subscription: name, consumer: "penguin" },
     ...(kind === "group" && { receive: "mention", autoSession: true }),
   }));
   stage = "receiver";
@@ -105,7 +123,7 @@ async function run({ joint, home, appId, channels, retired, workspace, agentId, 
           if (!id) throw Error("no_reply_to_control");
           if (event.kind === "c2c" && text.includes("/confirm ")) return review(id, text);
           return reply(id, text);
-        });
+        }, event.media?.length ? () => parts(id) : undefined);
       };
       manage = async ({ cmd, name, ticket, id }) => {
         if (editing) return send({ type: "managed", id, ok: false });
@@ -134,6 +152,7 @@ async function run({ joint, home, appId, channels, retired, workspace, agentId, 
       clearInterval(timer);
       stop();
       for (const ack of waiters.values()) ack(false);
+      for (const end of readers.values()) end();
       link.close();
     }
   });
