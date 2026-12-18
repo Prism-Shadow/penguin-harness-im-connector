@@ -15,6 +15,10 @@
 
 ## 准备一个隔离项目
 
+**独立插件。** 按[安装与回退指南](INSTALL.md)配置和检查宿主，直接使用已安装目录中的 `local-world/cli.mjs` 和 `local-world/agent.mjs`，无需设置开发路径。下文账号权限、绑定和配对操作两种方式通用。
+
+**联合开发目录。** 以下四步仅用于从源码构建的完整工作区。
+
 1. 按[安装步骤](../README.md)生成并验证干净目录。命令示例中的 `world` 对应 `node <安装目录>/receiver/runtime/node_modules/world/src/cli.mjs`。宿主入口和 CLI 使用同一份安装。开发机不需要全局安装特定名称的 npm 包。
 2. 在专用 Penguin 项目中启用 `<安装目录>/receiver/dist/index.js`。按[宿主启动说明](https://github.com/SXP-Simon/penguin-harness/blob/c9d4d1dfc3aee36e0af269121e6c0d609b9ee523/plugins/world-receiver/HOST.md)配置独立数据目录、工作区、端口和绑定数据库。联合安装已包含运行时，跳过手动复制源码步骤。`PENGUIN_WORLD_CLI` 用安装内 `penguin/packages/cli/dist/penguin.js` 的绝对路径。
 3. QQ 账号凭据仍由 Penguin 的消息服务管理。先停止同账号的其他网关进程，保留原配置和停写后的数据库备份。数据库锁只保护使用同一个库的 Worker，不能阻止另一个项目重复登录。使用[QQ 配置说明](https://github.com/SXP-Simon/penguin-harness/blob/c9d4d1dfc3aee36e0af269121e6c0d609b9ee523/plugins/world-receiver/QQ.md)核对已有账号、位置指纹和受信任的发送者。配置中不填应用密钥。

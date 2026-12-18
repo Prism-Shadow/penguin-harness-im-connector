@@ -22,7 +22,7 @@ A 只接收点名且禁止主动发言。B 全量收件且允许主动发言。D
 
 ## 如何解读这次结果
 
-- 测试使用 [C67](https://github.com/Prism-Shadow/penguin-harness-im-connector/commit/05b31daaf82fc046f03e9768ac796cae45806a5517b5c447b16caaa2f2db2a7c) 的独立包 `0.1.0-connector.g05b31daaf82f.pd98f3d317d3c`，加载包内 Receiver、Worker 和 Agent 工具。测试以固定版本的 Penguin Server 启动，授权仅在隔离项目内有效。现场操作逐条放行，禁止自动补发。
+- 测试使用 [C67](https://github.com/Prism-Shadow/penguin-harness-im-connector/commit/05b31daaf82fc046f03e9768ac796cae45806a5517b5c447b16caaa2f2db2a7c) 的独立包 `0.1.0-connector.g05b31daaf82f.pd98f3d317d3c`，由[测试宿主](https://github.com/SXP-Simon/penguin-harness/blob/c9d4d1dfc3aee36e0af269121e6c0d609b9ee523/plugins/world-receiver/test/qq-host.mjs)用 Penguin 内核加载真实 Transport、包内 Receiver 和 Worker，[独立临时 Server](../plugins/world-receiver/test/agent-lab.mjs)提供 Session、Task 和工具审批。QQ 网关与模型均实际联网。原生安装命令的验证[另行记录](INSTALL.md)，授权仅在隔离项目内有效。现场操作逐条放行，禁止自动补发。
 - 模型实际选择工具并生成参数。测试入口只放行约定的合成问题，将事件引用换为临时代号，限制可调用工具、回复格式和报告正文。校验不通过就停止。授予角色、确认共享及最终投递仍有宿主约束。此结果不证明自由对话的稳定性，也未开放任意本地文件读取或任意目标发送。
 - 现场记录按可见步骤和通过的断言整理。没有保存原始消息、平台 ID、配对码或推理原文。此次没有留存完整 token 总数。[模型预演](VERIFICATION.md)中的用量属于模拟平台，不能代入本次费用。
 - 此次未发送未点名的群消息。全量权限和点名事件已核对，普通消息对照见[前一轮真实 QQ 与固定模型](QQ-FIELD.md)。并发、故障和撤权等反例另见[按问题回归](VERIFICATION.md)。

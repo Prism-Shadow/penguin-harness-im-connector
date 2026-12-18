@@ -2,6 +2,22 @@
 
 先看[真实 QQ 与真实模型的联合实测](QQ-MODEL-LIVE.md)。普通群消息的接收对照见[首轮双群与私聊记录](QQ-FIELD.md)。需要复现本地检查时按[安装步骤](../README.md)构建。以下 Q01 到 Q12 是消息接入验收，覆盖接收、路由、授权与恢复。人设是否自然、长期偏好是否准确等对话质量需要单独评测。
 
+## 按需使用真实模型
+
+常规的 `bench`、`verify`、`package-replay` 和 `lab/check.mjs` 都不调用在线模型。若需检验模型在模拟平台上选工具的表现，先构建[联合目录和对应独立包](INSTALL.md#维护者复现)。使用自己信任的项目配置文件。最后一条命令会产生推理费用。
+
+```sh
+node scripts/package-media.mjs ../trial/plugin
+node scripts/package-replay.mjs ../im-preview ../trial/plugin
+node scripts/model-replay.mjs ../im-preview ../trial/plugin --allow-model <明确指定的项目目录>/.project_config.toml
+```
+
+[模型入口](../scripts/model-replay.mjs)只使用所选项目的默认 MMSP 提供方。需要有密钥的 HTTPS 端点，不跟随重定向。模型进程通过标准输入接收必要配置，测试 Penguin 使用临时凭据。模拟两个群和私聊，事件重复投递，原始问题和报告都是合成样本。没有真实 QQ 网关、平台凭据或真实聊天记录。
+
+- 每轮最多 9 个任务、13 次请求。每次上限 512 个输出 token、20 秒，总推理窗口 180 秒。校验失败停止，保留失败步骤或阶段，不自动补跑。
+- 成功时保留 `mode=mock`、`model=provider` 和 `liveVerified=false`。回放核对 16 步、4 次工具、报告摘要和普通消息对照。平台消息回执与 QQ 客户端下载另看[真实记录](QQ-MODEL-LIVE.md)。
+- [本次交付检查](connector-install-2026-12-18.json)中的真实模型回放用量是 7,554 输入与 536 输出 token。离线 Q01–Q12 跑了 9 项回放和 34 个测试文件，共 238 条单测。11 项联合检查和插件全量单测有重叠，不相加计分。
+
 ## 模型决定如何使用工具
 
 [第二轮实测数据](qq-model-replay-2026-12-18.json)来自 C57 的干净安装，平台使用合成 QQ 输入。Penguin Server 创建了 5 个会话，完成 9 个任务。模型通过 13 次有用量记录的请求作出 4 个工具决定。私聊先查可管理的群、再提议共享，等待本人确认。群内先生成测试报告、再按本次任务的产物编号投递。另有 7 次短答。最终看到 8 条文字、一个文件，注册一次、提交一次。
