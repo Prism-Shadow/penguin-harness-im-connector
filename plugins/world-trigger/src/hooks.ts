@@ -548,9 +548,10 @@ export class Hooks {
   // An ineligible command is consumed too. Re-evaluating its event after a
   // grant change or removal of a competing hook could reset another Session.
   refuseRotation(event: string) {
-    this.db
+    const result = this.db
       .prepare("INSERT INTO rotations VALUES (?,'','refused',NULL) ON CONFLICT(event) DO NOTHING")
       .run(identifier(event));
+    return result.changes === 1;
   }
   async rotate(
     name: string,

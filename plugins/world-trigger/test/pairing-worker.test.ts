@@ -92,6 +92,7 @@ test("the selected sender can reset only after owner verification; revoke while 
     const pair = await m.beginPair({ name: "a", version: 1, role: "operator", sender });
     await send("p", digest(["world.control.v1", "pair", pair.code]));
     await send("early");
+    expect(worker.activity.read(h).counts.rotation_refused).toBe(1);
     expect(session).not.toHaveBeenCalled();
     exclusive = false;
     await expect(m.confirmPair(pair.id, sender)).rejects.toThrow("not_qq_input");
@@ -103,17 +104,23 @@ test("the selected sender can reset only after owner verification; revoke while 
     await send("early");
     await send("quote", undefined, sender, false);
     await send("fake", undefined, digest(["other"]));
+    // The early replay and the non-original quote are not new denials.
+    expect(worker.activity.read(h).counts.rotation_refused).toBe(3);
     expect(session).not.toHaveBeenCalled();
     await send("valid");
     await send("valid");
     expect(session).toHaveBeenCalledTimes(1);
     expect(hooks.get("a")?.session).toBe("next");
+    const current = hooks.get("a")!;
+    expect(worker.activity.read(current).counts.rotation_refused).toBeUndefined();
     session.mockImplementationOnce(async () => {
       expect(hooks.identity.revoke(m.lease, grant.id)).toBe(true);
       return { sessionId: "stale" };
     });
     await send("during");
     await send("after");
+    await send("after");
+    expect(worker.activity.read(current).counts.rotation_refused).toBe(1);
     expect(session).toHaveBeenCalledTimes(2);
     expect(hooks.get("a")?.session).toBe("next");
     expect(run).not.toHaveBeenCalled();

@@ -271,10 +271,17 @@ export class Worker {
   }
   private async control(feed: Feed, e: Input) {
     try {
-      const h = this.manager.candidate(e);
+      // Resolve the unique original target separately from its grant. An
+      // ambiguous, quoted or replayed command must not flag a different Hook.
+      const h = this.manager.direct(e);
       if (h.on !== feed.match) return;
       const generation = this.manager.rotationGrant(e, h);
-      check(generation, "control_denied");
+      if (!generation) {
+        if (this.hooks.refuseRotation(e.eventId))
+          this.activity.record("rotation_refused", h, this.now());
+        this.audit("control_refused");
+        return;
+      }
       const next = await this.rotate({
         input: e,
         feed,
