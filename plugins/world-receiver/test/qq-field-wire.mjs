@@ -82,9 +82,8 @@ export function qqFieldWire({ observer, client, targets, media = [] }) {
 
   // Capture only the return address for a permitted reply. Any attempt,
   // including a wrong body or a lost acknowledgement, consumes the grant.
-  function replyOnce({ kind, openid, messageId }, grant) {
-    const started = epoch,
-      until = Date.now() + 60000;
+  function replyOnce({ kind, openid, messageId }, grant, until) {
+    const started = epoch;
     let address = grant && { kind, openid, msgId: messageId, msgSeq: 1 };
     return async (content) => {
       const target = address;
@@ -100,6 +99,60 @@ export function qqFieldWire({ observer, client, targets, media = [] }) {
         throw Error("send_unconfirmed");
       }
       if (grant.onConfirm && ready && epoch === started) await grant.onConfirm(code);
+    };
+  }
+
+  // Remember a scoped ID on first sight, including outside an operator step.
+  // A later allow() must not turn an earlier rejection into a fresh command.
+  function firstDelivery(event) {
+    if (closed || !event) return false;
+    const { kind, openid, messageId } = event;
+    if (
+      !peer(kind, openid) ||
+      typeof messageId !== "string" ||
+      !messageId.trim() ||
+      messageId.length > 1024
+    )
+      return false;
+    const delivery = key(kind, openid, messageId);
+    if (seen.has(delivery)) return false;
+    seen.add(delivery);
+    return true;
+  }
+
+  // Capture at arrival. Dispatch only after the operator confirms posting;
+  // neither the connection generation nor the reply deadline can be renewed.
+  function capture(event) {
+    if (
+      !firstDelivery(event) ||
+      !ready ||
+      event.original !== true ||
+      Object.keys(event).some((k) => !fields.has(k))
+    )
+      return;
+    const { kind, openid, senderOpenid, content } = event;
+    if (
+      !id(senderOpenid) ||
+      !peer(kind, openid).allowed.has(key(senderOpenid)) ||
+      typeof content !== "string"
+    )
+      return;
+    if (
+      (event.full !== undefined || event.mentioned !== undefined) &&
+      (kind !== "group" || event.full !== true || event.mentioned !== true)
+    )
+      return;
+    const marker = key(kind, openid, senderOpenid, content);
+    const rule = rules.get(marker);
+    if (!rule) return;
+    const input = Object.freeze({ ...event });
+    const started = epoch,
+      until = Date.now() + 60000;
+    return () => {
+      if (!ready || epoch !== started || Date.now() >= until || rules.get(marker) !== rule) return;
+      rules.set(marker, null);
+      if (input.full && !handlers.receivesGroup(openid, true)) return;
+      if (observer.owns(input)) observer.onOwned(input, replyOnce(input, rule.grant, until));
     };
   }
 
@@ -168,33 +221,14 @@ export function qqFieldWire({ observer, client, targets, media = [] }) {
       observer.onPermission?.(change);
     },
     onMessage(event) {
-      if (!ready || event?.original !== true || Object.keys(event).some((k) => !fields.has(k)))
-        return;
-      const { kind, openid, senderOpenid, messageId } = event;
-      const p = peer(kind, openid);
-      if (!p || !id(senderOpenid) || !p.allowed.has(key(senderOpenid))) return;
-      if (event.full !== undefined || event.mentioned !== undefined) {
-        if (
-          kind !== "group" ||
-          event.full !== true ||
-          !handlers.receivesGroup(openid, event.mentioned)
-        )
-          return;
-      }
-      if (typeof messageId !== "string" || !messageId.trim() || messageId.length > 1024) return;
-      const delivery = key(kind, openid, messageId);
-      if (seen.has(delivery) || typeof event.content !== "string") return;
-      const marker = key(kind, openid, senderOpenid, event.content);
-      const rule = rules.get(marker);
-      if (!rule || !observer.owns(event)) return;
-      rules.set(marker, null);
-      seen.add(delivery);
-      observer.onOwned(event, replyOnce(event, rule.grant));
+      capture(event)?.();
     },
   };
   return {
     handlers,
     allow,
+    capture,
+    firstDelivery,
     close() {
       closed = true;
       ready = false;

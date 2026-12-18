@@ -65,10 +65,11 @@ it("admits only exact original authorized messages, once per marker and scoped d
     { kind: "c2c" },
     { messageId: "" },
   ])
-    handlers.onMessage({ ...marker, ...change });
+    handlers.onMessage({ ...marker, messageId: "malformed-" + Object.keys(change)[0], ...change });
   expect(observer.owns).not.toHaveBeenCalled();
   observer.owns.mockReturnValueOnce(false);
-  handlers.onMessage(marker);
+  allow({ ...room, text: "unowned" });
+  handlers.onMessage({ ...marker, messageId: "unowned", content: "unowned" });
   expect(observer.onOwned).not.toHaveBeenCalled();
   const full = Object.freeze({ ...marker, full: true, mentioned: true });
   handlers.onMessage(full);
@@ -77,10 +78,44 @@ it("admits only exact original authorized messages, once per marker and scoped d
   handlers.onMessage({ ...marker, content: "second" });
   handlers.onMessage({ ...marker, ...other });
   handlers.onMessage({ ...marker, ...dm });
-  expect(observer.onOwned.mock.calls[0]![0]).toBe(full);
+  expect(observer.onOwned.mock.calls[0]![0]).toEqual(full);
   expect(replies).toHaveLength(3);
   await expect(replies[0]!("unapproved")).rejects.toThrow("field_denied");
   expect(() => allow({ ...room, text: marker.content })).toThrow("field_denied");
+});
+
+it("burns IDs before the step opens and defers only an immutable approved candidate", () => {
+  const { handlers, capture, observer, allow } = fixture();
+  const command = { ...marker, content: "/new" };
+  handlers.onMessage(command);
+  allow({ ...room, text: "/new" });
+  expect(capture(command)).toBeUndefined();
+  const next = { ...command, messageId: "fresh" };
+  const deliver = capture(next);
+  next.content = "other";
+  expect(observer.onOwned).not.toHaveBeenCalled();
+  deliver();
+  deliver();
+  expect(observer.onOwned).toHaveBeenCalledOnce();
+  expect(observer.onOwned.mock.calls[0]![0]).toEqual({ ...command, messageId: "fresh" });
+});
+
+it("a deferred command cannot cross a handshake or renew its original deadline", () => {
+  vi.useFakeTimers();
+  try {
+    const { handlers, capture, observer, allow } = fixture();
+    allow({ ...room, text: marker.content });
+    const first = capture(marker);
+    handlers.onError();
+    handlers.onReady();
+    first();
+    const second = capture({ ...marker, messageId: "next" });
+    vi.advanceTimersByTime(60000);
+    second();
+    expect(observer.onOwned).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("binds one reply to the source, consuming even failed or interrupted attempts", async () => {
@@ -143,9 +178,15 @@ it("reveals only a successful private proposal code and requires separate exact 
   handlers.onMessage(confirmation);
   expect(replies).toHaveLength(5);
   allow({ ...dm, text });
-  handlers.onMessage({ ...confirmation, content: "/confirm " + "b".repeat(24) });
+  handlers.onMessage({
+    ...confirmation,
+    messageId: "wrong",
+    content: "/confirm " + "b".repeat(24),
+  });
   expect(replies).toHaveLength(5);
   handlers.onMessage(confirmation);
+  expect(replies).toHaveLength(5);
+  handlers.onMessage({ ...confirmation, messageId: "fresh" });
   expect(replies).toHaveLength(6);
 });
 
