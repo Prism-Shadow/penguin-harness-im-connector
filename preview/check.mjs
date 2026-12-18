@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { penguin } from "./penguin.mjs";
 import { switchboard } from "./switchboard.mjs";
+import { offline } from "./offline.mjs";
 
 const [joint, portable, flag, source, ...extra] = process.argv.slice(2);
-assert.ok(joint && portable && flag === "--allow-model" && source && !extra.length);
+assert.ok(joint && portable && !extra.length && (flag === "--allow-model" && source || flag === "--offline" && !source));
 const root = await mkdtemp(join(tmpdir(), "penguin-qq-ui-"));
-let pg, board;
+let pg, board, peer;
 const replies = [];
 const ids = ["dm", "four", "five"];
 let n = 0;
@@ -24,12 +25,14 @@ function receive(name, text, options) {
 async function wait(fn) {
   for (let i = 0; i < 340; i++) {
     const rows = board.snapshot().rooms;
+    peer?.check();
     const failed = rows.find(r => r.state === "failed");
     if (failed) throw Error(failed.issue);
     if (fn(rows)) return;
     await delay(250);
   }
-  console.error(JSON.stringify(board.snapshot().rooms));
+  console.error(JSON.stringify(board.snapshot().rooms.map(({ name, state, received, replies, issue, version }) =>
+    ({ name, state, received, replies, issue, version }))));
   throw Error("condition_timeout");
 }
 const role = name => board.snapshot().rooms.find(r => r.name === name)?.role;
@@ -48,7 +51,12 @@ async function authorize(name) {
   await assert.rejects(board.manage("grant", name, ticket));
 }
 try {
-  pg = await penguin({ root, joint: resolve(joint), portable: resolve(portable), source: resolve(source) });
+  if (!source) {
+    peer = await offline();
+    await mkdir(join(root, "empty"));
+  }
+  pg = await penguin({ root, joint: resolve(joint), portable: resolve(portable),
+    source: source ? resolve(source) : join(root, "empty"), localModel: peer?.config });
   board = await switchboard({ pg, appId: "10000", client: {
     async sendMessage(p) { if (p.replyValid()) replies.push(p) },
   } });
@@ -129,5 +137,6 @@ try {
 } finally {
   await board?.close();
   await pg?.close();
+  peer?.close();
   await rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
 }
