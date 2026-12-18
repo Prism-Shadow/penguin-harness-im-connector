@@ -112,6 +112,8 @@ export function registerIM(
         port: imPort(o.port),
         workspace: resolve(o.workspace),
       };
+      const delegated =
+        process.env.WORLD_AGENT_PROFILE === "delegated" && process.env.PENGUIN_IM_DELEGATED === "1";
       const protocol = await preflight(process.env.PENGUIN_IM_HANDSHAKE);
       const hooks = new Hooks(resolve(o.db), target.projectId);
       const worker = new Worker(
@@ -121,6 +123,7 @@ export function registerIM(
         Date.now,
         resolveCommand,
         ctx.watchIMOutput,
+        delegated,
       );
       let life: ReturnType<typeof lifetime> | undefined;
       let unlock: (() => void) | undefined;
@@ -134,7 +137,7 @@ export function registerIM(
           admin,
           grants,
           process.env.WORLD_AGENT_TOKEN,
-          process.env.WORLD_AGENT_PROFILE === "conversation",
+          process.env.WORLD_AGENT_PROFILE === "conversation" || delegated,
         );
         server.listen(port, "127.0.0.1");
         await once(server, "listening");

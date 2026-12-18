@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { Artifacts } from "./artifacts.js";
 import { IdentityStore } from "./identity.js";
 import {
   initRecovery,
@@ -123,6 +124,9 @@ export class Hooks {
       this.db.close();
       throw e;
     }
+  }
+  artifacts(options: ConstructorParameters<typeof Artifacts>[1]) {
+    return new Artifacts(this.db, options);
   }
   recover() {
     this.change(() => markInterrupted(this.db));

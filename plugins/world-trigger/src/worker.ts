@@ -1,3 +1,4 @@
+import { Delegation } from "./delegation.js";
 import { Activity } from "./activity.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { CurrentGrants, actionOf, type CurrentAction } from "./current-action.js";
@@ -25,6 +26,7 @@ type Observation = { eventId: string; sender: string; text: string; at: number }
 const receipt = (f: Feed) => ({ consumer: f.consumer, subscription: f.subscription });
 
 export class Worker {
+  readonly delegation?: Delegation;
   readonly activity = new Activity();
   private readonly active = new Map<string, Active>();
   private readonly busy = new Map<string, { deliveryId: string; work: Promise<void> }>();
@@ -42,7 +44,10 @@ export class Worker {
     private readonly now: () => number = Date.now,
     private readonly resolveCommand = commands(),
     watch?: Watch,
+    delegated = false,
   ) {
+    if (delegated)
+      this.delegation = new Delegation(manager, this.now, () => !this.stopped, this.record);
     this.output = new Output(manager, this.record);
     if (watch) this.watches = new OutputWatches(manager, watch, this.output, this.record);
   }
@@ -165,6 +170,11 @@ export class Worker {
     );
   }
   async agentAction(value: unknown) {
+    const op = (value as { op?: string })?.op;
+    if (op && ["bindings", "propose", "send", "report"].includes(op)) {
+      check(this.delegation, "denied");
+      return this.delegation.consume(value);
+    }
     const action = actionOf(value);
     const a = this.active.get(action.event);
     check(a && !this.stopped, "denied");
@@ -273,6 +283,7 @@ export class Worker {
       this.record("duplicate_or_stale", h);
       return;
     }
+    let delegation: ReturnType<Delegation["open"]>;
     let failure = "input_failed";
     let tail = Promise.resolve();
     let accepting = true,
@@ -281,12 +292,20 @@ export class Worker {
       idx = 0;
     const policy = plan(h);
     const publish = async (text: string, final: boolean) => {
-      if (failed || this.stopped || !this.hooks.matches(h)) return;
+      if (
+        failed ||
+        this.stopped ||
+        !this.hooks.matches(h) ||
+        (delegation && !delegation.permitted())
+      )
+        return;
       const message = { text, final, taskId: e.eventId, index: ++idx };
       sent += await this.output.route(h, message, () => !this.stopped, {
         event: e,
         feed: f,
-        check: async () => (await this.refresh(f, e))?.replyAvailable === true,
+        check: async () =>
+          (await this.refresh(f, e))?.replyAvailable === true &&
+          (!delegation || delegation.permitted()),
       });
     };
     const each = (text: string) => {
@@ -301,8 +320,9 @@ export class Worker {
       check(e.text.trim() || e.media.length, "empty_input");
       const prompt = await taskInput(e, e.text, this.manager.call, f.media, h.scope);
       if (!this.hooks.matches(h) || this.stopped) throw Error("stale_hook");
+      delegation = this.delegation?.open(h, e, () => this.live(f, e));
       try {
-        if (this.manager.candidate(e).id === h.id)
+        if (!delegation && this.manager.candidate(e).id === h.id)
           this.active.set(e.eventId, { hook: h, feed: f, input: e, grants: new CurrentGrants() });
       } catch {
         /* A normal Task needs no control grant. */
@@ -315,6 +335,7 @@ export class Worker {
         sessionId: h.session,
         ...prompt,
         ...(policy.emit === "each" ? { onPublicText: each } : {}),
+        ...(delegation ? { approveDelegatedAction: delegation.approve } : {}),
         ...(a?.hook.id === h.id
           ? {
               approveCurrentRotation: (id: string) => this.approve(a, id),
@@ -326,6 +347,7 @@ export class Worker {
       // Close the delegation window before resolving a late reply. A command
       // already submitted by this Task must settle before the version check.
       accepting = false;
+      delegation?.close();
       if (this.active.get(e.eventId)?.hook.id === h.id) this.active.delete(e.eventId);
       await this.rotating.get(e.eventId);
       await tail;
@@ -337,15 +359,16 @@ export class Worker {
       const fresh = await this.refresh(f, e);
       if (
         !a?.grants.replying &&
+        !delegation?.sent() &&
         policy.emit === "final" &&
         fresh?.replyAvailable &&
         this.hooks.matches(h)
       ) {
         failure = "reply_unconfirmed";
-        await publish(result.text, true);
+        await publish(delegation?.summary() ?? result.text, true);
       }
       this.hooks.finish(h, e.eventId, !!fresh, false, !fresh || this.stopped);
-      if (sent || a?.sent) return;
+      if (sent || a?.sent || delegation?.sent()) return;
       if (a?.grants.replying) this.record("agent_reply_unconfirmed", h);
       else if (!fresh) this.record("input_expired", h);
       else if (!this.hooks.matches(h)) this.record("stale_hook", h);
@@ -364,6 +387,7 @@ export class Worker {
         failure = err.message;
       this.record(failure, h);
     } finally {
+      delegation?.dispose();
       if (this.active.get(e.eventId)?.hook.id === h.id) this.active.delete(e.eventId);
     }
   }
@@ -419,6 +443,13 @@ export class Worker {
       if (f.controls && e.control.op === "pair" && (await this.live(f, e))) {
         const ok = this.hooks.identity.accept(this.manager.lease, e);
         this.audit(ok ? "pair_verified" : "pair_refused");
+      } else if (f.controls && e.control.op === "confirm" && this.delegation) {
+        try {
+          const changed = await this.delegation.proposals.confirm(e, () => this.live(f, e));
+          for (const h of changed) this.record("change_committed", h);
+        } catch {
+          this.audit("control_refused");
+        }
       } else this.audit("control_refused");
       await acknowledge();
       return;
