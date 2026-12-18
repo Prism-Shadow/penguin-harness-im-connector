@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
-import { modelConfig } from "../scripts/model-replay.mjs";
+import { modelConfig } from "../scripts/model-config.mjs";
 import { checkProfile } from "./profile.mjs";
 import { provision } from "./agent.mjs";
 
