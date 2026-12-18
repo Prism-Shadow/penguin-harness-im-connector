@@ -63,7 +63,7 @@ function reply(id, text, review) {
   });
 }
 
-async function run({ joint, home, appId, channels, retired, workspace, agentId, agentEnv, projectId, db, port, portable }) {
+async function run({ joint, home, appId, channels, retired, resetRoles, workspace, agentId, agentEnv, projectId, db, port, portable }) {
   const { invokeHost } = await sdk(joint, "account");
   const owner = { WORLD_HOOK_PORT: agentEnv.WORLD_HOOK_PORT, WORLD_HOOK_TOKEN: randomBytes(32).toString("hex") };
   Object.assign(process.env, agentEnv, owner, { PENGUIN_HOME: home, PORT: String(port), PENGUIN_IM_DELEGATED: "1",
@@ -112,7 +112,7 @@ async function run({ joint, home, appId, channels, retired, workspace, agentId, 
     try {
       if (stopping) return;
       stage = "binding";
-      await enroll(hook, channels, retired);
+      await enroll(hook, channels, retired, { resetRoles: resetRoles === true });
       stage = "subscriptions";
       if (stopping) return;
       deliver = ({ id, event }) => {

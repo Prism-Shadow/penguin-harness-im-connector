@@ -43,7 +43,7 @@ export async function provision(project, portable, base, hookPort) {
   const tool = { name: "world", config: { command: process.execPath,
     args: [join(portable, "local-world", "agent.mjs")], env } };
   const config = mcpServers => JSON.stringify({ ...base, name: "Ema · QQ",
-    description: "QQ 试用专用。按消息来源授权，重启后需重新配对。",
+    description: "QQ 试用专用。按消息来源授权，配对状态保存在本机，解除后失效。",
     system_prompt: prompt, max_turns: 5, tools: { builtin: [], mcpServers } }, null, 2);
   const enabled = config([tool]), disabled = config([]);
   await replace(stamp, [hash(disabled), hash(enabled), ...(current === null ? [] : [hash(current)])].join("\n"));

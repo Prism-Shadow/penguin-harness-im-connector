@@ -148,7 +148,7 @@ function paint() {
         note = "授权已失效。旧记录保留，开新会话后仅本群可用。";
       }
       if (confirming === r.name) {
-        note = "解除后不再收件，原会话会保留。";
+        note = "解除后不再收件且重启不会恢复，原会话会保留。";
         button("确认解除", "remove", "primary");
         button("取消", "cancel");
       } else {

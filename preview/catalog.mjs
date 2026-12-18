@@ -4,7 +4,7 @@ const account = "qq1";
 const path = c => account + "/" + c.name;
 const expect = ok => { if (!ok) throw Error("unexpected_catalog") };
 
-export async function enroll(hook, channels, retired = []) {
+export async function enroll(hook, channels, retired = [], { resetRoles = false } = {}) {
   const groups = channels.filter(c => c.kind === "group");
   const dm = channels.find(c => c.kind === "private");
   expect(channels.length === new Set(channels.map(c => c.key)).size);
@@ -47,6 +47,11 @@ export async function enroll(hook, channels, retired = []) {
     expect(!!dm.session);
     await hook({ op: "set", name: dm.name, scope: { on: path(dm), key: dm.key },
       session: dm.session, on: "message", back: "origin" });
+  }
+  if (resetRoles) {
+    for (const grant of await hook({ op: "identity.ls" })) {
+      await hook({ op: "identity.revoke", id: grant.id });
+    }
   }
 }
 

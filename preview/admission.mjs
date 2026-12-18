@@ -46,6 +46,21 @@ export function admission({ now = Date.now, allowControl = () => false, prepareM
     r.paused = value;
     r.generation++;
   }
+  function restore({ name, kind, openid, senderOpenid, paused = false } = {}) {
+    const r = room(name);
+    if (r.peer || kind !== r.kind || !valid(openid) || !valid(senderOpenid))
+      throw Error("invalid_restore");
+    if (kind === "c2c" && senderOpenid !== openid) throw Error("invalid_restore");
+    const peer = digest(kind, openid);
+    if ([...rooms.values()].some((other) => other.peer === peer))
+      throw Error("duplicate_restore");
+    r.peer = peer;
+    r.issuer = digest("issuer", peer, senderOpenid);
+    r.paused = paused === true;
+    r.generation++;
+    delete r.proof;
+    return true;
+  }
   function network(value) {
     online = value === true;
     epoch++;
@@ -140,5 +155,5 @@ export function admission({ now = Date.now, allowControl = () => false, prepareM
       },
     };
   }
-  return { status, issue, network, accept, revoke, pause, lookup };
+  return { status, issue, network, accept, revoke, pause, restore, lookup };
 }

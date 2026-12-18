@@ -62,7 +62,7 @@ assert.ok(stat.isFile() && stat.size < 16 * 1024 * 1024, 'invalid_desktop_icon')
 put('penguin/' + icon, readFileSync(join(penguin, icon)))
 for (const file of [
   'account.mjs', 'admission.mjs', 'agent.mjs', 'catalog.mjs', 'check.mjs', 'continuity.mjs', 'controls.cjs',
-  'desktop.cjs', 'host.mjs', 'instance.mjs', 'offline.mjs', 'open.ps1', 'panel.css',
+  'desktop.cjs', 'host.mjs', 'instance.mjs', 'offline.mjs', 'open.ps1', 'pairings.mjs', 'panel.css',
   'panel.html', 'penguin.mjs', 'process.mjs', 'profile.mjs', 'review.mjs', 'roles.mjs',
   'start.mjs', 'switchboard.mjs',
 ]) put('preview/' + file, readFileSync(new URL('../preview/' + file, import.meta.url)))

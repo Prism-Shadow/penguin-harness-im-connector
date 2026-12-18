@@ -5,13 +5,18 @@ import { sdk } from "./sdk.mjs";
 import { launch } from "./process.mjs";
 import { activityIssue } from "./catalog.mjs";
 import { reviews } from "./review.mjs";
+import { createPairingStore } from "./pairings.mjs";
 
-export async function switchboard({ pg, appId, client, transport, update = () => {} }) {
-  const { qqPeer, channelKey, digest, receiverMedia } = await sdk(pg.fields.joint, "gateway");
+export async function switchboard({
+  pg, appId, client, transport, update = () => {}, pairingsDir, sdkImpl = sdk, launchImpl = launch,
+}) {
+  const { qqPeer, channelKey, digest, receiverMedia } = await sdkImpl(pg.fields.joint, "gateway");
   const bot = "qq-" + digest(["qq", appId]).slice(0, 24);
-  const db = join(pg.fields.home, "trial-" + randomUUID() + ".db");
+  const db = join(pg.fields.home, "trial-" + bot + ".db");
+  const store = createPairingStore({ dir: pairingsDir ?? pg.fields.home, appId });
   const rooms = new Map(), retired = new Set(), titled = new Set();
   const sharedHistory = new Set();
+  let pendingRoleReset = true;
   function ticket() {
     const role = rooms.get("dm")?.role;
     if (!stopped && online && !changing && role?.state === "granted" &&
@@ -27,6 +32,76 @@ export async function switchboard({ pg, appId, client, transport, update = () =>
   } });
   let online = false, stopped = false, worker, changing = false;
   let revision = 0, serial = Promise.resolve();
+
+  function persistRooms() {
+    const next = {};
+    for (const [name, r] of rooms) {
+      if (!r?.channel || !r.meta) continue;
+      next[name] = {
+        name,
+        alias: places[name],
+        kind: r.meta.kind,
+        openid: r.meta.openid,
+        senderOpenid: r.meta.senderOpenid,
+        peer: r.channel.peer,
+        key: r.channel.key,
+        sender: r.channel.sender,
+        session: r.session ?? r.channel.session ?? null,
+        paused: gate.status(name).paused,
+        pairedAt: r.pairedAt,
+      };
+    }
+    try { store.save(next); } catch {}
+  }
+
+  // Restore valid bot-scoped pairings from local storage. Elevated temporary
+  // roles are never restored and are explicitly revoked on initial worker boot.
+  const loaded = store.load({
+    validate(slot) {
+      const type = slot.kind === "group" ? "group" : "private";
+      const expectedPeer = qqPeer(appId, type, slot.openid);
+      const expectedKey = channelKey({ platform: "qq", bot, kind: type, topic: null, peer: expectedPeer });
+      const expectedSender = digest([expectedKey, slot.senderOpenid]);
+      return slot.peer === expectedPeer && slot.key === expectedKey && slot.sender === expectedSender;
+    },
+  });
+  if (loaded.ok) {
+    try {
+      for (const slot of Object.values(loaded.slots)) {
+        gate.restore({
+          name: slot.name,
+          kind: slot.kind,
+          openid: slot.openid,
+          senderOpenid: slot.senderOpenid,
+          paused: slot.paused,
+        });
+        const type = slot.kind === "group" ? "group" : "private";
+        const channel = {
+          name: slot.name,
+          kind: type,
+          peer: slot.peer,
+          key: slot.key,
+          sender: slot.sender,
+          ...(slot.session ? { session: slot.session } : {}),
+        };
+        if (slot.session) titled.add(slot.session);
+        rooms.set(slot.name, {
+          state: "starting",
+          channel,
+          session: slot.session ?? undefined,
+          received: 0,
+          replies: 0,
+          queue: [],
+          pairedAt: slot.pairedAt,
+          meta: { kind: slot.kind, openid: slot.openid, senderOpenid: slot.senderOpenid },
+        });
+      }
+    } catch {
+      for (const name of Object.keys(places)) gate.revoke(name);
+      rooms.clear();
+      titled.clear();
+    }
+  }
 
   function snapshot() {
     return {
@@ -47,6 +122,7 @@ export async function switchboard({ pg, appId, client, transport, update = () =>
     if (room?.channel) retired.add(room.channel.key);
     rooms.delete(name);
     if (issue) rooms.set(name, { state: "failed", issue });
+    persistRooms();
     if (room?.channel) reload(true);
     notify();
   }
@@ -55,7 +131,17 @@ export async function switchboard({ pg, appId, client, transport, update = () =>
     const peer = qqPeer(appId, type, openid);
     const key = channelKey({ platform: "qq", bot, kind: type, topic: null, peer });
     const channel = { name, kind: type, peer, key, sender: digest([key, senderOpenid]) };
-    rooms.set(name, { state: "starting", channel, received: 0, replies: 0, queue: [] });
+    retired.add(key);
+    rooms.set(name, {
+      state: "starting",
+      channel,
+      received: 0,
+      replies: 0,
+      queue: [],
+      pairedAt: Date.now(),
+      meta: { kind, openid, senderOpenid },
+    });
+    persistRooms();
     reload();
   }
   function dispatch(r, turn) {
@@ -77,10 +163,13 @@ export async function switchboard({ pg, appId, client, transport, update = () =>
       delete r.counts;
       delete r.issue;
     }
+    const sessionChanged = !!row.session && r.channel.session !== row.session;
     r.session = row.session;
+    if (row.session) r.channel.session = row.session;
     r.version = row.version;
     r.shared = row.shared;
     if (r.shared) sharedHistory.add(r.session);
+    if (sessionChanged) persistRooms();
     if (r.session && !titled.has(r.session)) {
       titled.add(r.session);
       const label = r.shared ? "两群共享" : places[row.name];
@@ -125,6 +214,7 @@ export async function switchboard({ pg, appId, client, transport, update = () =>
       w.pending.delete(m.id);
     } else if (revision === rev && m.type === "bindings") {
       changing = false;
+      pendingRoleReset = false;
       retired.clear();
       for (const row of m.rows) {
         const r = rooms.get(row.name);
@@ -177,13 +267,25 @@ export async function switchboard({ pg, appId, client, transport, update = () =>
       const channels = [...rooms.values()].map(r => r.channel).filter(Boolean);
       if (!channels.length) { changing = false; return }
       const dm = channels.find(c => c.name === "dm");
+      if (dm && dm.session && typeof pg.api === "function") {
+        const info = await pg.api("sessions/" + encodeURIComponent(dm.session)).catch(err => {
+          if (err?.message === "api_404") return null;
+          return undefined;
+        });
+        if (info === null || info?.session?.archived) delete dm.session;
+      }
       if (dm && !dm.session) {
         dm.session = await pg.create("QQ · " + places.dm, true);
         titled.add(dm.session);
+        const dmRoom = rooms.get("dm");
+        if (dmRoom) dmRoom.session = dm.session;
+        persistRooms();
       }
       if (!current()) return;
-      const w = launch(pg, { appId, db, agentId: pg.qq.agentId, agentEnv: pg.qq.env, channels, retired: [...retired] },
-        m => receive(w, rev, m), fail);
+      const w = launchImpl(pg, {
+        appId, db, agentId: pg.qq.agentId, agentEnv: pg.qq.env,
+        channels, retired: [...retired], resetRoles: pendingRoleReset,
+      }, m => receive(w, rev, m), fail);
       worker = w;
     }).catch(() => fail("startup"));
   }
@@ -248,6 +350,7 @@ export async function switchboard({ pg, appId, client, transport, update = () =>
       else if (cmd === "viewed" && r?.session) r.changed = false;
       else if ((cmd === "pause" || cmd === "resume") && r?.channel) {
         gate.pause(name, cmd === "pause");
+        persistRooms();
         review.clear();
         r.queue.length = 0;
         if (cmd === "pause" && worker && [...worker.pending.values()].some(t => t.name === name))
