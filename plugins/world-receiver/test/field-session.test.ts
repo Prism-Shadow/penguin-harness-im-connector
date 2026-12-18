@@ -156,3 +156,30 @@ it("matches the whole proposal, with the same scope order and version as the hos
     ].join("\n"),
   );
 });
+
+it("requires a one-shot credential-time check before a field reply can count", async () => {
+  const live = vi.fn(() => true);
+  await expect(lab.fieldReply({ sendMessage: async () => {} }, {}, live)).rejects.toThrow();
+  await lab.fieldReply(
+    {
+      sendMessage: async ({ replyValid }: { replyValid: () => boolean }) => {
+        expect(replyValid()).toBe(true);
+        expect(replyValid()).toBe(false);
+      },
+    },
+    {},
+    live,
+  );
+  await expect(
+    lab.fieldReply(
+      {
+        sendMessage: async ({ replyValid }: { replyValid: () => boolean }) => {
+          live.mockReturnValue(false);
+          expect(replyValid()).toBe(false);
+        },
+      },
+      {},
+      live,
+    ),
+  ).rejects.toThrow();
+});

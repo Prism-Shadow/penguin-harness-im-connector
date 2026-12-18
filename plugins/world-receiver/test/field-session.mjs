@@ -26,6 +26,22 @@ export function fieldTargets(targets) {
   return result;
 }
 
+// The bundled QQ transport validates the business status and message ID for
+// guarded replies. A pre-guard implementation must never pass field evidence.
+export async function fieldReply(client, args, live) {
+  check(live());
+  let checked = false;
+  await client.sendMessage({
+    ...args,
+    replyValid() {
+      if (checked || !live()) return false;
+      checked = true;
+      return true;
+    },
+  });
+  check(checked && live());
+}
+
 export function fieldPreview(first) {
   // Both the binding list and proposal use the store's name ordering.
   const groups = [first.a, first.b].sort((a, b) => (a.name < b.name ? -1 : 1));
@@ -213,7 +229,8 @@ export async function fieldSession({
       async sendMessage(args) {
         try {
           check(current() && active.reply && !active.sent);
-          await client.sendMessage(args);
+          const turn = active;
+          await fieldReply(client, args, () => active === turn && current());
           active.sent = true;
           stats.replies++;
         } catch {
@@ -535,7 +552,8 @@ export async function mockFieldSession({ world, trigger, progress, signal }) {
     serial = 0,
     waiting;
   const client = {
-    async sendMessage({ kind, openid, msgId, msgSeq, content }) {
+    async sendMessage({ kind, openid, msgId, msgSeq, content, replyValid }) {
+      check(replyValid());
       check(waiting && waiting.id === msgId && msgSeq === 1);
       check(kind === waiting.kind && openid === waiting.idOfChat);
       if (waiting.step === "share") check(/\/confirm [0-9a-f]{24}$/.test(content));

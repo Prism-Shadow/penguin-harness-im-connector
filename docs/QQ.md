@@ -16,8 +16,8 @@
 ## 准备一个隔离项目
 
 1. 按[安装步骤](../README.md)生成并验证干净目录。命令示例中的 `world` 对应 `node <安装目录>/receiver/runtime/node_modules/world/src/cli.mjs`。宿主入口和 CLI 使用同一份安装。开发机不需要全局安装特定名称的 npm 包。
-2. 在专用 Penguin 项目中启用 `<安装目录>/receiver/dist/index.js`。按[宿主启动说明](https://github.com/SXP-Simon/penguin-harness/blob/0eb553e2d85a05c4cb0b5b9b7cda1f5bac0c6043/plugins/world-receiver/HOST.md)配置独立数据目录、工作区、端口和绑定数据库。联合安装已包含运行时，跳过手动复制源码步骤。`PENGUIN_WORLD_CLI` 用安装内 `penguin/packages/cli/dist/penguin.js` 的绝对路径。
-3. QQ 账号凭据仍由 Penguin 的消息服务管理。先停止同账号的其他网关进程，保留原配置和停写后的数据库备份。数据库锁只保护使用同一个库的 Worker，不能阻止另一个项目重复登录。使用[QQ 配置说明](https://github.com/SXP-Simon/penguin-harness/blob/0eb553e2d85a05c4cb0b5b9b7cda1f5bac0c6043/plugins/world-receiver/QQ.md)核对已有账号、位置指纹和受信任的发送者。配置中不填应用密钥。
+2. 在专用 Penguin 项目中启用 `<安装目录>/receiver/dist/index.js`。按[宿主启动说明](https://github.com/SXP-Simon/penguin-harness/blob/c9d4d1dfc3aee36e0af269121e6c0d609b9ee523/plugins/world-receiver/HOST.md)配置独立数据目录、工作区、端口和绑定数据库。联合安装已包含运行时，跳过手动复制源码步骤。`PENGUIN_WORLD_CLI` 用安装内 `penguin/packages/cli/dist/penguin.js` 的绝对路径。
+3. QQ 账号凭据仍由 Penguin 的消息服务管理。先停止同账号的其他网关进程，保留原配置和停写后的数据库备份。数据库锁只保护使用同一个库的 Worker，不能阻止另一个项目重复登录。使用[QQ 配置说明](https://github.com/SXP-Simon/penguin-harness/blob/c9d4d1dfc3aee36e0af269121e6c0d609b9ee523/plugins/world-receiver/QQ.md)核对已有账号、位置指纹和受信任的发送者。配置中不填应用密钥。
 4. 如需受托操作，为这一项目单独登记 World 工具服务，入口为随包 `world/src/agent.mjs`，使用独立的 `WORLD_AGENT_TOKEN` 和本机 `WORLD_HOOK_PORT`。Server 和工具都设置 `WORLD_AGENT_PROFILE=delegated`，Server 另设 `PENGUIN_IM_DELEGATED=1` 与 `WORLD_AGENT_ENTRY`。只登记规定的工具服务，审批模式使用 `always-ask`。完整构造见[临时 Agent](../plugins/world-receiver/test/agent-lab.mjs)。管理令牌 `WORLD_HOOK_TOKEN`、平台令牌 `WORLD_TOKEN` 及应用凭据均不得给模型。普通聊天不需要这些委托权限。
 
 以下是 `PENGUIN_WORLD_QQ` 的示例结构。占位符均需替换，实际群主设置决定平台是否投递普通消息、是否允许主动发言。两项分别核对。
