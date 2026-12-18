@@ -120,7 +120,7 @@ export function controls(
         return worker.delegation.approveFile(p);
       case "binding.health":
         only();
-        return worker.recovery();
+        return worker.health();
       case "identity.begin":
         only("name", "role", "targets", "version", "sender");
         return manager.beginPair(p);

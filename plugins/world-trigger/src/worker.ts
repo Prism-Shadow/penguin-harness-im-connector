@@ -8,7 +8,8 @@ import { Output, type Watch } from "./output.js";
 import { OutputWatches } from "./output-watches.js";
 import { plan } from "./output-policy.js";
 import { taskInput, type Runner } from "./dispatch.js";
-import type { Hook } from "./hooks.js";
+import type { Hook, Mode } from "./hooks.js";
+import { qqHealth } from "./qq-health.js";
 import type { Pending } from "./accounts.js";
 type Source = Hook | Pending;
 import { Manager, incoming, admitted, type Input, type Feed } from "./manager.js";
@@ -63,14 +64,16 @@ export class Worker {
     return this.manager.hooks;
   }
 
+  private readonly subscribed = (key: string, on: Mode, origin: boolean) => {
+    const f = this.feeds.get(key + ":" + on);
+    return !!f && f.until > this.now() && (!origin || f.origin) && !this.stopped;
+  };
   recovery() {
-    return this.hooks.recovery({
-      exclusive: !this.stopped,
-      subscribed: (key, on, origin) => {
-        const f = this.feeds.get(key + ":" + on);
-        return !!f && f.until > this.now() && (!origin || f.origin) && !this.stopped;
-      },
-    });
+    return this.hooks.recovery({ exclusive: !this.stopped, subscribed: this.subscribed });
+  }
+  async health() {
+    const qq = await qqHealth(this.manager, this.subscribed);
+    return { ...this.recovery(), qq };
   }
   private remember(h: Hook, e: Input) {
     const slot = h.id + ":" + h.version;
