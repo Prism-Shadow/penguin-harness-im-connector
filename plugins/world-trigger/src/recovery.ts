@@ -67,7 +67,11 @@ function bindingStatus(db: DatabaseSync, live: RecoveryLive) {
     observing: 0,
     outputOnly: 0,
     unavailable: 0,
+    blocked: 0,
   };
+  const locked = hasTable(db, "blocked_contexts")
+    ? db.prepare("SELECT 1 FROM blocked_contexts WHERE session=?")
+    : undefined;
   for (const row of db.prepare("SELECT spec FROM hooks").all()) {
     const h: Hook = JSON.parse(String(row.spec));
     if (h.on === "none") {
@@ -76,7 +80,8 @@ function bindingStatus(db: DatabaseSync, live: RecoveryLive) {
     }
     if (h.observe) bindings.observers++;
     else bindings.tasks++;
-    if (!live.subscribed(h.key, h.on, h.back === "origin")) bindings.unavailable++;
+    if (locked?.get(h.session)) bindings.blocked++;
+    else if (!live.subscribed(h.key, h.on, h.back === "origin")) bindings.unavailable++;
     else if (h.observe) bindings.observing++;
     else bindings.subscribed++;
   }
@@ -98,6 +103,7 @@ function bindingStatus(db: DatabaseSync, live: RecoveryLive) {
   function state() {
     if (bindings.subscribed) return "subscribed";
     if (sessions.subscribed) return "awaiting_first_input";
+    if (bindings.blocked) return "context_blocked";
     if (bindings.observing) return "observing";
     if (bindings.unavailable || sessions.pending) return "unavailable";
     if (sessions.unconfirmed) return "allocation_unconfirmed";

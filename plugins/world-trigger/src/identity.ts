@@ -34,6 +34,7 @@ type Challenge = {
 type Access = {
   transaction: <T>(fn: () => T) => T;
   list: () => Hook[];
+  retire?: (generation: string) => void;
   get: (name: string) => Hook | undefined;
 };
 
@@ -207,6 +208,10 @@ export class IdentityStore {
       if (Number(this.db.prepare("PRAGMA user_version").get()?.user_version) < 4)
         this.db.exec("PRAGMA user_version=4");
       const targets = p.targets.map(({ id, key }) => ({ id, key }));
+      const previous = this.db
+        .prepare("SELECT id FROM identity_grants WHERE lease=? AND hook=? AND sender=? AND role=?")
+        .get(lease, p.source.id, sender, p.role);
+      if (previous) this.access.retire?.(digest([previous.id]));
       this.db
         .prepare("INSERT OR REPLACE INTO identity_grants VALUES (?,?,?,?,?,?,?)")
         .run(grantId, lease, p.source.id, p.source.key, sender, p.role, JSON.stringify(targets));
@@ -245,22 +250,25 @@ export class IdentityStore {
   }
 
   revoke(lease: string, id: string) {
-    return this.access.transaction(
-      () =>
+    return this.access.transaction(() => {
+      const removed =
         this.db
           .prepare("DELETE FROM identity_grants WHERE lease=? AND id=?")
-          .run(lease, identifier(id)).changes === 1,
-    );
+          .run(lease, identifier(id)).changes === 1;
+      if (removed) this.access.retire?.(digest([id]));
+      return removed;
+    });
   }
 
   // Caller holds the Hooks write transaction.
   invalidate(hookId: string) {
-    this.db
+    const removed = this.db
       .prepare(
         `DELETE FROM identity_grants WHERE hook=? OR EXISTS (
-      SELECT 1 FROM json_each(targets) WHERE json_extract(value,'$.id')=?)`,
+      SELECT 1 FROM json_each(targets) WHERE json_extract(value,'$.id')=?) RETURNING id`,
       )
-      .run(hookId, hookId);
+      .all(hookId, hookId);
+    for (const row of removed) this.access.retire?.(digest([row.id]));
     for (const [id, p] of this.challenges)
       if (p.source.id === hookId || p.targets.some((t) => t.id === hookId))
         this.challenges.delete(id);
