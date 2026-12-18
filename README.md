@@ -34,3 +34,15 @@ node scripts/verify.mjs ../im-preview
 ```
 
 前后各校验一次目录。九个检查依次覆盖宿主启停、QQ 网关与权限、主动输出、语音转写与缺失、飞书话题、历史范围、Binding 双入口、两账号隔离、账号首条自动分配。它们使用临时配置、回环模型和模拟平台，不需要 QQ 或模型凭据。末尾 JSON 的 `mode` 是 `loopback`，只说明本地验证通过。线上平台回执、客户端显示和文件实际内容需要另行验证。
+
+## 模块所有权
+
+| 位置 | 负责内容 |
+| --- | --- |
+| World 的独立仓库 | `world` 命令、平台资源、事件与动作契约、可嵌入运行时 |
+| 本仓 `plugins/` | 已迁入的 Connector 模块及新增测试。只在这里修改 |
+| Penguin 的两个固定提交 | 未迁移的插件部分和宿主对 Session、Agent、Task 的支持 |
+
+工作区采用 Penguin 插件目录结构。`prepare` 从本仓同一提交读取 `plugins`，在联合源码目录使用 Connector 版本。`modules.lock.json` 登记已迁移文件在 Penguin 内的原始 Git blob。新增文件必须没有同名旧文件。已有文件内容发生变化时整批停止，避免同步时悄悄覆盖。输出目录的 `connector.json` 记录实际提交和模块树。构建不带入未提交的编辑。
+
+首次迁移的消息校验和指令映射来自 [Penguin Trigger 4c89f23e](https://github.com/SXP-Simon/penguin-harness/tree/4c89f23eb9aa0137b2d81450300db6e27b5bc94b/plugins/world-trigger)。迁移保留 Apache-2.0 许可。新增逻辑和机械迁移分开评审。

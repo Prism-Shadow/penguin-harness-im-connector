@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs'
 import { resolve, join } from 'node:path'
+import { installModules } from './modules.mjs'
 import { reconcile } from './locks.mjs'
 
 const [out, world, trigger, receiver, ...extra] = process.argv.slice(2)
@@ -71,10 +72,18 @@ for (const input of changes)
     env: { ...process.env, GIT_CEILING_DIRECTORIES: root },
   })
 writeFileSync(join(dest, 'pnpm-lock.yaml'), joint)
+const connector = installModules(dest)
+writeFileSync(
+  join(root, 'connector.json'),
+  JSON.stringify(connector, null, 2) + '\n',
+  { flag: 'wx' },
+)
 exportSource(world, build, 'world')
 writeFileSync(
   join(root, 'versions.json'),
   JSON.stringify(versions, null, 2) + '\n',
   { flag: 'wx' },
 )
-console.log(JSON.stringify({ versions, changedOutsideLock: files.size }))
+console.log(
+  JSON.stringify({ versions, connector, changedOutsideLock: files.size }),
+)
