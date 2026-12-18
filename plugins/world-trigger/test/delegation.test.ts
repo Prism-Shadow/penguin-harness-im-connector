@@ -5,7 +5,7 @@ import { test, expect, vi, onTestFinished } from "vitest";
 import { Hooks } from "../src/hooks.js";
 import { Manager, type Input } from "../src/manager.js";
 import { scopeIdentity, digest } from "../src/delivery.js";
-import { Delegation } from "../src/delegation.js";
+import { Delegation, unapprovedReport } from "../src/delegation.js";
 
 function fixture(text: string, now: () => number = Date.now) {
   const hooks = new Hooks(":memory:", "p");
@@ -177,5 +177,43 @@ test("a local file selected just before the deadline cannot authorize another fi
   expect(await t!.approve(action)).toBe(true);
   expect(await d.consume(action)).toMatchObject({ artifacts: [{ name: "a.txt" }] });
   await expect(d.approveFile(p)).rejects.toThrow("denied");
+  t!.dispose();
+});
+
+test("model claims never count as an authorized report or an owner selection", async () => {
+  for (const text of ["请生成一份PDF报告并发到本群", "请把已批准的文件发到本群"]) {
+    const { t, input, event } = fixture(text);
+    expect(unapprovedReport(input)).toContain("未提交发送");
+    expect(unapprovedReport({ ...input, original: false })).toBeUndefined();
+    expect(unapprovedReport({ ...input, text: "请解释如何发送报告" })).toBeUndefined();
+    expect(await t!.approve({ op: "send", event, artifactId: "missing".repeat(5) })).toBe(false);
+    t!.close();
+    expect(t!.summary() ?? "已发送").toContain("未提交发送");
+    t!.dispose();
+  }
+});
+test("an outstanding send gets an unconfirmed notice if the tool disconnects before the platform check", async () => {
+  const { t, d, call, event } = fixture("请生成报告并发到本群");
+  const action = { op: "report" as const, event, text: "例子" };
+  expect(await t!.approve(action)).toBe(true);
+  const { artifactId } = (await d.consume(action)) as { artifactId: string };
+  const send = { op: "send" as const, event, artifactId };
+  expect(await t!.approve(send)).toBe(true);
+  let end!: () => void;
+  const waiting = new Promise<void>((r) => {
+    end = r;
+  });
+  call.mockImplementationOnce(async () => {
+    await waiting;
+    throw Error("lost");
+  });
+  const sending = d.consume(send);
+  await vi.waitFor(() => expect(call).toHaveBeenCalledTimes(1));
+  t!.close();
+  expect(t!.summary()).toContain("投递未确认");
+  end();
+  await expect(sending).rejects.toThrow("denied");
+  expect(t!.summary()).toContain("未提交发送");
+  expect(t!.sent()).toBe(false);
   t!.dispose();
 });

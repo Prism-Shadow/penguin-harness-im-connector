@@ -1,4 +1,4 @@
-import { Delegation } from "./delegation.js";
+import { Delegation, unapprovedReport } from "./delegation.js";
 import { Activity } from "./activity.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { CurrentGrants, actionOf, type CurrentAction } from "./current-action.js";
@@ -324,8 +324,9 @@ export class Worker {
       const prompt = await taskInput(e, e.text, this.manager.call, f.media, h.scope);
       if (!this.hooks.matches(h) || this.stopped) throw Error("stale_hook");
       delegation = this.delegation?.open(h, e, () => this.live(f, e));
+      const refusal = this.delegation && !delegation ? unapprovedReport(e) : undefined;
       try {
-        if (!delegation && this.manager.candidate(e).id === h.id)
+        if (!refusal && !delegation && this.manager.candidate(e).id === h.id)
           this.active.set(e.eventId, { hook: h, feed: f, input: e, grants: new CurrentGrants() });
       } catch {
         /* A normal Task needs no control grant. */
@@ -368,7 +369,7 @@ export class Worker {
         this.hooks.matches(h)
       ) {
         failure = "reply_unconfirmed";
-        await publish(delegation?.summary() ?? result.text, true);
+        await publish(delegation?.summary() ?? refusal ?? result.text, true);
       }
       this.hooks.finish(h, e.eventId, !!fresh, false, !fresh || this.stopped);
       if (sent || a?.sent || delegation?.sent()) return;

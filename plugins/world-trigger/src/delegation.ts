@@ -13,6 +13,18 @@ import { plan } from "./output-policy.js";
 import type { Hook } from "./hooks.js";
 import type { Manager, Input } from "./manager.js";
 
+const uncertain = "文件可能已上传，投递未确认。请先核对，不会自动重发。";
+export function unapprovedReport(e: Input) {
+  if (
+    e.platform === "qq" &&
+    e.kind === "group" &&
+    e.original &&
+    e.mentioned &&
+    !e.media.length &&
+    reportRequest(e.text)?.send
+  )
+    return "本次没有获得文件发送授权，未提交发送。";
+}
 type Intent = NonNullable<ReturnType<typeof reportRequest>>;
 type Flight = {
   hook: Hook;
@@ -143,7 +155,11 @@ export class Delegation {
         t.closed = true;
       },
       permitted: () => !t.used || this.valid(t),
-      summary: () => t.summary,
+      summary: () =>
+        t.sent
+          ? undefined
+          : (t.summary ??
+            (t.file?.intent.send ? "本次没有完成文件审批或提交，未提交发送。" : undefined)),
       sent: () => !!t.sent,
       dispose: () => {
         if (this.tasks.get(e.eventId) === t) this.tasks.delete(e.eventId);
@@ -190,6 +206,8 @@ export class Delegation {
         return { artifactId, approved: true };
       }
       case "send": {
+        // The caller can time out before upload settles. Never echo a model's claim of success.
+        t.summary = uncertain;
         try {
           const result = await this.artifacts.send(t.file!.grant, a.artifactId);
           this.record("artifact_" + result.status, hook);
@@ -197,13 +215,11 @@ export class Delegation {
             t.sent = true;
             return { sent: true };
           }
-          t.summary = result.mayHaveUploaded
-            ? "文件可能已上传，投递未确认。请先核对，不会自动重发。"
-            : "当前群未获准接收这份文件，未提交发送。";
+          t.summary = result.mayHaveUploaded ? uncertain : "当前群未获准接收这份文件，未提交发送。";
         } catch {
           const result = this.artifacts.status(a.event);
           t.summary = result?.mayHaveUploaded
-            ? "文件可能已上传，投递未确认。请先核对，不会自动重发。"
+            ? uncertain
             : "无法确认当前任务的文件或发送权限，未提交发送。";
           this.record(result?.mayHaveUploaded ? "artifact_unconfirmed" : "artifact_refused", hook);
         }
