@@ -120,10 +120,14 @@ function paint() {
         title = "待确认";
         note = "请在 QQ 私聊核对" + (status.review.mode === "share" ? "共享" : "拆分") + "预览，确认前维持原会话";
       }
+      if (r.running && !r.paused && !r.queued) note = "正在处理这条消息…";
       if (r.queued) note = "有 " + r.queued + " 条等待接入，稍后自动处理";
       if (r.issue) {
         card.classList.add("warn");
         note = r.issue === "unconfirmed" ? "未确认回复成功，未自动重发" :
+          r.issue === "timeout" ? "任务超时，未自动重发。请先查看会话。" :
+          r.issue === "busy" ? "会话忙，等当前对话结束后请重发。" :
+          r.issue === "input" ? "未能读取消息，请重新发送文字或附件。" :
           r.issue === "queue" ? "等候消息已满，稍后请重发" :
           r.issue === "expired" ? "有消息已过期，请重新发送" : "有消息未完成，请查看会话";
       }

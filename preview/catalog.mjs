@@ -50,6 +50,19 @@ export async function enroll(hook, channels, retired = []) {
   }
 }
 
+// Translate only known host stages. No user text, provider errors, or raw IDs
+// cross into the panel. Do not raise old failures again on each status poll.
+export function activityIssue(counts, previous = {}) {
+  const added = (...names) => names.some(k => counts[k] > (previous[k] ?? 0));
+  if (added("reply_unconfirmed", "agent_reply_unconfirmed")) return "unconfirmed";
+  if (added("task_timeout")) return "timeout";
+  if (added("session_busy")) return "busy";
+  if (added("input_expired", "reply_not_available")) return "expired";
+  if (added("input_failed", "input_unavailable")) return "input";
+  if (Object.keys(counts).some(k => added(k) && /failed|timeout|denied|unknown|expired|unsafe_session|incomplete_task/.test(k)))
+    return "turn";
+}
+
 export function describe(channels, rows) {
   expect(rows.length <= channels.length);
   for (const h of rows) {
@@ -63,7 +76,7 @@ export function describe(channels, rows) {
     expect(matches.length === 1 || (!matches.length && c.kind === "group"));
     const h = matches[0];
     return { name: c.name, session: h?.session, version: h?.version, counts: h?.activity?.counts,
-      blocked: h?.contextBlocked === true,
+      blocked: h?.contextBlocked === true, running: h?.activity?.last === "task_attempted",
       shared: !!h && rows.some(x => x !== h && x.session === h.session) };
   });
 }

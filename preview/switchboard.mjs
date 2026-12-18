@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { admission, places } from "./admission.mjs";
 import { load } from "./penguin.mjs";
 import { launch } from "./process.mjs";
+import { activityIssue } from "./catalog.mjs";
 import { reviews } from "./review.mjs";
 
 export async function switchboard({ pg, appId, client, update = () => {} }) {
@@ -34,7 +35,7 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
         const r = rooms.get(name);
         return { ...gate.status(name), label, state: r?.state ?? "idle",
           received: r?.received ?? 0, replies: r?.replies ?? 0, version: r?.version,
-          queued: r?.queue?.length ?? 0, shared: !!r?.shared, changed: !!r?.changed,
+          queued: r?.queue?.length ?? 0, running: !!r?.running, shared: !!r?.shared, changed: !!r?.changed,
           hasSession: !!r?.session, issue: r?.issue, role: r?.role,
           retainedHistory: !!r?.session && !r.shared && sharedHistory.has(r.session) };
       }),
@@ -71,7 +72,11 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
     const r = rooms.get(row.name);
     if (!r?.channel) return;
     r.state = row.blocked ? "blocked" : "ready";
-    if (r.session && r.session !== row.session) r.changed = true;
+    if (r.version !== row.version || r.session !== row.session) {
+      if (r.session && r.session !== row.session) r.changed = true;
+      delete r.counts;
+      delete r.issue;
+    }
     r.session = row.session;
     r.version = row.version;
     r.shared = row.shared;
@@ -82,8 +87,9 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
       pg.api("sessions/" + encodeURIComponent(r.session), { title: "QQ · " + label }, "PATCH").catch(() => {});
     }
     const counts = row.counts ?? {};
-    if (Object.entries(counts).some(([k, n]) => n > (r.counts?.[k] ?? 0) &&
-      /failed|timeout|denied|unknown|expired/.test(k))) r.issue = "turn";
+    const issue = activityIssue(counts, r.counts);
+    if (issue && r.issue !== "unconfirmed") r.issue = issue;
+    r.running = row.running;
     r.counts = counts;
     if (row.blocked) r.queue.length = 0;
     else for (const t of r.queue.splice(0)) dispatch(r, t);
@@ -133,6 +139,8 @@ export async function switchboard({ pg, appId, client, update = () => {} }) {
     for (const r of rooms.values()) if (r.channel) {
       r.state = "starting";
       delete r.role;
+      delete r.counts;
+      delete r.running;
     }
     if (interrupt) worker?.close();
     notify();

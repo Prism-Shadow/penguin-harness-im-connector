@@ -1,6 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { describe, enroll } from "../preview/catalog.mjs";
+import { activityIssue, describe, enroll } from "../preview/catalog.mjs";
+
+test("status distinguishes an uncertain send from timeout, expiry and unreadable input", () => {
+  const prior = { task_timeout: 1, reply_unconfirmed: 1 };
+  assert.equal(activityIssue(prior, prior), undefined);
+  assert.equal(activityIssue({ ...prior, task_timeout: 2 }, prior), "timeout");
+  assert.equal(activityIssue(prior), "unconfirmed");
+  assert.equal(activityIssue({ agent_reply_unconfirmed: 1 }), "unconfirmed");
+  assert.equal(activityIssue({ session_busy: 1 }), "busy");
+  assert.equal(activityIssue({ reply_not_available: 1 }), "expired");
+  assert.equal(activityIssue({ input_unavailable: 1 }), "input");
+  assert.equal(activityIssue({ incomplete_task: 1 }), "turn");
+  assert.equal(activityIssue({ task_completed: 1, replied: 1 }), undefined);
+});
 
 const dm = { name: "dm", key: "private", kind: "private", session: "a" };
 const groups = ["four", "five"].map(name => ({ name, key: name + "Id", kind: "group" }));
