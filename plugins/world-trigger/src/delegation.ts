@@ -21,7 +21,7 @@ type Flight = {
   generation: string;
   live: () => Promise<boolean>;
   grants: Permissions;
-  file?: { intent: Intent; grant: ArtifactGrant };
+  file?: { intent: Intent; grant: ArtifactGrant; approveUntil: number };
   summary?: string;
   sent?: boolean;
   closed?: boolean;
@@ -70,6 +70,7 @@ export class Delegation {
   private valid(t: Flight) {
     if (
       !this.running() ||
+      this.now() < t.expires - 45000 ||
       this.now() >= t.expires ||
       this.tasks.get(t.input.eventId) !== t ||
       !this.manager.hooks.matches(t.hook)
@@ -120,6 +121,7 @@ export class Delegation {
     if (intent)
       t.file = {
         intent,
+        approveUntil: expires - 20000,
         grant: {
           taskId: digest(["im-task", h.id, h.version, e.eventId]),
           eventId: e.eventId,
@@ -154,9 +156,7 @@ export class Delegation {
     const { grant, intent } = t.file;
     // Only an explicit request for an owner file waits for local approval.
     if (intent.type === "owner") {
-      const end = Math.min(t.expires, Date.now() + 25000);
-      while (this.valid(t) && !t.closed && Date.now() < end && !this.artifacts.list(grant).length)
-        await delay(150);
+      while (this.waitingForFile(t)) await delay(150);
     }
     check(!t.closed && this.valid(t) && (await t.live()) && this.valid(t), "denied");
     return this.artifacts.list(grant);
@@ -211,21 +211,24 @@ export class Delegation {
       }
     }
   }
+  private waitingForFile(t: Flight) {
+    return (
+      t.file?.intent.type === "owner" &&
+      !t.closed &&
+      this.now() < t.file.approveUntil &&
+      this.valid(t) &&
+      !this.artifacts.list(t.file.grant).length
+    );
+  }
   pending() {
     return [...this.tasks.values()]
-      .filter(
-        (t) =>
-          t.file?.intent.type === "owner" &&
-          !t.closed &&
-          this.valid(t) &&
-          !this.artifacts.list(t.file.grant).length,
-      )
+      .filter((t) => this.waitingForFile(t))
       .map((t) => ({
         event: t.input.eventId,
         name: t.hook.name,
         version: t.hook.version,
         sender: t.input.sender,
-        remainingMs: Math.max(0, t.expires - this.now()),
+        remainingMs: Math.max(0, t.file!.approveUntil - this.now()),
       }));
   }
   async approveFile(p: FileSelection) {
@@ -235,13 +238,12 @@ export class Delegation {
         t.input.sender === p.sender &&
         t.hook.name === p.name &&
         t.hook.version === p.version &&
-        !t.closed &&
-        this.valid(t) &&
+        this.waitingForFile(t) &&
         (await t.live()) &&
-        this.valid(t),
+        this.waitingForFile(t),
       "denied",
     );
-    await this.artifacts.approveFile(t.file.grant, p.path);
+    await this.artifacts.approveFile(t.file.grant, p.path, () => this.waitingForFile(t));
     return { approved: true };
   }
 }

@@ -115,9 +115,12 @@ export class Artifacts {
   }
 
   // Local owner entry point. Never register it as an agent tool.
-  async approveFile(a: ArtifactGrant, absolutePath: string) {
+  async approveFile(a: ArtifactGrant, absolutePath: string, current: () => boolean = () => true) {
     const task = this.task(a);
-    return this.add(task, true, await approvedFile(absolutePath));
+    check(current(), "artifact_denied");
+    const file = await approvedFile(absolutePath);
+    check(current(), "artifact_denied");
+    return this.add(task, true, file);
   }
 
   async report(a: ArtifactGrant, text: string, format: "txt" | "pdf" = "txt") {
