@@ -159,6 +159,18 @@ try {
   receive("four", "/new");
   await authorize("four");
   assert.equal(board.session("four"), before[1]);
+  if (sharing) {
+    const denied = receive("four", "我们重新开个对话吧", { senderOpenid: "visitor" });
+    await wait(() => replies.some(p => p.msgId === denied.messageId));
+    const response = replies.find(p => p.msgId === denied.messageId);
+    assert.equal(response.openid, "four");
+    assert.ok(response.content.trim() === "这次重开没有获准。请由已获授权的本群配对人发起。", "ambiguous_rotation_denial");
+    assert.deepEqual(ids.map(name => board.session(name)), before);
+    const log = (await pg.api("sessions/" + before[1] + "/messages")).messages.map(m => m.payload);
+    assert.equal(log.filter(m => m.name === "mcp__world__rotate_current").length, 1);
+    assert.equal(log.findLast(m => m.type === "approval_decision")?.decision, "deny");
+    console.log("visitor denied, clear group guidance and no session changed");
+  }
   receive("four", "/new", { senderOpenid: "visitor" });
   receive("four", "/new");
   await wait(rows => rows.find(r => r.name === "four").version === 2);
@@ -245,9 +257,9 @@ try {
   assert.ok(!role("dm"));
   assert.equal(board.session("four"), aNow);
   assert.equal(board.session("dm"), before[0]);
-  assert.equal(replies.length, (!sharing ? 3 : peer ? 9 : 7) + (media ? 3 : 0));
+  assert.equal(replies.length, (!sharing ? 3 : peer ? 10 : 8) + (media ? 3 : 0));
   console.log(JSON.stringify({ mode: "simulated_qq", model: pg.model, sendsToQQ: 0,
-    matched: (sharing ? 6 : 3) + (media ? 3 : 0), media, distinct: 3, rotated: sharing ? 3 : 1, reconnect: true, deniedAfterRemoval: true,
+    visitorDenied: sharing, matched: (sharing ? 7 : 3) + (media ? 3 : 0), media, distinct: 3, rotated: sharing ? 3 : 1, reconnect: true, deniedAfterRemoval: true,
     freshRejoin: true, verifiedRoles: 2, revoked: true }));
 } finally {
   await board?.close();

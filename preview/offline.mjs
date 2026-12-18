@@ -39,7 +39,10 @@ function respond({ config, messages }, id, icon) {
     return answer("V00");
   }
   if (/^只回复 [A-Z][0-9]{2}$/.test(text)) return answer(text.slice(-3));
-  if (text === "我们重新开个对话吧") return results.length ? answer("已处理") : tool("rotate_current");
+  if (text === "我们重新开个对话吧") {
+    if (!results.length) return tool("rotate_current");
+    return answer(results[0].text?.includes('"rotated"') ? "已处理" : "这次重开没有获准。请由已获授权的本群配对人发起。");
+  }
   if (text.includes("共用一个新会话") || text.includes("拆分为独立的新会话")) {
     expect(origin.kind === "private", "private_only");
     if (!results.length) return tool("list_bindings");
