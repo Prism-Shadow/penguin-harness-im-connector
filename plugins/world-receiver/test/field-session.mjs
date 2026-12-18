@@ -224,7 +224,12 @@ export async function fieldSession({
   };
   let step = "start",
     failure;
-  async function run({ hook, chat, study, history }, { receiver, call }, modelCheck) {
+  async function run(
+    { hook, chat, study, history, packageVersion },
+    { receiver, call },
+    modelCheck,
+  ) {
+    if (packageVersion) stats.packageVersion = packageVersion;
     let wire,
       active,
       ready = false;

@@ -82,7 +82,14 @@ export async function agentLab(
     agentId = "world_test";
   const project = join(home, "projects", projectId);
   const agent = join(project, "agents", agentId, "agent_state");
-  const tool = resolve(world, "src/agent.mjs"),
+  const portable = process.env.WORLD_TEST_PORTABLE;
+  const packageVersion = portable
+    ? JSON.parse(await readFile(join(portable, "package.json"), "utf8")).version
+    : undefined;
+  if (portable) assert.ok(offline && pairedServer && !process.env.WORLD_TEST_RECEIVER);
+  const tool = portable
+      ? resolve(portable, "local-world/agent.mjs")
+      : resolve(world, "src/agent.mjs"),
     token = secret();
   const profile = delegated
     ? { WORLD_AGENT_PROFILE: "delegated" }
@@ -104,9 +111,9 @@ export async function agentLab(
     PORT,
     WORLD_HOOK_PORT,
     WORLD_HOOK_TOKEN: secret(),
-    WORLD_AGENT_ENTRY: tool,
+    ...(portable ? {} : { WORLD_AGENT_ENTRY: tool }),
     WORLD_AGENT_TOKEN: token,
-    PENGUIN_WORLD_CLI: resolve(trigger, "packages/cli/dist/penguin.js"),
+    ...(portable ? {} : { PENGUIN_WORLD_CLI: resolve(trigger, "packages/cli/dist/penguin.js") }),
     PENGUIN_WORLD_HOOK: JSON.stringify({
       projectId,
       agentId,
@@ -196,10 +203,26 @@ export async function agentLab(
     const chat = await create(),
       study = await create();
     assert.ok(chat && study && chat !== study);
+    if (portable) {
+      assert.ok(
+        !process.env.PENGUIN_WORLD_CLI &&
+          !process.env.PENGUIN_CLI_ENTRY &&
+          !process.env.WORLD_AGENT_ENTRY,
+        "ambient tool path",
+      );
+    }
     Object.assign(process.env, hostEnv);
     // Keep operator requests separate from the Agent and its enrollment.
     const owner = { WORLD_HOOK_PORT, WORLD_HOOK_TOKEN: hostEnv.WORLD_HOOK_TOKEN };
-    await run({ chat, study, history, hook: (p) => invokeHost(p, owner), api, create });
+    await run({
+      chat,
+      study,
+      history,
+      packageVersion,
+      hook: (p) => invokeHost(p, owner),
+      api,
+      create,
+    });
   } finally {
     for (const [k, v] of prior)
       if (v === undefined) delete process.env[k];
