@@ -59,6 +59,7 @@ export function activityIssue(counts, previous = {}) {
   if (added("session_busy")) return "busy";
   if (added("input_expired", "reply_not_available")) return "expired";
   if (added("input_failed", "input_unavailable")) return "input";
+  if (added("rotation_refused")) return "rotationRefused";
   if (Object.keys(counts).some(k => added(k) && /failed|timeout|denied|unknown|expired|unsafe_session|incomplete_task/.test(k)))
     return "turn";
 }

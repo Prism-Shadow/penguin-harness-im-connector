@@ -10,6 +10,7 @@ const rooms = ["dm", "four", "five"].map((name, i) => ({
   role: { role: i ? "operator" : "steward", state: i === 2 ? "granted" : "none", ticket: "test" },
 }));
 if (process.argv.includes("--changed")) rooms[1].changed = true;
+if (process.argv.includes("--refused")) rooms[1].issue = "rotationRefused";
 if (process.argv.includes("--shared")) rooms[1].shared = rooms[2].shared = true;
 if (process.argv.includes("--retained")) rooms[2].retainedHistory = true;
 if (process.argv.includes("--blocked")) {

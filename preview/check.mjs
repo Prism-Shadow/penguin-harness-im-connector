@@ -176,8 +176,12 @@ try {
     }
     console.log("image and file, voice with and without platform ASR, no address persisted");
   }
+  const refused = () => wait(rows => rows[1].issue === "rotationRefused");
   receive("four", "/new");
+  await refused();
+  assert.ok(board.snapshot().rooms.every(r => r.name === "four" || !r.issue));
   await authorize("four");
+  assert.equal(board.snapshot().rooms[1].issue, undefined);
   assert.equal(board.session("four"), before[1]);
   if (sharing) {
     const denied = receive("four", "我们重新开个对话吧", { senderOpenid: "visitor" });
@@ -198,6 +202,11 @@ try {
   assert.equal(board.session("dm"), before[0]);
   assert.equal(board.session("five"), before[2]);
   const rotated = board.session("four");
+  assert.equal(board.snapshot().rooms[1].issue, undefined);
+  // Keep the switch unread while another member's command is refused.
+  receive("four", "/new", { senderOpenid: "visitor" });
+  await refused();
+  assert.equal(board.session("four"), rotated);
   assert.equal(board.snapshot().rooms[1].changed, true);
   board.act("viewed", "four");
   const unexpected = board.act.bind(board, "code", "five");
@@ -212,6 +221,9 @@ try {
   await edit("drop", "four");
   await wait(() => role("four")?.state === "none");
   receive("four", "/new");
+  await refused();
+  assert.ok(board.snapshot().rooms.every(r => r.name === "four" || !r.issue));
+  console.log("command refusal scoped to current group, cleared after authorization and rotation");
   await authorize("dm");
   assert.equal(board.session("four"), rotated);
   let aNow = rotated, bNow = before[2];

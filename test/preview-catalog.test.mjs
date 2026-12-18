@@ -15,6 +15,15 @@ test("status distinguishes an uncertain send from timeout, expiry and unreadable
   assert.equal(activityIssue({ task_completed: 1, replied: 1 }), undefined);
 });
 
+test("a fresh command refusal has its own reason without overwriting a delivery warning", () => {
+  const denied = { rotation_refused: 1 };
+  assert.equal(activityIssue(denied), "rotationRefused");
+  assert.equal(activityIssue(denied, denied), undefined);
+  assert.equal(activityIssue({ rotation_refused: 2 }, denied), "rotationRefused");
+  assert.equal(activityIssue({ ...denied, reply_unconfirmed: 1 }), "unconfirmed");
+  assert.equal(activityIssue({ control_refused: 1 }), undefined);
+});
+
 const dm = { name: "dm", key: "private", kind: "private", session: "a" };
 const groups = ["four", "five"].map(name => ({ name, key: name + "Id", kind: "group" }));
 const channels = [dm, ...groups];

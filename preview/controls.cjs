@@ -120,7 +120,7 @@ function paint() {
       }
       if (r.state === "ready" && !r.paused && status.online) card.className = "active";
       note = r.hasSession ? "" : r.state === "ready" ? "首次 @ 并发送文字后建立会话" : "正在连接…";
-      if (r.changed) note = "已切换，点「会话」查看新对话";
+      if (r.changed) note = "新会话待查看，点「会话」打开。";
       if (r.retainedHistory && !r.paused) note = "保留共享记录，只收本群新消息。";
       if (r.name === "dm" && status.review && status.review.until > Date.now()) {
         const clock = make("span");
@@ -136,6 +136,7 @@ function paint() {
         note = r.issue === "unconfirmed" ? "未确认回复成功，未自动重发" :
           r.issue === "timeout" ? "任务超时，未自动重发。请先查看会话。" :
           r.issue === "busy" ? "会话忙，等当前对话结束后请重发。" :
+          r.issue === "rotationRefused" ? "本次重开未获准，会话未变。请检查权限。" :
           r.issue === "firstText" ? "请先在本群 @ 机器人发一句文字，建立会话后再发附件。" :
           r.issue === "input" ? "未能读取消息，请重新发送文字或附件。" :
           r.issue === "queue" ? "等候消息已满，稍后请重发" :

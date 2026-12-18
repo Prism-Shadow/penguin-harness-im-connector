@@ -128,7 +128,12 @@ export async function switchboard({ pg, appId, client, transport, update = () =>
       retired.clear();
       for (const row of m.rows) {
         const r = rooms.get(row.name);
-        if (r?.channel) r.role = m.roles[row.name];
+        if (r?.channel) {
+          const next = m.roles[row.name];
+          if (r.issue === "rotationRefused" && r.role?.state !== "granted" && next?.state === "granted")
+            delete r.issue;
+          r.role = next;
+        }
         apply(row);
       }
     } else if (revision === rev && m.type === "checking") {
