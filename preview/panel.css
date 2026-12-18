@@ -49,7 +49,10 @@ article span+span { margin-left:0 }
 [data-expires] { font-variant-numeric:tabular-nums; color:var(--accent) }
 article.active .row>svg, article.active span { color:var(--accent) }
 article.pending span { color:var(--warn) }
-article.warn p { color:var(--warn) }
+article.warn p:not(.totals) { color:var(--warn) }
+article p.totals { font-variant-numeric:tabular-nums }
+article p.totals:has(+ p) { margin-bottom:2px }
+article p.totals + p { margin-top:0 }
 .settings { margin-top:12px; padding-top:12px; border-top:1px solid var(--stroke); font-size:12px }
 .settings p { color:var(--sub); line-height:1.75 }
 .settings button { flex:1 }

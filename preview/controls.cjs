@@ -74,6 +74,13 @@ function paint() {
   $("live").className = status.online ? "on" : "";
   $("model").textContent = status.model;
   $("count").textContent = status.rooms.filter(r => status.online && r.state === "ready" && !r.paused).length + " / 3 已启用";
+  // A drawer can disappear when its pair is revoked, or a dependency is
+  // blocked. Do not reopen a stale confirmation when that source returns.
+  if (expanded && !status.rooms.some(r => r.name === expanded && r.paired && r.role &&
+      (r.state !== "blocked" || r.role.state === "granted"))) {
+    expanded = dropping = copiedRole = "";
+  }
+  if (confirming && !status.rooms.some(r => r.name === confirming && r.paired)) confirming = "";
   const paired = status.rooms.every(r => r.paired);
   $("tip").textContent = paired ? "对话范围" : "首次配对";
   $("paired").hidden = !paired;
@@ -112,8 +119,7 @@ function paint() {
         if (r.role?.state === "granted") title += r.name === "dm" ? " · 可管理两群" : " · 可重开";
       }
       if (r.state === "ready" && !r.paused && status.online) card.className = "active";
-      note = r.hasSession ? "已接收 " + r.received + " 条 · 已回复 " + r.replies + " 条" :
-        r.state === "ready" ? "首次 @ 并发送文字后建立会话" : "正在连接…";
+      note = r.hasSession ? "" : r.state === "ready" ? "首次 @ 并发送文字后建立会话" : "正在连接…";
       if (r.changed) note = "已切换，点「会话」查看新对话";
       if (r.retainedHistory && !r.paused) note = "保留共享记录，只收本群新消息。";
       if (r.name === "dm" && status.review && status.review.until > Date.now()) {
@@ -173,7 +179,14 @@ function paint() {
     }
     top.prepend(icon(r.name === "dm" ? "person" : "users"), make("h2", r.label));
     top.append(make("span", title));
-    card.append(top, make("p", note), bar);
+    card.append(top);
+    // Counters start with the pairing and survive a change of Session.
+    if (r.paired && r.hasSession) {
+      const totals = "本次配对 · 接收 " + r.received + " 条 · 回复 " + r.replies + " 条";
+      card.append(make("p", totals, "totals"));
+    }
+    if (note) card.append(make("p", note));
+    card.append(bar);
     if (r.role && expanded === r.name && confirming !== r.name &&
         (r.state !== "blocked" || r.role.state === "granted")) card.append(permissions(r));
     return card;

@@ -9,6 +9,7 @@ const rooms = ["dm", "four", "five"].map((name, i) => ({
   version: i ? 2 : 1, hasSession: true, received: 15, replies: 14,
   role: { role: i ? "operator" : "steward", state: i === 2 ? "granted" : "none", ticket: "test" },
 }));
+if (process.argv.includes("--changed")) rooms[1].changed = true;
 if (process.argv.includes("--shared")) rooms[1].shared = rooms[2].shared = true;
 if (process.argv.includes("--retained")) rooms[2].retainedHistory = true;
 if (process.argv.includes("--blocked")) {
@@ -32,6 +33,7 @@ app.whenReady().then(async () => {
     if (e.sender !== win.webContents) return;
     const r = rooms.find(room => room.name === name);
     if (!r) return;
+    if (cmd === "open") r.changed = false;
     if (cmd === "pause" || cmd === "resume") r.paused = cmd === "pause";
     if (cmd === "begin") {
       r.role.state = "waiting";
