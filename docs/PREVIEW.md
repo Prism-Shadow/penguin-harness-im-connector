@@ -1,8 +1,8 @@
 # QQ 桌面试用与验收
 
-[解压后怎么用](WINDOWS.md) · [窗口复查](qq-desktop-chat-2026-12-18.json) · [接力复测](qq-desktop-relay-2026-12-18.json) · [首次构建](qq-desktop-2026-12-18.json) · [此前真实 QQ 聊天实测](QQ-MODEL-LIVE.md) · [兼容宿主上的插件安装](INSTALL.md)
+[解压后怎么用](WINDOWS.md) · [重开与撤权](qq-desktop-rotate-2026-12-18.json) · [窗口复查](qq-desktop-chat-2026-12-18.json) · [接力复测](qq-desktop-relay-2026-12-18.json) · [首次构建](qq-desktop-2026-12-18.json) · [此前真实 QQ 聊天实测](QQ-MODEL-LIVE.md) · [兼容宿主上的插件安装](INSTALL.md)
 
-**2026 年 12 月 18 日，Windows x64 试用窗口已完成三号两群一私聊实测。** [实测记录](QQ-DESKTOP-LIVE.md)列出了两轮完整流程、修复后同题复测和一次界面复查。图片和语音转写在当前桌面版本仍使用模拟 QQ 输入验收。
+**2026 年 12 月 18 日，Windows x64 试用窗口已完成三号两群一私聊实测。** [实测记录](QQ-DESKTOP-LIVE.md)列出了三轮完整流程和一次界面复查，包含授权人撤权前后的同题复测。图片和语音转写在当前桌面版本仍使用模拟 QQ 输入验收。
 
 ## 评审先看哪一层
 

@@ -1,0 +1,157 @@
+{
+  "date": "2026-12-18",
+  "timezone": "Asia/Shanghai",
+  "target": "windows-x64",
+  "desktopCommit": "c2900022df066e5a82181b88b8e947ec88f60d8cc6889121eb8c52a8e32bf64d",
+  "previousBuild": "qq-desktop-chat-2026-12-18.json",
+  "world": "0b52f3b1799b03d55042660bf84ef291d52e283d",
+  "node": "26.7.0",
+  "electron": "43.8.3",
+  "plugin": "0.1.0-connector.gc2900022df06.pea8d82f74d10",
+  "distribution": {
+    "fingerprint": "5f18415d68af7a7fb2ccb51389b8b22bca2b5807aae3088c5f91f4a8338d5f68",
+    "runtimeFiles": 922,
+    "binaryAndReceiptFiles": 78,
+    "changedFromC125": [
+      "connector.json",
+      "plugin/connector.json",
+      "plugin/local-world/agent.mjs",
+      "plugin/package.json"
+    ],
+    "archiveFilesCompared": 1005,
+    "archiveSHA256": "9c51add9abaee41d89ec7810af2920af0dbc991cccb19290111b6c5a428b0c4e",
+    "archiveBytes": 226539310
+  },
+  "local": {
+    "connectorTests": 54,
+    "worldTests": 107,
+    "loopbackSuites": 11,
+    "loopbackCases": 12,
+    "loopbackChecks": 43,
+    "archiveInstall": {
+      "installs": 2,
+      "removals": 2,
+      "restarts": 5,
+      "registeredTools": 7,
+      "unboundEvent": "denied",
+      "workerRecovery": "confirmed"
+    },
+    "twoVersions": {
+      "installs": 4,
+      "removals": 4,
+      "restarts": 7,
+      "upgrade": true,
+      "rollback": true,
+      "changesRequiredRestart": 2
+    }
+  },
+  "simulatedQQ": {
+    "sendsToQQ": 0,
+    "offline": {
+      "matched": 17,
+      "relayPassed": 7,
+      "reopenStages": 5,
+      "intentProbes": 0
+    },
+    "onlineModel": {
+      "model": "gemini-4-argon",
+      "matched": 17,
+      "relayPassed": 7,
+      "reopenStages": 9,
+      "intentProbes": [
+        "negation",
+        "usage",
+        "reported",
+        "topic"
+      ],
+      "unexpectedRotations": 0
+    }
+  },
+  "live": {
+    "time": [
+      "19:50",
+      "20:02"
+    ],
+    "gateway": "QQ",
+    "model": "gemini-4-argon",
+    "accounts": 3,
+    "groupMode": "mention",
+    "scopeOrder": [
+      "dm",
+      "four",
+      "five"
+    ],
+    "versionsBefore": [
+      1,
+      1,
+      1
+    ],
+    "versionsSharing": [
+      1,
+      2,
+      2
+    ],
+    "versionsAfterOwnerReopen": [
+      1,
+      3,
+      2
+    ],
+    "versionsAtEnd": [
+      1,
+      3,
+      3
+    ],
+    "completedTasks": [
+      3,
+      6,
+      4
+    ],
+    "confirmedReplies": [
+      3,
+      5,
+      4
+    ],
+    "oldReplySuppressed": [
+      0,
+      1,
+      0
+    ],
+    "unmentionedGroupCreatedTask": false,
+    "privateCanaryInGroupTraces": false,
+    "sharedCanaryInPrivateTrace": false,
+    "oldGroupCanaryInSharedTrace": false,
+    "privateReply": [
+      "correct",
+      "unknown"
+    ],
+    "quotedRequestInvokedTool": false,
+    "sharedReply": [
+      "81",
+      "unknown"
+    ],
+    "sameWords": [
+      "member_denied",
+      "owner_allowed",
+      "owner_after_revocation_denied"
+    ],
+    "commandAfterRevocation": "refused",
+    "commandCreatedTask": false,
+    "knownIssue": "Earlier successful switch notice remained visible after a refused /new.",
+    "firstProbes": {
+      "retained": "81",
+      "newGroup": "unknown",
+      "recovered": "unknown"
+    },
+    "stoppedGroup": {
+      "tasksBefore": 3,
+      "tasksAfter": 3,
+      "delayedReply": false,
+      "markerInTrace": false
+    },
+    "distinctSessionsAtEnd": 3,
+    "temporaryGrantsAtEnd": 0,
+    "oldSharedSessionBlocked": true,
+    "changedQQPlatformSettings": false,
+    "recordedVoiceTest": false
+  }
+}
