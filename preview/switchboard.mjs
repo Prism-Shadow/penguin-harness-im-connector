@@ -1,15 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { admission, places } from "./admission.mjs";
-import { load } from "./penguin.mjs";
+import { sdk } from "./sdk.mjs";
 import { launch } from "./process.mjs";
 import { activityIssue } from "./catalog.mjs";
 import { reviews } from "./review.mjs";
 
 export async function switchboard({ pg, appId, client, transport, update = () => {} }) {
-  const world = join(pg.fields.joint, "receiver/runtime/node_modules/world");
-  const { qqPeer } = await load(world, "src/qq-receiver.mjs");
-  const { channelKey, digest } = await load(world, "src/event.mjs");
+  const { qqPeer, channelKey, digest, receiverMedia } = await sdk(pg.fields.joint, "gateway");
   const bot = "qq-" + digest(["qq", appId]).slice(0, 24);
   const db = join(pg.fields.home, "trial-" + randomUUID() + ".db");
   const rooms = new Map(), retired = new Set(), titled = new Set();
@@ -21,7 +19,6 @@ export async function switchboard({ pg, appId, client, transport, update = () =>
       return role.ticket;
   }
   const review = reviews(ticket);
-  const { receiverMedia } = await load(pg.fields.joint, "penguin/library/messaging/src/qq-receiver-media.ts");
   const prepareMedia = transport && (items => receiverMedia(transport, items));
   const gate = admission({ prepareMedia, allowControl(name, action, text) {
     const r = rooms.get(name);

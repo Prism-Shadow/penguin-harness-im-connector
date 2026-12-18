@@ -2,15 +2,13 @@
 // Only the parent can access QQ. This process holds no QQ client credentials.
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { sdk } from "./sdk.mjs";
 import { enroll, describe } from "./catalog.mjs";
 import { roles } from "./roles.mjs";
 import { checkReview } from "./review.mjs";
 import { host } from "./host.mjs";
 
 const send = p => { if (process.connected) process.send(p, () => {}) };
-const load = (dir, file) => import(pathToFileURL(join(dir, file)).href);
 let finish, deliver, drain, manage, preparing = false, stage = "init", stopping = false;
 const waiters = new Map(), readers = new Map();
 const done = new Promise(resolve => { finish = resolve });
@@ -66,8 +64,7 @@ function reply(id, text, review) {
 }
 
 async function run({ joint, home, appId, channels, retired, workspace, agentId, agentEnv, projectId, db, port, portable }) {
-  const world = join(joint, "receiver/runtime/node_modules/world");
-  const { invokeHost } = await load(world, "src/hook.mjs");
+  const { invokeHost } = await sdk(joint, "account");
   const owner = { WORLD_HOOK_PORT: agentEnv.WORLD_HOOK_PORT, WORLD_HOOK_TOKEN: randomBytes(32).toString("hex") };
   Object.assign(process.env, agentEnv, owner, { PENGUIN_HOME: home, PORT: String(port), PENGUIN_IM_DELEGATED: "1",
     PENGUIN_WORLD_HOOK: JSON.stringify({ projectId, agentId, workspace, db }) });

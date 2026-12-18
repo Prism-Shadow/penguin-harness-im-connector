@@ -1,11 +1,10 @@
-import { createRequire } from "node:module";
+import { sdk } from "./sdk.mjs";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile, realpath } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { modelConfig } from "../scripts/model-config.mjs";
@@ -16,7 +15,6 @@ export const safeEnv = () => Object.fromEntries(
   ["PATH", "SystemRoot", "TEMP", "TMP", "LANG", "PATHEXT", "COMSPEC", "WINDIR"]
     .filter(k => process.env[k]).map(k => [k, process.env[k]]));
 const secret = () => randomBytes(32).toString("hex");
-export const load = (dir, file) => import(pathToFileURL(join(dir, file)).href);
 
 export async function freePort() {
   const p = createServer().listen(0, "127.0.0.1");
@@ -32,9 +30,7 @@ export async function penguin({ joint, portable, root, source, localModel }) {
   const project = join(home, "projects", projectId);
   const agent = join(project, "agents", agentId, "agent_state");
   const packages = join(joint, "penguin/packages");
-  const require = createRequire(join(packages, "core/package.json"));
-  const loader = pathToFileURL(require.resolve("tsx")).href;
-  const { parse, stringify } = require("smol-toml");
+  const { parse, stringify, liveServerLock, planSignIn, mintApiToken } = await sdk(joint, "session");
   const file = join(project, ".project_config.toml");
   const config = localModel ?? parse(await readFile(join(source, "projects", projectId, ".project_config.toml"), "utf8"));
   if (!localModel) modelConfig(config);
@@ -52,7 +48,6 @@ export async function penguin({ joint, portable, root, source, localModel }) {
   if (await readFile(marker, "utf8") !== "preview-v1") throw Error("unknown_profile");
   await mkdir(agent, { recursive: true, mode: 0o700 });
   await mkdir(workspace, { recursive: true });
-  const { liveServerLock } = await load(packages, "server/dist/lock.js");
   if (await realpath(home) === await realpath(source) || await liveServerLock(home))
     throw Error("profile_busy");
   checkProfile(home);
@@ -124,9 +119,6 @@ export async function penguin({ joint, portable, root, source, localModel }) {
       await delay(250);
     }
     if ((await fetch(origin, { redirect: "error" })).status !== 200) throw Error("web_dist");
-    await import(loader);
-    const { planSignIn } = await load(packages, "desktop/src/desktop-session.ts");
-    const { mintApiToken } = await load(packages, "server/dist/auth-token.js");
     const signIn = planSignIn({ root: home, origin, mint: mintApiToken });
     if (signIn.outcome !== "cookie") throw Error("desktop_login");
     credential = signIn.cookie.name + "=" + signIn.cookie.value;
@@ -138,7 +130,7 @@ export async function penguin({ joint, portable, root, source, localModel }) {
       await api("sessions/" + encodeURIComponent(session), { title }, "PATCH");
       return session;
     };
-    return { origin, create, api, close, closed, loader, cookie: signIn.cookie, qq,
+    return { origin, create, api, close, closed, cookie: signIn.cookie, qq,
       model: actual.default_model.model_id, fields: { joint, portable, home, workspace, agentId, projectId, port } };
   } catch (e) { await close(); throw e }
 }

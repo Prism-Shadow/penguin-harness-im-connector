@@ -6,7 +6,9 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { inspect } from "../scripts/doctor.mjs";
-import { freePort, load } from "./penguin.mjs";
+import { pathToFileURL } from "node:url";
+import { freePort } from "./penguin.mjs";
+import { sdk } from "./sdk.mjs";
 
 const json = async path => JSON.parse(await readFile(path, "utf8"));
 
@@ -23,14 +25,10 @@ export async function host(joint, portable, config, run) {
   Object.assign(process.env, {
     WORLD_PORT: String(port), WORLD_TOKEN: token, PENGUIN_WORLD_QQ: JSON.stringify(config),
   });
-  const [{ bootModules, moduleDefOf }, { readPluginTable }, { HotResources },
-    { QQTransportProvider }, { FeishuSdkProvider }, { default: plugin }, platform] = await Promise.all([
-    load(root, "packages/core/dist/kernel/index.js"),
-    load(root, "packages/core/dist/index.js"),
-    load(root, "packages/hmr/dist/index.js"),
-    load(root, "library/messaging/dist/qq-connector.js"),
-    load(root, "library/messaging/dist/feishu-connector.js"),
-    load(portable, "dist/index.js"),
+  const [{ bootModules, moduleDefOf, readPluginTable, HotResources, QQTransportProvider, FeishuSdkProvider },
+    { default: plugin }, platform] = await Promise.all([
+    sdk(joint, "account"),
+    import(pathToFileURL(join(portable, "dist/index.js")).href),
     json(api),
   ]);
   const table = readPluginTable(portable);

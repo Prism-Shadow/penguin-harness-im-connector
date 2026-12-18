@@ -4,7 +4,8 @@ import { resolve, join, dirname } from "node:path";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { penguin, load, safeEnv } from "./penguin.mjs";
+import { sdk } from "./sdk.mjs";
+import { penguin, safeEnv } from "./penguin.mjs";
 import { switchboard } from "./switchboard.mjs";
 import { places } from "./admission.mjs";
 import { localSession } from "./profile.mjs";
@@ -23,7 +24,7 @@ for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => finish());
 function post(p) { if (ui?.connected) ui.send(p, () => {}) }
 function log(code) { console.log(new Date().toISOString(), code) }
 async function run() {
-  const { liveServerLock } = await load(packages, "server/dist/lock.js");
+  const { liveServerLock } = await sdk(joint, "session");
   if (await liveServerLock(source)) throw Error("daily_server_active");
   const db = new DatabaseSync(join(source, "web.db"), { readOnly: true });
   let account;
@@ -45,7 +46,7 @@ async function run() {
   pg = await penguin({ joint, portable, source, root });
   pg.closed.then(finish);
   const session = await localSession(root, pg);
-  const { createQQTransport } = await load(joint, "penguin/library/messaging/dist/qq-api.js");
+  const { createQQTransport } = await sdk(joint, "gateway");
   const transport = createQQTransport();
   board = await switchboard({ pg, transport, appId: account.appId, client: transport.createClient(account),
     update: state => post({ type: "state", state }) });
