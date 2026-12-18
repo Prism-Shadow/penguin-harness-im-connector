@@ -32,11 +32,14 @@ export function hookPlan(env: NodeJS.ProcessEnv) {
   const world = required(env.WORLD_TOKEN, secret);
   let agentEnv: NodeJS.ProcessEnv = {};
   const profile = env.WORLD_AGENT_PROFILE;
-  if (profile !== undefined && profile !== "conversation") throw Error("invalid_agent_profile");
+  const delegated = profile === "delegated" && env.PENGUIN_IM_DELEGATED === "1";
+  if (profile !== undefined && profile !== "conversation" && !delegated)
+    throw Error("invalid_agent_profile");
   if (profile || env.WORLD_AGENT_ENTRY !== undefined || env.WORLD_AGENT_TOKEN !== undefined) {
     const tool = required(env.WORLD_AGENT_TOKEN, secret);
     if ([token, world, env.PENGUIN_API_TOKEN].includes(tool)) throw Error("agent_token_conflict");
     agentEnv = {
+      ...(delegated ? { PENGUIN_IM_DELEGATED: "1" } : {}),
       WORLD_AGENT_ENTRY: path(env.WORLD_AGENT_ENTRY),
       WORLD_AGENT_TOKEN: tool,
       ...(profile ? { WORLD_AGENT_PROFILE: profile } : {}),
