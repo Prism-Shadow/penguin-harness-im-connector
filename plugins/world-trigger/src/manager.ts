@@ -34,6 +34,8 @@ export type Input = ReturnType<typeof delivery> & {
   cursor: Cursor;
   replyAvailable: boolean;
   text: string;
+  platform?: string;
+  control?: { op: "pair" | "confirm"; proof: string };
   original: boolean;
   canRotate: boolean;
 };
@@ -44,7 +46,21 @@ export function admitted(h: Pick<Hook, "after">, e: Input) {
 
 export function incoming(raw: unknown, feed: Feed): Input {
   const e = delivery(raw);
-  const { event } = raw as { event: { text: string; original?: boolean; canRotate?: boolean } };
+  const { event, control } = raw as {
+    event: { channel: { platform: string }; text: string; original?: boolean; canRotate?: boolean };
+    control?: Input["control"];
+  };
+  if (control !== undefined)
+    check(
+      control &&
+        (control.op === "pair" || control.op === "confirm") &&
+        typeof control.proof === "string" &&
+        /^[a-f0-9]{64}$/.test(control.proof) &&
+        Object.keys(control).length === 2 &&
+        event.text === "" &&
+        event.channel.platform === "qq",
+      "invalid_control",
+    );
   check(
     e.key === feed.key && e.subscription === feed.subscription && e.consumer === feed.consumer,
     "wrong_source",
@@ -52,6 +68,8 @@ export function incoming(raw: unknown, feed: Feed): Input {
   check(feed.match !== "mention" || e.mentioned, "missing_mention");
   return {
     ...e,
+    platform: event.channel.platform,
+    ...(control ? { control } : {}),
     cursor: cursor((raw as { cursor: unknown }).cursor),
     replyAvailable: (raw as { replyAvailable?: boolean }).replyAvailable === true,
     text: event.text,
