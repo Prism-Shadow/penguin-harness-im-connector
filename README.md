@@ -26,3 +26,11 @@ node scripts/build.mjs ../im-preview
 构建只安装依赖并编译。不会连接 QQ 或切换日用账号。`receiver/dist/index.js` 是插件入口，`receiver/runtime/node_modules/world-im/src/cli.mjs` 是随包提供的 CLI。宿主与 Worker 分别使用同一目录中的 `penguin/packages/server/dist/index.js` 与 `penguin/packages/cli/dist/penguin.js`。请保留整个目录，Penguin 依赖工作区，无法只复制入口脚本。
 
 World 从固定提交打成本地包，按锁文件安装并验证运行协议和 Silk 编码器。`installed.json` 记录版本、包摘要和关键目录的文件摘要。它用于本地一致性检查，不能验证来源可信度，不能替代签名。构建中断时请选新的输出目录。请勿上传安装目录、私有包或账号配置。
+
+## 在本地验收同一份安装
+
+```sh
+node scripts/verify.mjs ../im-preview
+```
+
+前后各校验一次目录。九个检查依次覆盖宿主启停、QQ 网关与权限、主动输出、语音转写与缺失、飞书话题、历史范围、Binding 双入口、两账号隔离、账号首条自动分配。它们使用临时配置、回环模型和模拟平台，不需要 QQ 或模型凭据。末尾 JSON 的 `mode` 是 `loopback`，只说明本地验证通过。线上平台回执、客户端显示和文件实际内容需要另行验证。
