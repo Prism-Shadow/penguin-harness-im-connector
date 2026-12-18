@@ -390,6 +390,9 @@ try {
   await start()
   await ready()
   await active(true)
+  const file = join(work, 'connector.tgz')
+  const packed = archive(bundle, file)
+  let fallback
   if (other) {
     stage = 'upgrade'
     await plugin('install', resolve(alternate), '--overwrite')
@@ -397,14 +400,30 @@ try {
     stage = 'rollback'
     await plugin('install', bundle, '--overwrite')
     await matchVersion(info, other)
+
+    // A planned unload has a delivery gap, but can release shared leases
+    // without rebooting the server. Use only this disposable one-project home.
+    const second = join(work, 'candidate.tgz')
+    fallback = archive(resolve(alternate), second)
+    for (const [name, source, expected] of [
+      ['cold-upgrade', second, other],
+      ['cold-rollback', file, info],
+    ]) {
+      stage = name
+      const original = child
+      await plugin('remove', info.name)
+      await quiet()
+      await active(false)
+      await plugin('install', source)
+      await matchVersion(expected)
+      assert.ok(original === child && child.exitCode === null)
+    }
   }
   stage = 'remove'
   await plugin('remove', info.name)
   await quiet()
   await active(false)
   stage = 'reinstall'
-  const file = join(work, 'connector.tgz')
-  const packed = archive(bundle, file)
   await plugin('install', file)
   await matchVersion(info)
   stage = 'unbind'
@@ -421,8 +440,10 @@ try {
       mode: 'isolated',
       version: info.version,
       archive: packed.sha256,
-      installs: 2,
-      removals: 2,
+      installs: other ? 4 : 2,
+      removals: other ? 4 : 2,
+      otherArchive: fallback?.sha256,
+      unloadedSwitches: other ? 2 : 0,
       restarts: 4 + switches.filter((x) => x === 'restart').length,
       workerVersion: info.version,
       otherVersion: other?.version,
