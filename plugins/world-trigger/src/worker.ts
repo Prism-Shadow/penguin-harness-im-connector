@@ -100,6 +100,9 @@ export class Worker {
         x.cursor.epoch === e.cursor.epoch &&
         x.cursor.seq === e.cursor.seq &&
         x.sender === e.sender &&
+        x.platform === e.platform &&
+        x.control?.op === e.control?.op &&
+        x.control?.proof === e.control?.proof &&
         x.self === e.self &&
         JSON.stringify(x.media) === JSON.stringify(e.media) &&
         x.original === e.original &&
@@ -393,6 +396,16 @@ export class Worker {
     // queued turn. An observer's copy cannot invoke the Task Hook a second time.
     const e = busy ? pending[1] : head;
     if (!e) return;
+    if (e.control) {
+      // Never allow a challenge, including malformed or stale proof, to
+      // provision a Session, enter a prompt, or appear in observations.
+      if (f.controls && e.control.op === "pair" && (await this.live(f, e))) {
+        const ok = this.hooks.identity.accept(this.manager.lease, e);
+        this.audit(ok ? "pair_verified" : "pair_refused");
+      } else this.audit("control_refused");
+      await this.ack(f, e);
+      return;
+    }
     if (this.resolveCommand(e.text) === "hook.rotate.current") {
       await this.control(f, e);
       await this.ack(f, e);

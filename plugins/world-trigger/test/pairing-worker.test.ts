@@ -1,0 +1,103 @@
+import { expect, test, vi } from "vitest";
+import { Manager } from "../src/manager.js";
+import { Hooks } from "../src/hooks.js";
+import { Worker } from "../src/worker.js";
+import { digest, scopeIdentity } from "../src/delivery.js";
+
+test("the selected sender can reset only after owner verification; revoke while creating prevents commit", async () => {
+  const hooks = new Hooks(":memory:", "p");
+  const channel = { platform: "qq", bot: "qq1", kind: "group" as const, peer: "g", topic: null };
+  const key = scopeIdentity(channel).key;
+  const h = hooks.set({
+    key,
+    session: "s",
+    scope: "q/a",
+    name: "a",
+    kind: "group",
+    on: "mention",
+    back: "none",
+    observe: false,
+  });
+  const sender = digest(["user"]);
+  const session = vi.fn(async () => ({ sessionId: "next" }));
+  let packets: unknown[] = [];
+  const m = new Manager(
+    hooks,
+    { projectId: "p", agentId: "a", workspace: ".", port: 1 },
+    session,
+    async (op, params) => {
+      const p = params as Record<string, unknown>;
+      if (op === "ls") return { channel, on: h.scope, key, events: ["mention"] };
+      if (op === "subscriptions.create") {
+        if (!p.controls) throw Error("no control lease");
+        return { ...p, key, cursor: { epoch: "t", seq: 0 } };
+      }
+      if (op === "inbox.pending") return packets;
+      if (op === "inbox.ack") {
+        packets = [];
+        return {};
+      }
+      throw Error(op);
+    },
+  );
+  const run = vi.fn(async () => {
+    throw Error("control went to model");
+  });
+  const worker = new Worker(m, run);
+  const feed = m.feed(await m.binding(h), "mention", "none");
+  const send = async (messageId: string, proof?: string, actor = sender, original = true) => {
+    const eventId = digest(["message.created", key, messageId]);
+    const { subscription, consumer } = feed;
+    packets = [
+      {
+        subscription,
+        consumer,
+        cursor: { epoch: "t", seq: 1 },
+        deliveryId: digest([consumer, subscription, eventId]),
+        ...(proof ? { control: { op: "pair", proof } } : {}),
+        event: {
+          type: "message.created",
+          channel,
+          key,
+          version: 1,
+          sender: actor,
+          messageId,
+          eventId,
+          original,
+          mentioned: true,
+          self: false,
+          text: proof ? "" : "/new",
+        },
+      },
+    ];
+    await worker.tick();
+    await worker.drain();
+    expect(packets).toEqual([]);
+  };
+  try {
+    const pair = await m.beginPair({ name: "a", version: 1, role: "operator", sender });
+    await send("p", digest(["world.control.v1", "pair", pair.code]));
+    await send("early");
+    expect(session).not.toHaveBeenCalled();
+    const grant = await m.confirmPair(pair.id, sender);
+    await send("early");
+    await send("quote", undefined, sender, false);
+    await send("fake", undefined, digest(["other"]));
+    expect(session).not.toHaveBeenCalled();
+    await send("valid");
+    await send("valid");
+    expect(session).toHaveBeenCalledTimes(1);
+    expect(hooks.get("a")?.session).toBe("next");
+    session.mockImplementationOnce(async () => {
+      expect(hooks.identity.revoke(m.lease, grant.id)).toBe(true);
+      return { sessionId: "stale" };
+    });
+    await send("during");
+    await send("after");
+    expect(session).toHaveBeenCalledTimes(2);
+    expect(hooks.get("a")?.session).toBe("next");
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    hooks.close();
+  }
+});

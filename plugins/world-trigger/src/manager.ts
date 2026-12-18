@@ -20,7 +20,13 @@ export type SetHook = Presentation & {
   shareContext?: boolean;
 };
 export type Receipt = { subscription: string; consumer: string };
-export type Feed = Receipt & { key: string; on: string; match: Mode; media: boolean };
+export type Feed = Receipt & {
+  controls?: true;
+  key: string;
+  on: string;
+  match: Mode;
+  media: boolean;
+};
 type Resource = OutputResource & {
   autoSession?: boolean;
   on: string;
@@ -240,12 +246,23 @@ export class Manager {
     );
     const consumer = identifier(owner?.consumer ?? "penguin");
     const media = row.media?.consumer === consumer && row.media?.subscription === subscription;
-    return { key: row.key, on: row.on, subscription, consumer, match, media };
+    const controls =
+      row.channel.platform === "qq" && (row.channel.kind === "private" || match === "mention");
+    return {
+      key: row.key,
+      on: row.on,
+      subscription,
+      consumer,
+      match,
+      media,
+      ...(controls ? { controls: true as const } : {}),
+    };
   }
   async subscribe(f: Feed) {
     const { subscription, consumer, on, match } = f;
     const result = (await this.call("subscriptions.create", {
       checkpoint: true,
+      ...(f.controls ? { controls: true } : {}),
       lease: this.lease,
       subscription,
       consumer,
@@ -355,10 +372,10 @@ export class Manager {
     (await this.session({ ...this.target, sessionId, rotate: true })).sessionId;
   // Input comes only from an authenticated pending delivery. Never select
   // by most recent Session, text, alias or a caller-supplied Hook name.
-  candidate(input: Input): Hook {
+  direct(input: Input): Hook {
     check(
       input.original &&
-        input.canRotate &&
+        !input.control &&
         !input.self &&
         !input.media.length &&
         (input.kind === "private" || input.mentioned),
@@ -377,13 +394,29 @@ export class Manager {
     check(targets.length === 1, "ambiguous_current");
     return targets[0]!;
   }
+  rotationGrant(input: Input, h: Hook) {
+    return input.canRotate
+      ? "controller"
+      : this.hooks.identity.token(this.lease, input, "rotate", [h]);
+  }
+  candidate(input: Input) {
+    const h = this.direct(input);
+    check(this.rotationGrant(input, h), "control_denied");
+    return h;
+  }
   async rotateCurrent(input: Input, selected: Hook, admitted: () => Promise<boolean>) {
+    const permit = this.rotationGrant(input, selected);
+    check(permit, "control_denied");
     if (selected.managedBy) await this.binding(selected);
     const live = () => {
       const h = this.candidate(input);
-      return h.id === selected.id && h.version === selected.version;
+      return (
+        h.id === selected.id &&
+        h.version === selected.version &&
+        permit === this.rotationGrant(input, h)
+      );
     };
-    check(live() && (await admitted()), "stale_hook");
+    check(live() && (await admitted()) && live(), "stale_hook");
     return this.hooks.rotate(
       selected.name,
       selected.version,
