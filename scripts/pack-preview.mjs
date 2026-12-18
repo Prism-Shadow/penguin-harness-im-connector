@@ -54,7 +54,7 @@ await desktopSdk(root, put)
 resources(web)
 resources('assets/logo/penguinharness-icon-256.png')
 for (const file of [
-  'account.mjs', 'admission.mjs', 'agent.mjs', 'catalog.mjs', 'check.mjs', 'controls.cjs',
+  'account.mjs', 'admission.mjs', 'agent.mjs', 'catalog.mjs', 'check.mjs', 'continuity.mjs', 'controls.cjs',
   'desktop.cjs', 'host.mjs', 'instance.mjs', 'offline.mjs', 'open.ps1', 'panel.css',
   'panel.html', 'penguin.mjs', 'process.mjs', 'profile.mjs', 'review.mjs', 'roles.mjs',
   'start.mjs', 'switchboard.mjs',

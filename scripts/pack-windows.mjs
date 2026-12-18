@@ -62,7 +62,7 @@ put('启动 Penguin QQ.cmd', [
 ])
 put('离线检查.cmd', [
   '@echo off', 'setlocal', 'pushd "%~dp0runtime" || exit /b 1',
-  '"..\\node\\node.exe" preview\\check.mjs . .\\plugin --offline --sharing --media',
+  '"..\\node\\node.exe" preview\\check.mjs . .\\plugin --offline --sharing --media --continuity',
   'set "result=%errorlevel%"', 'if "%result%"=="0" (echo PASSED) else (echo FAILED)',
   'popd', 'if not "%~1"=="--check" pause', 'exit /b %result%',
 ])

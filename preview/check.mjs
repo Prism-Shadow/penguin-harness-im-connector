@@ -6,10 +6,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { penguin } from "./penguin.mjs";
 import { switchboard } from "./switchboard.mjs";
 import { offline } from "./offline.mjs";
+import { relay, score } from "./continuity.mjs";
 
 const args = process.argv.slice(2);
 const flagOn = name => args.includes(name) && !!args.splice(args.indexOf(name), 1).length;
-const sharing = flagOn("--sharing"), media = flagOn("--media");
+const series = flagOn("--continuity") ? relay() : undefined;
+const sharing = flagOn("--sharing") || !!series, media = flagOn("--media");
+const scores = {};
 const [joint, portable, flag, source, ...extra] = args;
 assert.ok(joint && portable && !extra.length && (flag === "--allow-model" && source || flag === "--offline" && !source));
 const root = await mkdtemp(join(tmpdir(), "penguin-qq-ui-"));
@@ -50,6 +53,23 @@ async function wait(fn) {
     ({ name, state, received, replies, issue, version }))));
   throw Error("condition_timeout");
 }
+async function continuity(stage) {
+  if (!series) return;
+  for (const [key, name, text, expected, senderOpenid] of series[stage]) {
+    const e = receive(name, text, { senderOpenid });
+    await wait(() => replies.some(p => p.msgId === e.messageId));
+    const [p, duplicate] = replies.filter(p => p.msgId === e.messageId);
+    assert.ok(p.openid === name && !duplicate, "wrong_or_duplicate_origin");
+    scores[key] = score(expected, p.content);
+    const log = JSON.stringify((await pg.api("sessions/" + board.session(name) + "/messages")).messages);
+    const shouldKnow = expected !== "未知";
+    assert.equal(log.includes(series.seed), shouldKnow, "wrong_history_" + key);
+    if (name !== "dm") assert.ok(!log.includes("只回复 D71"), "private_input_in_group");
+    assert.ok(!log.includes("只回复 X00"), "blocked_input_restored");
+    console.log("relay", key, scores[key]);
+  }
+}
+
 const role = name => board.snapshot().rooms.find(r => r.name === name)?.role;
 const edit = (cmd, name) => board.manage(cmd, name, role(name).ticket);
 async function authorize(name) {
@@ -206,6 +226,7 @@ try {
       const p = replies.find(p => p.msgId === e.messageId);
       assert.ok(p.openid === e.openid && p.content.trim() === e.content.slice(-3));
     }
+    await continuity("shared");
     await authorize("four");
     receive("four", "我们重新开个对话吧");
     await wait(() => board.session("four") !== jointSession);
@@ -217,6 +238,7 @@ try {
     assert.ok(history.some(m => m.payload.name === "mcp__world__rotate_current"));
     console.log("shared replies stayed in their origins, tool rotated one group");
     assert.ok(board.snapshot().rooms[2].retainedHistory);
+    await continuity("rotated");
     await edit("drop", "dm");
     await wait(rows => rows[2].state === "blocked");
     const stale = role("five").ticket;
@@ -233,6 +255,7 @@ try {
     assert.equal(role("dm").state, "none");
     assert.equal(board.session("four"), aNow);
     assert.equal(board.session("dm"), before[0]);
+    await continuity("restored");
     const after = receive("five", "只回复 B76");
     await wait(() => replies.some(p => p.msgId === after.messageId));
     const receipt = replies.find(p => p.msgId === after.messageId);
@@ -257,9 +280,13 @@ try {
   assert.ok(!role("dm"));
   assert.equal(board.session("four"), aNow);
   assert.equal(board.session("dm"), before[0]);
-  assert.equal(replies.length, (!sharing ? 3 : peer ? 10 : 8) + (media ? 3 : 0));
+  assert.equal(replies.length, (!sharing ? 3 : peer ? 10 : 8) + (media ? 3 : 0) + (series ? 7 : 0));
+  if (series) {
+    console.log(JSON.stringify({ relay: scores, history: "verified" }));
+    assert.ok(Object.values(scores).every(s => s === "pass"), "relay_answer_mismatch");
+  }
   console.log(JSON.stringify({ mode: "simulated_qq", model: pg.model, sendsToQQ: 0,
-    visitorDenied: sharing, matched: (sharing ? 7 : 3) + (media ? 3 : 0), media, distinct: 3, rotated: sharing ? 3 : 1, reconnect: true, deniedAfterRemoval: true,
+    visitorDenied: sharing, matched: (sharing ? 7 : 3) + (media ? 3 : 0) + Object.keys(scores).length, media, distinct: 3, rotated: sharing ? 3 : 1, reconnect: true, deniedAfterRemoval: true,
     freshRejoin: true, verifiedRoles: 2, revoked: true }));
 } finally {
   await board?.close();

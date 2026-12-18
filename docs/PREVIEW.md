@@ -45,9 +45,9 @@ Push-Location ../im-preview/penguin
 pnpm --filter @prismshadow/penguin-web build
 Pop-Location
 
-node preview/check.mjs ../im-preview ../trial/plugin --offline --media --sharing
+node preview/check.mjs ../im-preview ../trial/plugin --offline --media --sharing --continuity
 node scripts/pack-preview.mjs ../im-preview ../trial/plugin ../qq-runtime
-node ../qq-runtime/preview/check.mjs ../qq-runtime ../qq-runtime/plugin --offline --media --sharing
+node ../qq-runtime/preview/check.mjs ../qq-runtime ../qq-runtime/plugin --offline --media --sharing --continuity
 ```
 
 在 Windows x64 上用有权使用的官方 Node 24+ 与 Electron 运行时构建便携版。Node 的许可证应与 `node.exe` 同目录。下面的路径需指向完整且受信任的 Electron 分发目录，本轮使用 Electron 43.8.3。
@@ -60,7 +60,20 @@ node scripts/pack-windows.mjs ../qq-runtime 'C:\path\to\electron.exe' ../qq-wind
 **选用真实模型时会产生费用。** 下列命令仅从指定的 Penguin 默认项目读取所选 MMSP 模型配置。输入为合成样本，包括项目公开图标、测试文本和参考转写。账号与会话在临时工程内模拟，不连接 QQ。
 
 ```powershell
-node ../qq-runtime/preview/check.mjs ../qq-runtime ../qq-runtime/plugin --allow-model "$env:USERPROFILE\.penguin\data" --media --sharing
+node ../qq-runtime/preview/check.mjs ../qq-runtime ../qq-runtime/plugin --allow-model "$env:USERPROFILE\.penguin\data" --media --sharing --continuity
 ```
+
+### 会话连续性对照
+
+`--continuity` 自动启用两群共享流程，增加七次模拟消息，使用真实模型时会增加调用量。去掉该选项可以只检查基础流程。离线检查从模型实际收到的用户消息中提取两个随机数，不能代替模型判断。
+
+| 阶段 | 预期 |
+| --- | --- |
+| seed、forward、return | 一群给出起点，另一群增加一个数，原群根据中间值再计算。每一步只回发到发起处 |
+| private、fresh | 同题问私聊和刚重开的群，均应答未知 |
+| retained | 仍用旧会话的另一群应接上中间值 |
+| restored | 撤销后从停用卡片恢复，同题应答未知 |
+
+每一步都校验原消息、来源和 Session 内是否存在应有的输入。历史验证通过后，才单独核算模型回答。`missed_context` 表示应答数字却回未知，`unexpected_number` 表示应答未知却返回数字，需排查猜测或串话。任何一步失败都让检查返回非零退出码。若模型答错，报告只含阶段和错误类型。
 
 真实接入见[Windows 试用说明](WINDOWS.md)。试用包只在受信任的本机生成。请勿上传包含私有运行时、项目配置或会话库的分发目录。校验清单用于检测不完整的复制，安装前还需确认来源。

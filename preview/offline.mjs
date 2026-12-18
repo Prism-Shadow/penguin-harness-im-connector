@@ -1,6 +1,7 @@
 // Exercise the actual MMSP request emitted by Penguin. No real credentials,
 // no transcript forwarding and no substitute or reduced list of tools.
 import { createServer } from "node:http";
+import { offlineRelay } from "./continuity.mjs";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 
@@ -39,6 +40,8 @@ function respond({ config, messages }, id, icon) {
     return answer("V00");
   }
   if (/^只回复 [A-Z][0-9]{2}$/.test(text)) return answer(text.slice(-3));
+  const result = offlineRelay(text, messages);
+  if (result !== undefined) return answer(result);
   if (text === "我们重新开个对话吧") {
     if (!results.length) return tool("rotate_current");
     return answer(results[0].text?.includes('"rotated"') ? "已处理" : "这次重开没有获准。请由已获授权的本群配对人发起。");
