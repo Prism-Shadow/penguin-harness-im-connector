@@ -73,7 +73,7 @@ export async function penguin({ joint, portable, root, source, localModel }) {
   const qq = await provision(project, portable, system, hookPort);
   const child = spawn(process.execPath, [join(packages, "server/dist/index.js")], {
     cwd: root, windowsHide: true, stdio: "ignore", env: {
-      ...safeEnv(), PENGUIN_HOME: home, HOME: home, USERPROFILE: home,
+      ...safeEnv(), PENGUIN_CONNECTOR_PREVIEW: "1", PENGUIN_HOME: home, HOME: home, USERPROFILE: home,
       PENGUIN_SEED_ADMIN_PASSWORD: secret(), PORT: String(port), HOST: "127.0.0.1",
       PENGUIN_WEB_DIST: join(packages, "web/dist"),
       PENGUIN_CLI_ENTRY: join(packages, "cli/dist/penguin.js"),
