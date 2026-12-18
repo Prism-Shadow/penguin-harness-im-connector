@@ -36,12 +36,13 @@ export async function agentLab(
     delegated = false,
     offline = false,
     offlinePort = 1,
+    offlineToken = "offline-only",
     pairedServer = false,
   } = {},
 ) {
   assert.ok(!delegated || (offline && !conversation), "delegated lab needs a loopback model");
   assert.ok(Number.isSafeInteger(offlinePort) && offlinePort > 0 && offlinePort < 65536);
-  const source = process.env.WORLD_TEST_PROJECT;
+  const source = offline ? undefined : process.env.WORLD_TEST_PROJECT;
   assert.ok(
     world && trigger && (offline || source),
     "Provide trusted World and Trigger paths and opt in with WORLD_TEST_PROJECT (project TOML path)",
@@ -54,7 +55,7 @@ export async function agentLab(
           world_test: {
             base_url: "http://127.0.0.1:" + offlinePort + "/v1",
             client_type: "openai-chat",
-            api_key: "offline-only",
+            api_key: offlineToken,
           },
         },
         models: [{ provider: "world_test", model_id: "offline", context_window: 8192 }],
