@@ -1,3 +1,4 @@
+import type { DelegatedAction } from "./delegated-action.js";
 import { Delegation, unapprovedReport } from "./delegation.js";
 import { Activity } from "./activity.js";
 import { setTimeout as delay } from "node:timers/promises";
@@ -336,7 +337,11 @@ export class Worker {
       delegation = this.delegation?.open(h, e, () => this.live(f, e));
       const refusal = this.delegation && !delegation ? unapprovedReport(e) : undefined;
       try {
-        if (!refusal && !delegation && this.manager.candidate(e).id === h.id) {
+        if (
+          !refusal &&
+          (!delegation || e.kind === "private") &&
+          this.manager.candidate(e).id === h.id
+        ) {
           const generation = this.manager.rotationGrant(e, h);
           if (generation)
             this.active.set(e.eventId, {
@@ -352,18 +357,39 @@ export class Worker {
       }
       failure = "task_failed";
       const a = this.active.get(e.eventId);
+      // A DM controller may also be a steward. The first native approval
+      // owns this Task, so two concurrent calls cannot combine roles.
+      type Role = "current" | "delegated";
+      let role: Role | undefined,
+        approving = false;
+      const use = async (kind: Role, grant: () => Promise<boolean>) => {
+        if (approving || (role && role !== kind)) return false;
+        approving = true;
+        try {
+          if (!(await grant())) return false;
+          role = kind;
+          return true;
+        } finally {
+          approving = false;
+        }
+      };
       this.activity.record("task_attempted", h, this.now());
       const result = await this.run({
         ...this.manager.target,
         sessionId: h.session,
         ...prompt,
         ...(policy.emit === "each" ? { onPublicText: each } : {}),
-        ...(delegation ? { approveDelegatedAction: delegation.approve } : {}),
+        ...(delegation
+          ? {
+              approveDelegatedAction: (action: DelegatedAction) =>
+                use("delegated", () => delegation!.approve(action)),
+            }
+          : {}),
         ...(a?.hook.id === h.id
           ? {
-              approveCurrentRotation: (id: string) => this.approve(a, id),
+              approveCurrentRotation: (id: string) => use("current", () => this.approve(a, id)),
               approveCurrentAction: (action: CurrentAction) =>
-                this.approve(a, action.event, action),
+                use("current", () => this.approve(a, action.event, action)),
             }
           : {}),
       });
