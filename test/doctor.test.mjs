@@ -3,7 +3,13 @@ import test from 'node:test'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
-import { entries, manifest, inventory, inspect } from '../scripts/doctor.mjs'
+import {
+  entries,
+  manifest,
+  inventory,
+  inspect,
+  running,
+} from '../scripts/doctor.mjs'
 
 function build(t) {
   const dir = mkdtempSync(join(tmpdir(), 'im-install-'))
@@ -58,4 +64,72 @@ test('reject oversized files, missing or replaced workers, unknown files and inv
   put(f)
   put('.npmrc')
   assert.throws(() => inspect(root), /unexpected_entry/)
+})
+
+test('running probes isolate credentials and reject stale or unversioned workers', () => {
+  const env = {
+    WORLD_PORT: '18120',
+    WORLD_HOOK_PORT: '18121',
+    WORLD_TOKEN: 'r'.repeat(32),
+    WORLD_HOOK_TOKEN: 'w'.repeat(32),
+    PENGUIN_API_TOKEN: 'sensitive',
+    NODE_OPTIONS: 'blocked',
+  }
+  const stubs = (version) => (binary, args, opts) => {
+    assert.equal(binary, process.execPath)
+    assert.equal(opts.env.NODE_OPTIONS, undefined)
+    assert.equal(opts.env.PENGUIN_API_TOKEN, undefined)
+    assert.equal(opts.windowsHide, true)
+    assert.equal(JSON.stringify(args).includes(env.WORLD_TOKEN), false)
+    assert.equal(JSON.stringify(args).includes(env.WORLD_HOOK_TOKEN), false)
+    if (args.includes('protocol')) {
+      assert.equal(opts.env.WORLD_TOKEN, env.WORLD_TOKEN)
+      assert.equal(opts.env.WORLD_HOOK_TOKEN, undefined)
+      return '{"major":1}'
+    }
+    assert.deepEqual(args.slice(1), ['binding', 'health', '--json'])
+    assert.equal(opts.env.WORLD_HOOK_TOKEN, env.WORLD_HOOK_TOKEN)
+    assert.equal(opts.env.WORLD_TOKEN, undefined)
+    return JSON.stringify({
+      exclusiveScope: 'worker',
+      workerVersion: version,
+      private: 'secret',
+    })
+  }
+  const check = (version, opts = env) =>
+    running('.', 'active', opts, stubs(version))
+  assert.deepEqual(check('active'), { workerVersion: 'active', protocol: 1 })
+  assert.throws(() => check('old'), /worker_restart_required/)
+  assert.throws(() => check(''), /worker_version_unknown/)
+  assert.throws(() => check(), /worker_version_unknown/)
+  assert.throws(
+    () => check('active', { ...env, WORLD_AGENT_TOKEN: 'x' }),
+    /operator_only/,
+  )
+  assert.throws(
+    () => check('active', { ...env, WORLD_HOOK_PORT: '18120' }),
+    /invalid_ports/,
+  )
+  assert.throws(
+    () => check('active', { ...env, WORLD_TOKEN: env.WORLD_HOOK_TOKEN }),
+    /operator_tokens_required/,
+  )
+  assert.throws(
+    () =>
+      running('.', 'active', env, () => {
+        throw Error('secret')
+      }),
+    /runtime_probe_failed/,
+  )
+  assert.throws(
+    () => running('.', 'active', env, () => '{"major":2}'),
+    /incompatible_protocol/,
+  )
+  assert.throws(
+    () =>
+      running('.', 'active', env, (_, args) =>
+        args.includes('protocol') ? '{"major":1}' : 'malformed',
+      ),
+    /worker_probe_failed/,
+  )
 })

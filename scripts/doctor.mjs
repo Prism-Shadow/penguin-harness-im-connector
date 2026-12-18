@@ -1,5 +1,6 @@
 // Copy this file into the installable directory. It needs only Node builtins.
 // These local hashes detect corruption. They never authenticate a third party.
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -98,18 +99,85 @@ export function inspect(root, serverTable) {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Run only after inspection. Use the exported CLI for both probes and
+// never pass a token to the other service or expose CLI errors/health data.
+export function running(
+  root,
+  expected,
+  env = process.env,
+  execute = execFileSync,
+) {
+  const valid = (token) =>
+    typeof token === 'string' && /^[a-zA-Z0-9_-]{32,128}$/.test(token)
+  const port = (value) =>
+    /^[1-9][0-9]{0,4}$/.test(value) && Number(value) <= 65535
+  const runtime = env.WORLD_PORT ?? '17473'
+  const worker = env.WORLD_HOOK_PORT ?? '17474'
+  check(!env.WORLD_AGENT_PROFILE && !env.WORLD_AGENT_TOKEN, 'operator_only')
+  check(
+    valid(env.WORLD_TOKEN) &&
+      valid(env.WORLD_HOOK_TOKEN) &&
+      env.WORLD_TOKEN !== env.WORLD_HOOK_TOKEN,
+    'operator_tokens_required',
+  )
+  check(port(runtime) && port(worker) && runtime !== worker, 'invalid_ports')
+  function query(args, auth, code) {
+    try {
+      return JSON.parse(
+        execute(
+          process.execPath,
+          [resolve(root, 'local-world/cli.mjs'), ...args, '--json'],
+          {
+            cwd: root,
+            env: { SystemRoot: env.SystemRoot, ...auth },
+            encoding: 'utf8',
+            timeout: 12000,
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'ignore'],
+          },
+        ),
+      )
+    } catch {
+      throw Error(code)
+    }
+  }
+  const world = query(
+    ['protocol'],
+    { WORLD_PORT: runtime, WORLD_TOKEN: env.WORLD_TOKEN },
+    'runtime_probe_failed',
+  )
+  check(world?.major === 1, 'incompatible_protocol')
+  const health = query(
+    ['binding', 'health'],
+    { WORLD_HOOK_PORT: worker, WORLD_HOOK_TOKEN: env.WORLD_HOOK_TOKEN },
+    'worker_probe_failed',
+  )
+  check(
+    typeof health?.workerVersion === 'string' &&
+      health.workerVersion.length &&
+      health.exclusiveScope === 'worker',
+    'worker_version_unknown',
+  )
+  check(health.workerVersion === expected, 'worker_restart_required')
+  return { protocol: 1, workerVersion: expected }
+}
+
+if (
+  process.argv[1] &&
+  resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
   try {
     const args = process.argv.slice(2)
+    const probe = args[0] === '--running'
+    if (probe) args.shift()
     check(
       args.length === 0 || (args.length === 2 && args[0] === '--server-ifaces'),
       'invalid_arguments',
     )
-    console.log(
-      JSON.stringify(
-        inspect(fileURLToPath(new URL('.', import.meta.url)), args[1]),
-      ),
-    )
+    const root = fileURLToPath(new URL('.', import.meta.url))
+    const info = inspect(root, args[1])
+    if (probe) info.running = running(root, info.version)
+    console.log(JSON.stringify(info))
   } catch (e) {
     const error = /^[a-z0-9_]{1,50}$/.test(e?.message ?? '')
       ? e.message
