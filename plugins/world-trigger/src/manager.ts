@@ -356,6 +356,52 @@ export class Manager {
       o.shareContext,
     );
   }
+  async switchGroup(
+    targets: Hook[],
+    mode: "share" | "split",
+    eligible: () => Promise<boolean>,
+    current: () => boolean,
+    receipt: { event: string; generation: string },
+  ) {
+    const create = this.create;
+    check(create && targets.length >= 2 && targets.length <= 8, "allocation_host_required");
+    check(mode === "share" || mode === "split", "invalid_group_change");
+    const verify = async () => check((await eligible()) && current(), "stale_proposal");
+    const feed = async (h: Hook) => {
+      check(h.kind === "group" && !h.observe && h.on !== "none", "not_group_input");
+      const row = await this.binding(h);
+      check(
+        row.channel.platform === "qq" && h.scope === row.on && row.channel.kind === "group",
+        "changed_scope",
+      );
+      return this.feed(row, h.on, h.back);
+    };
+    await verify();
+    for (const h of targets) await feed(h);
+    await verify();
+    this.hooks.beginGroupChange(receipt.event, current);
+    try {
+      const sessions: string[] = [];
+      for (let i = 0; i < targets.length; i++) {
+        await verify();
+        const next =
+          mode === "share" && sessions.length
+            ? sessions[0]!
+            : identifier((await create(this.target)).sessionId);
+        sessions.push(next);
+        await verify();
+      }
+      const cursors: Cursor[] = [];
+      for (const h of targets) {
+        cursors.push(await this.subscribe(await feed(h)));
+        await verify();
+      }
+      return this.hooks.switchGroup(targets, sessions, cursors, { ...receipt, mode }, current);
+    } catch (error) {
+      this.hooks.failGroupChange(receipt.event);
+      throw error;
+    }
+  }
   async rotate(name: string, version: number) {
     const output = this.hooks.get(identifier(name))?.on === "none";
     return this.hooks.rotate(

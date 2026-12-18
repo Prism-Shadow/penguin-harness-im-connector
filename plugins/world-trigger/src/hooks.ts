@@ -98,6 +98,10 @@ export class Hooks {
           CREATE TABLE IF NOT EXISTS output_parts (
             hook TEXT,version INTEGER,task TEXT,part INTEGER,state TEXT NOT NULL,
             PRIMARY KEY(hook,version,task,part));
+          CREATE TABLE IF NOT EXISTS group_changes (
+            event TEXT PRIMARY KEY, state TEXT NOT NULL);
+          CREATE TABLE IF NOT EXISTS shared_sessions (
+            session TEXT PRIMARY KEY, authority TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS rotations (
             event TEXT PRIMARY KEY,hook TEXT NOT NULL,state TEXT NOT NULL,result TEXT);
         `);
@@ -278,6 +282,86 @@ export class Hooks {
       )
       .run(id, name, scope, key, session, back, JSON.stringify(hook));
     return hook;
+  }
+  // Reserve before the first host POST. A crash can leave unused empty
+  // Sessions, but cannot publish a partial set of bindings or replay the POST.
+  beginGroupChange(event: string, current: () => boolean) {
+    this.change(() => {
+      check(current() && /^[0-9a-f]{64}$/.test(event), "stale_proposal");
+      check(
+        this.db.prepare("INSERT OR IGNORE INTO group_changes VALUES (?,'started')").run(event)
+          .changes === 1,
+        "proposal_consumed",
+      );
+    });
+  }
+  failGroupChange(event: string) {
+    this.db
+      .prepare("UPDATE group_changes SET state='unconfirmed' WHERE event=? AND state='started'")
+      .run(event);
+  }
+  switchGroup(
+    reviewed: Hook[],
+    sessions: string[],
+    checkpoints: Cursor[],
+    change: { event: string; generation: string; mode: "share" | "split" },
+    current: () => boolean,
+  ) {
+    return this.change(() => {
+      const { event, generation, mode } = change;
+      check(
+        current() &&
+          /^[0-9a-f]{64}$/.test(generation) &&
+          this.db.prepare("SELECT state FROM group_changes WHERE event=?").get(event)?.state ===
+            "started",
+        "stale_proposal",
+      );
+      check(
+        reviewed.length >= 2 &&
+          reviewed.length <= 8 &&
+          sessions.length === reviewed.length &&
+          checkpoints.length === reviewed.length &&
+          new Set(reviewed.map((h) => h.key)).size === reviewed.length &&
+          new Set(sessions).size === (mode === "share" ? 1 : sessions.length),
+        "invalid_group_change",
+      );
+      const targets = reviewed.map((h) => {
+        const now = this.current(h.name, h.version);
+        check(
+          now.id === h.id &&
+            now.key === h.key &&
+            now.scope === h.scope &&
+            now.kind === "group" &&
+            !now.observe &&
+            now.on !== "none",
+          "stale_hook",
+        );
+        return now;
+      });
+      for (const session of new Set(sessions)) {
+        identifier(session);
+        check(
+          !this.db
+            .prepare(
+              "SELECT 1 FROM contexts WHERE session=? UNION ALL SELECT 1 FROM hooks WHERE session=? UNION ALL SELECT 1 FROM output_sessions WHERE session=?",
+            )
+            .get(session, session, session),
+          "fresh_session_required",
+        );
+      }
+      const result = targets.map((h, i) =>
+        this.write(
+          { ...h, session: sessions[i]!, after: checkpoints[i]! },
+          h,
+          mode === "share",
+          h.managedBy,
+        ),
+      );
+      if (mode === "share")
+        this.db.prepare("INSERT INTO shared_sessions VALUES (?,?)").run(sessions[0]!, generation);
+      this.db.prepare("UPDATE group_changes SET state='completed' WHERE event=?").run(event);
+      return result;
+    });
   }
   private erase(hook: Hook) {
     this.identity.invalidate(hook.id);
