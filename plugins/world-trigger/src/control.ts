@@ -96,7 +96,16 @@ export function controls(
       if (!p.messages)
         return rows.map((h) => {
           const row = worker.watches?.describe(h) ?? h;
-          return p.status ? { ...row, activity: worker.activity.read(h) } : row;
+          // A grant may be gone while its shared Session is still mounted.
+          // Expose only the fence on this already-authorized row. Aggregate
+          // health cannot identify which window should offer a fresh Session.
+          return p.status
+            ? {
+                ...row,
+                activity: worker.activity.read(h),
+                contextBlocked: manager.hooks.blocked(h.session),
+              }
+            : row;
         });
       check(filter.session, "session_required");
       return rows.map((h) =>

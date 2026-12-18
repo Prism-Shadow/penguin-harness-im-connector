@@ -1,4 +1,7 @@
 import { test, expect, vi, onTestFinished } from "vitest";
+import { once } from "node:events";
+import { controls, request } from "../src/control.js";
+import { Worker } from "../src/worker.js";
 import { Hooks } from "../src/hooks.js";
 import { Manager } from "../src/manager.js";
 import { scopeIdentity, digest } from "../src/delivery.js";
@@ -59,6 +62,36 @@ function fixture() {
 }
 const live = async () => true;
 const ok = () => true;
+test("status shows a retired shared context only on its surviving authorized binding", async () => {
+  const { m, hooks, a, b, receipt } = fixture();
+  const worker = new Worker(m, async () => { throw Error("unexpected_task"); });
+  const admin = "a".repeat(48), privateView = "d".repeat(48);
+  const server = controls(worker, admin, { sd: privateView });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const port = (server.address() as { port: number }).port;
+  const status = (secret = admin) => request({ op: "ls", status: true }, port, secret);
+  try {
+    const shared = await m.switchGroup([a, b], "share", live, ok, receipt);
+    expect(await status()).toMatchObject([
+      { name: "a", contextBlocked: false }, { name: "b", contextBlocked: false },
+      { name: "d", contextBlocked: false },
+    ]);
+    hooks.remove("a", shared[0]!.version);
+    expect(await status()).toMatchObject([
+      { name: "b", contextBlocked: true }, { name: "d", contextBlocked: false },
+    ]);
+    expect(await status(privateView)).toMatchObject([{ name: "d", contextBlocked: false }]);
+    expect(JSON.stringify(await request({ op: "ls" }, port, admin))).not.toContain("contextBlocked");
+    hooks.set({ ...shared[1]!, session: "isolated" }, shared[1]!.version);
+    expect(await status()).toMatchObject([
+      { name: "b", contextBlocked: false }, { name: "d", contextBlocked: false },
+    ]);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+});
 test("atomic share and split use empty host Sessions; old tasks and duplicate confirms cannot send or reallocate", async () => {
   const { m, hooks, a, b, d, create, receipt } = fixture();
   expect(hooks.claim(a, "earlier")).toBe(true);
