@@ -2,7 +2,10 @@
   "plugins/world-trigger/src/accounts.ts": "606ff6344700e2cd3b76ecf98d028c751f138357",
   "plugins/world-trigger/src/command-map.ts": "58234ba0a97ef95116d915863fe8519ffbf6c1e2",
   "plugins/world-trigger/src/control.ts": "bd9fbe24f96581c0983e5c850924015a599d26ea",
+  "plugins/world-trigger/src/current-action.ts": "6fae621a6adffd1106875f874e9221d5794c4cd9",
   "plugins/world-trigger/src/delivery.ts": "ed57ba3030b95d5195c556e9d1fd0aff215ed078",
   "plugins/world-trigger/src/hooks.ts": "aa8357cd26a26fdaad0b3feed4fa2f107b0d8a4d",
-  "plugins/world-trigger/src/manager.ts": "b2b80cc35dbf01c0d8afeb201bd3d0730b55dfad"
+  "plugins/world-trigger/src/im-commands.ts": "daf695971fa62819a381545b10e96e2210ea6af9",
+  "plugins/world-trigger/src/manager.ts": "b2b80cc35dbf01c0d8afeb201bd3d0730b55dfad",
+  "plugins/world-trigger/src/worker.ts": "a00b8957ec2a7bca3563ab9b2beb7b1e5b843b9b"
 }
