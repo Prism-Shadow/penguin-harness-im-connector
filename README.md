@@ -2,7 +2,7 @@
 
 把 World 和 Penguin 的消息插件装配为一组可以复核的 QQ 版本。这里维护联合版本、连接授权和验收。Session 与 Task 仍由 Penguin 提供。
 
-[Windows 试用](docs/WINDOWS.md) · [桌面接入、回归和构建](docs/PREVIEW.md) · [插件安装与生命周期](docs/INSTALL.md) · [真实 QQ、模型和工具实测](docs/QQ-MODEL-LIVE.md) · [首轮双群与私聊实测](docs/QQ-FIELD.md) · [Q01 到 Q12 回归和评审](docs/VERIFICATION.md) · [QQ 接入、授权与回退](docs/QQ.md) · [Trigger 宿主改动](https://github.com/SXP-Simon/penguin-harness/pull/2) · [Receiver 宿主改动](https://github.com/SXP-Simon/penguin-harness/pull/3)
+[Windows 试用](docs/WINDOWS.md) · [桌面接入、回归和构建](docs/PREVIEW.md) · [插件安装与生命周期](docs/INSTALL.md) · [桌面两轮实机与界面复核](docs/QQ-DESKTOP-LIVE.md) · [真实 QQ、模型和工具实测](docs/QQ-MODEL-LIVE.md) · [首轮双群与私聊实测](docs/QQ-FIELD.md) · [Q01 到 Q12 回归和评审](docs/VERIFICATION.md) · [QQ 接入、授权与回退](docs/QQ.md) · [Trigger 宿主改动](https://github.com/SXP-Simon/penguin-harness/pull/2) · [Receiver 宿主改动](https://github.com/SXP-Simon/penguin-harness/pull/3)
 
 **World 的源码独立维护，运行时随 Connector 一起安装。** 当前用户入口为 `world`。仓库名、npm 发布名和命令名可以不同。本文命令里的 `../world-im` 只是本地检出目录的一个例子，可以换成其他绝对路径或相对路径。
 
@@ -10,7 +10,7 @@
 
 - **直接试用。** 已有 Windows x64 便携版时，解压后打开 `启动 Penguin QQ.cmd`。先读[新口令配对和权限说明](docs/WINDOWS.md)。仅验证时用 `离线检查.cmd`，不需要 QQ 或在线模型。
 - **收到独立包。** 在交付根目录运行 `node lab/check.mjs` 本地复核。安装到服务时仅需 `connector.tgz` 和兼容的 Penguin Server。先看[宿主要求、配置与回退](docs/INSTALL.md)。
-- **评审真实效果。** [现场记录](docs/QQ-MODEL-LIVE.md)涵盖两群和一处私聊，确认前后会话、只重开一个群，以及下载报告的摘要。真实模型在模拟 QQ 的[回放方法](docs/VERIFICATION.md#按需使用真实模型)单独列出。
+- **评审真实效果。** [桌面记录](docs/QQ-DESKTOP-LIVE.md)包含三号配对、私群隔离、双向接力、自然语言重开、撤权恢复和两处反例的复测。[此前的插件联调](docs/QQ-MODEL-LIVE.md)涵盖两群和一处私聊，确认前后会话、只重开一个群，以及下载报告的摘要。真实模型在模拟 QQ 的[回放方法](docs/VERIFICATION.md#按需使用真实模型)单独列出。
 - **从源码构建。** 后续步骤为维护者准备，构建完成再按[独立包导出](docs/INSTALL.md#维护者复现)生成可携带的插件。
 
 ## 从固定版本生成独立源码目录
