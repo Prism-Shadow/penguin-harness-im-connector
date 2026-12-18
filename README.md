@@ -2,7 +2,7 @@
 
 把 World 和 Penguin 的消息插件装配为一组可以复核的 QQ 版本。这里维护联合版本、连接授权和验收。Session 与 Task 仍由 Penguin 提供。
 
-[双群与私聊实测](docs/QQ-FIELD.md) · [Q01 到 Q12 回归和评审](docs/VERIFICATION.md) · [QQ 接入、授权与回退](docs/QQ.md) · [Trigger 宿主改动](https://github.com/SXP-Simon/penguin-harness/pull/2) · [Receiver 宿主改动](https://github.com/SXP-Simon/penguin-harness/pull/3)
+[真实 QQ、模型和工具实测](docs/QQ-MODEL-LIVE.md) · [首轮双群与私聊实测](docs/QQ-FIELD.md) · [Q01 到 Q12 回归和评审](docs/VERIFICATION.md) · [QQ 接入、授权与回退](docs/QQ.md) · [Trigger 宿主改动](https://github.com/SXP-Simon/penguin-harness/pull/2) · [Receiver 宿主改动](https://github.com/SXP-Simon/penguin-harness/pull/3)
 
 **World 的源码独立维护，运行时随 Connector 一起安装。** 当前用户入口为 `world`。仓库名、npm 发布名和命令名可以不同。本文命令里的 `../world-im` 只是本地检出目录的一个例子，可以换成其他绝对路径或相对路径。
 

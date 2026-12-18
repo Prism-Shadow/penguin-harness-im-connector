@@ -1,0 +1,115 @@
+{
+  "date": "2026-12-18",
+  "basis": "operator_observations_and_field_assertions",
+  "mode": "live",
+  "platform": "QQ",
+  "model": "provider",
+  "package": {
+    "name": "@penguinharness/world-receiver",
+    "version": "0.1.0-connector.g05b31daaf82f.pd98f3d317d3c",
+    "digest": "3a536d168edb38281a80fab80f2efae7f6bc18f2e9c784eda169bca81c58442c",
+    "build": {
+      "commit": "05b31daaf82fc046f03e9768ac796cae45806a5517b5c447b16caaa2f2db2a7c",
+      "tree": "14b2b05f5bcfb5471352e36eba2836b56a6ecc3e093cb8b5cef42a48a9c7158d",
+      "modules": 58
+    },
+    "fingerprint": "83458f2ebad8adefd106a96502139da73f8e93992555f625c1f50b8fac8fd5cd",
+    "sources": {
+      "penguin": "389b188dbae24c360f2988cf5664f714a38b1594",
+      "world": "d098e1117c5f621e9b3b273a40b5e47c9d21308c",
+      "trigger": {
+        "base": "3026f46531af2cd6d29676cd9eacdc56d7c671c8",
+        "head": "6e261e38fc740e9be0e8aad99b7017d02149954d"
+      },
+      "receiver": {
+        "base": "548102bc9f69bc0e6e525324a0e2e3f0f932c905",
+        "head": "c9d4d1dfc3aee36e0af269121e6c0d609b9ee523"
+      }
+    }
+  },
+  "sourceMarkers": 3,
+  "inputs": 17,
+  "ordinaryMessagesTested": false,
+  "verified": [
+    "A01",
+    "B01",
+    "D01",
+    "steward",
+    "share",
+    "confirm",
+    "A02",
+    "B02",
+    "operator",
+    "new",
+    "A03",
+    "reporter",
+    "report",
+    "B03"
+  ],
+  "scope": {
+    "a": {
+      "receive": "only_mention",
+      "proactive": false
+    },
+    "b": {
+      "receive": "all",
+      "proactive": true
+    }
+  },
+  "routes": {
+    "before": [
+      "a1",
+      "b1",
+      "d1"
+    ],
+    "pending": [
+      "a1",
+      "b1",
+      "d1"
+    ],
+    "confirmed": [
+      "joint",
+      "joint",
+      "d1"
+    ],
+    "rotated": [
+      "a2",
+      "joint",
+      "d1"
+    ]
+  },
+  "sessionsUsed": 5,
+  "tasks": 9,
+  "modelRequests": 13,
+  "modelRequestsHttp200": 13,
+  "toolCalls": [
+    "list_bindings",
+    "propose_bindings",
+    "create_report",
+    "send_artifact"
+  ],
+  "delivery": {
+    "receiptsFor": [
+      "A01",
+      "B01",
+      "D01",
+      "share",
+      "A02",
+      "B02",
+      "A03",
+      "report",
+      "B03"
+    ],
+    "texts": 8,
+    "fileRegistrations": 1,
+    "fileMessages": 1,
+    "clientMessages": 9
+  },
+  "download": {
+    "name": "report.txt",
+    "bytes": 29,
+    "sha256": "8a7704aad8738f68b57f407fecd574ac761b0fb7408331179c8027003ea98943",
+    "equalsFixture": true
+  },
+  "exitCode": 0
+}
