@@ -21,6 +21,7 @@ type Active = {
   hook: Hook;
   result?: Hook;
   grants: CurrentGrants;
+  generation: string;
   sent?: boolean;
 };
 type Observation = { eventId: string; sender: string; text: string; at: number };
@@ -131,11 +132,11 @@ export class Worker {
   private async live(f: Feed, e: Input) {
     return !!(await this.refresh(f, e));
   }
-  private rotate({ input, feed, hook }: Active) {
+  private rotate({ input, feed, hook, generation }: Active) {
     const prior = this.rotating.get(input.eventId);
     if (prior) return prior;
     const work = this.manager
-      .rotateCurrent(input, hook, () => this.live(feed, input))
+      .rotateCurrent(input, hook, () => this.live(feed, input), generation)
       .finally(() => this.rotating.delete(input.eventId));
     this.rotating.set(input.eventId, work);
     return work;
@@ -233,7 +234,8 @@ export class Worker {
     check(
       this.active.get(input.eventId) === a &&
         this.hooks.matches(hook) &&
-        this.manager.candidate(input).id === hook.id,
+        this.manager.candidate(input).id === hook.id &&
+        a.generation === this.manager.rotationGrant(input, hook),
       "no_current_input",
     );
     return {
@@ -269,7 +271,15 @@ export class Worker {
     try {
       const h = this.manager.candidate(e);
       if (h.on !== feed.match) return;
-      const next = await this.rotate({ input: e, feed, hook: h, grants: new CurrentGrants() });
+      const generation = this.manager.rotationGrant(e, h);
+      check(generation, "control_denied");
+      const next = await this.rotate({
+        input: e,
+        feed,
+        hook: h,
+        generation,
+        grants: new CurrentGrants(),
+      });
       this.record("rotated", next);
     } catch {
       this.hooks.refuseRotation(e.eventId);
@@ -326,8 +336,17 @@ export class Worker {
       delegation = this.delegation?.open(h, e, () => this.live(f, e));
       const refusal = this.delegation && !delegation ? unapprovedReport(e) : undefined;
       try {
-        if (!refusal && !delegation && this.manager.candidate(e).id === h.id)
-          this.active.set(e.eventId, { hook: h, feed: f, input: e, grants: new CurrentGrants() });
+        if (!refusal && !delegation && this.manager.candidate(e).id === h.id) {
+          const generation = this.manager.rotationGrant(e, h);
+          if (generation)
+            this.active.set(e.eventId, {
+              hook: h,
+              feed: f,
+              input: e,
+              generation,
+              grants: new CurrentGrants(),
+            });
+        }
       } catch {
         /* A normal Task needs no control grant. */
       }

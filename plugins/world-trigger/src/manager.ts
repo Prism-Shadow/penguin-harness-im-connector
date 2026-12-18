@@ -459,10 +459,20 @@ export class Manager {
     check(this.rotationGrant(input, h), "control_denied");
     return h;
   }
-  async rotateCurrent(input: Input, selected: Hook, admitted: () => Promise<boolean>) {
+  async rotateCurrent(
+    input: Input,
+    selected: Hook,
+    admitted: () => Promise<boolean>,
+    expected?: string,
+  ) {
     const permit = this.rotationGrant(input, selected);
-    check(permit, "control_denied");
-    if (selected.managedBy) await this.binding(selected);
+    check(permit && (!expected || permit === expected), "control_denied");
+    const verifySource = async () => {
+      if (permit !== "controller")
+        check((await this.binding(selected)).exclusive === true, "control_denied");
+      else if (selected.managedBy) await this.binding(selected);
+    };
+    await verifySource();
     const live = () => {
       const h = this.candidate(input);
       return (
@@ -477,7 +487,7 @@ export class Manager {
       selected.version,
       async (session) => {
         const id = await this.allocate(session);
-        if (selected.managedBy) await this.binding(selected);
+        await verifySource();
         check(await admitted(), "expired_event");
         return id;
       },
