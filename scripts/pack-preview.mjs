@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { verify } from './installation.mjs'
 import { bundleHost } from './bundle-host.mjs'
 import { desktopSdk } from './desktop-sdk.mjs'
+import { previewWeb } from './preview-web.mjs'
 import { inventory, verifyDesktop } from './desktop-integrity.mjs'
 import { entries, inspect, manifest } from './doctor.mjs'
 
@@ -23,7 +24,6 @@ const release = JSON.parse(readFileSync(join(plugin, manifest)))
 assert.deepEqual(release.build, installation.connector, 'plugin_build_mismatch')
 assert.equal(release.fingerprint, installation.fingerprint, 'plugin_fingerprint_mismatch')
 const web = 'packages/web/dist'
-assert.ok(lstatSync(join(penguin, web, 'index.html')).isFile(), 'missing_web_build')
 
 const tmp = mkdtempSync(join(dirname(dest), '.' + basename(dest) + '-'))
 function put(relative, body) {
@@ -32,27 +32,34 @@ function put(relative, body) {
   writeFileSync(file, body, { flag: 'wx' })
 }
 
-function resources(relative) {
-  const src = join(penguin, relative)
+// The trial web build goes directly into a fresh staging tree. Keep the
+// same type, path and size checks as for a prebuilt directory.
+const staged = join(tmp, 'penguin')
+function validateWeb(relative) {
+  const src = join(staged, relative)
   const stat = lstatSync(src)
   if (stat.isDirectory()) {
     for (const child of readdirSync(src).sort()) {
       assert.match(child, /^[@A-Za-z0-9_-][A-Za-z0-9._-]*$/)
       // The web editor ships declaration trees in two static asset folders.
       if (child === 'node_modules') assert.ok([web + '/types', web + '/workbench-runtime/types'].includes(relative))
-      resources(relative + '/' + child)
+      validateWeb(relative + '/' + child)
     }
   } else {
     assert.ok(stat.isFile() && stat.size < 16 * 1024 * 1024, 'invalid_web_entry')
     if (relative.includes('/node_modules/')) assert.match(basename(relative), /^(?:package\.json|licen[cs]e|.+\.d\.m?ts)$/i)
-    put('penguin/' + relative, readFileSync(src))
   }
 }
 
 await bundleHost(penguin, (file, data) => put('penguin/' + file, data), 'preview')
 await desktopSdk(root, put)
-resources(web)
-resources('assets/logo/penguinharness-icon-256.png')
+await previewWeb(penguin, join(staged, web))
+assert.ok(lstatSync(join(staged, web, 'index.html')).isFile(), 'missing_web_build')
+validateWeb(web)
+const icon = 'assets/logo/penguinharness-icon-256.png'
+const stat = lstatSync(join(penguin, icon))
+assert.ok(stat.isFile() && stat.size < 16 * 1024 * 1024, 'invalid_desktop_icon')
+put('penguin/' + icon, readFileSync(join(penguin, icon)))
 for (const file of [
   'account.mjs', 'admission.mjs', 'agent.mjs', 'catalog.mjs', 'check.mjs', 'continuity.mjs', 'controls.cjs',
   'desktop.cjs', 'host.mjs', 'instance.mjs', 'offline.mjs', 'open.ps1', 'panel.css',

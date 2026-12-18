@@ -14,6 +14,8 @@
 | World 和 Penguin | World 提供事件、读取和原事件操作。Penguin 管理 Session、Task 和工具审批 | [账号进程](../preview/account.mjs) · [任务执行](../plugins/world-trigger/src/worker.ts) |
 | 版本与部署 | 固定依赖和接口，独立检查插件。桌面使用另外的隔离数据目录 | [导出宿主](../scripts/pack-preview.mjs) · [Windows 打包](../scripts/pack-windows.mjs) |
 
+[试用窗口的编译适配](../scripts/preview-web.mjs)只在导出桌面包时生效。当前锁定的宿主没有自定义收件气泡的扩展点，构建时核对四处代码位置，缺失或重复就停止。它在内存中调整聊天显示、输入历史和停止后的编辑入口，保留上游检出、原始事件与工具审批。更换宿主版本时需重新核对。普通网页构建和独立插件不含这一层。
+
 同一批消息在三个位置的规则如下。
 
 - **私聊**只与原配对人对话。本人可直接发 `/new`。本地试聊使用独立 Agent，不能操作 QQ。
@@ -38,7 +40,7 @@
 
 ## 在本地复现
 
-先按 [README](../README.md) 和[插件导出步骤](INSTALL.md#维护者复现)生成联合目录和独立插件。额外构建 Web 资源，然后回到 Connector 仓库。以下示例使用 PowerShell。
+先按 [README](../README.md) 和[插件导出步骤](INSTALL.md#维护者复现)生成联合目录和独立插件。额外构建 Web 资源用于源码回归，然后回到 Connector 仓库。导出桌面包时会另外构建带 QQ 显示的试用界面。以下示例使用 PowerShell。
 
 ```powershell
 Push-Location ../im-preview/penguin
