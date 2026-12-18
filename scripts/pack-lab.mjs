@@ -130,6 +130,7 @@ for (const folder of [
 put(table, readFileSync(join(penguin, table)))
 put('LICENSE', readFileSync(join(penguin, 'LICENSE')))
 put('NOTICES.txt', notices(penguin, inputs))
+put('check.mjs', readFileSync(new URL('check-lab.mjs', import.meta.url)))
 for (const file of [
   'lifecycle.mjs',
   'archive.mjs',

@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import { execFile, spawn } from 'node:child_process'
 import {
   mkdir,
+  lstat,
   mkdtemp,
   readFile,
   rm,
@@ -18,12 +19,18 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
 import { archive } from './archive.mjs'
-import { inspect, running } from './doctor.mjs'
+import { digest, inspect, running } from './doctor.mjs'
 
-const [hostDir, source, alternate, ...extra] = process.argv.slice(2)
+const [hostDir, source, option, ...extra] = process.argv.slice(2)
+const supplied = option === '--archive'
+const alternate = supplied ? undefined : option
 assert.ok(
-  hostDir && source && !extra.length,
-  'lifecycle <penguin-workspace> <plugin-directory> [other-version]',
+  hostDir &&
+    source &&
+    (supplied
+      ? extra.length === 2 && /^[a-f0-9]{64}$/.test(extra[1])
+      : !extra.length),
+  'lifecycle <penguin-workspace> <plugin-directory> [other-version | --archive <file> <sha256>]',
 )
 const host = resolve(hostDir),
   bundle = resolve(source)
@@ -34,6 +41,13 @@ const other =
 if (other) assert.ok(other.name === info.name && other.version !== info.version)
 const server = join(host, 'packages/server/dist/index.js')
 const cli = join(host, 'packages/cli/dist/penguin.js')
+let provided
+if (supplied) {
+  const stat = await lstat(extra[0])
+  assert.ok(stat.isFile() && stat.size > 0 && stat.size <= 14 * 1024 * 1024)
+  provided = await readFile(extra[0])
+  assert.equal(digest(provided), extra[1], 'wrong archive')
+}
 const ports = new Set()
 while (ports.size < 3) {
   const probe = createServer()
@@ -392,7 +406,8 @@ try {
   await ready()
   await active(true)
   const file = join(work, 'connector.tgz')
-  const packed = archive(bundle, file)
+  if (provided) await writeFile(file, provided, { flag: 'wx' })
+  const packed = provided ? { sha256: digest(provided) } : archive(bundle, file)
   let fallback
   if (other) {
     stage = 'upgrade'
