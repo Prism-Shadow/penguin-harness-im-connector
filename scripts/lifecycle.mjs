@@ -17,6 +17,7 @@ import { join, resolve, dirname } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import assert from 'node:assert/strict'
+import { archive } from './archive.mjs'
 import { inspect } from './doctor.mjs'
 
 const [hostDir, source, alternate, ...extra] = process.argv.slice(2)
@@ -331,7 +332,9 @@ try {
   await quiet()
   await active(false)
   stage = 'reinstall'
-  await plugin('install', bundle)
+  const file = join(work, 'connector.tgz')
+  const packed = archive(bundle, file)
+  await plugin('install', file)
   await ready()
   await active(true)
   stage = 'unbind'
@@ -347,6 +350,7 @@ try {
     JSON.stringify({
       mode: 'isolated',
       version: info.version,
+      archive: packed.sha256,
       installs: 2,
       removals: 2,
       restarts: 3,
