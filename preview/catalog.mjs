@@ -1,0 +1,68 @@
+// The parent supplies only sources proven in this launch. Verify both the
+// user-facing path and the provider's immutable physical key before enrolling.
+const account = "qq1";
+const path = c => account + "/" + c.name;
+const expect = ok => { if (!ok) throw Error("unexpected_catalog") };
+
+export async function enroll(hook, channels, retired = []) {
+  const groups = channels.filter(c => c.kind === "group");
+  const dm = channels.find(c => c.kind === "private");
+  expect(channels.length === new Set(channels.map(c => c.key)).size);
+  expect(channels.length === new Set(channels.map(c => c.name)).size);
+  expect(channels.length === groups.length + Number(!!dm));
+  const planFor = () => hook({ op: "account.ls", account });
+  const validate = plan => {
+    expect(plan.account === account && plan.scopes.length === groups.length);
+    expect(groups.every(c => plan.scopes.some(s =>
+      s.scope === path(c) && s.key === c.key && s.reply && s.state !== "fixed")));
+    expect(!plan.rule || (plan.rule.name === account && plan.rule.back === "origin"));
+  };
+  validate(await planFor());
+  let current;
+  for (const row of await hook({ op: "ls" })) {
+    const channel = channels.find(c => c.key === row.key && path(c) === row.scope);
+    if (!channel || retired.includes(row.key)) {
+      await hook({ op: "rm", name: row.name, version: row.version });
+      continue;
+    }
+    expect(row.back === "origin" && !row.observe && channel.kind === row.kind);
+    if (channel === dm) {
+      expect(!current && row.name === dm.name && row.on === "message");
+      current = row;
+    } else expect(row.managedBy === account && row.on === "mention");
+  }
+  const plan = await planFor();
+  validate(plan);
+  if (plan.rule || groups.length) {
+    let rule = await hook({ op: "account.set", account, name: account, agent: plan.agent,
+      selection: plan.selection, version: plan.rule?.version, back: "origin" });
+    for (const entry of plan.scopes) {
+      if (entry.state === "paused") {
+        expect(retired.includes(entry.key));
+        rule = await hook({ op: "account.resume", name: account, key: entry.key, version: rule.version });
+      }
+    }
+  }
+  if (dm && !current) {
+    expect(!!dm.session);
+    await hook({ op: "set", name: dm.name, scope: { on: path(dm), key: dm.key },
+      session: dm.session, on: "message", back: "origin" });
+  }
+}
+
+export function describe(channels, rows) {
+  expect(rows.length <= channels.length);
+  for (const h of rows) {
+    const c = channels.find(x => x.key === h.key && path(x) === h.scope);
+    expect(c && c.kind === h.kind && h.back === "origin" && !h.observe);
+    expect(c.kind === "group" ? h.managedBy === account && h.on === "mention" :
+      h.on === "message" && h.name === c.name && !rows.some(x => x !== h && x.session === h.session));
+  }
+  return channels.map(c => {
+    const matches = rows.filter(h => h.key === c.key);
+    expect(matches.length === 1 || (!matches.length && c.kind === "group"));
+    const h = matches[0];
+    return { name: c.name, session: h?.session, version: h?.version, counts: h?.activity?.counts,
+      shared: !!h && rows.some(x => x !== h && x.session === h.session) };
+  });
+}

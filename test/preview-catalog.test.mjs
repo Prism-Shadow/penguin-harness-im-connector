@@ -1,0 +1,57 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { describe, enroll } from "../preview/catalog.mjs";
+
+const dm = { name: "dm", key: "private", kind: "private", session: "a" };
+const groups = ["four", "five"].map(name => ({ name, key: name + "Id", kind: "group" }));
+const channels = [dm, ...groups];
+const entries = groups.map(c => ({ scope: "qq1/" + c.name, key: c.key, state: "new", reply: true }));
+const account = { account: "qq1", agent: "ema", selection: "approved", scopes: entries };
+const row = c => ({ name: c.name, kind: c.kind, scope: "qq1/" + c.name, key: c.key,
+  session: c.session ?? "common", version: 2, back: "origin",
+  ...(c.kind === "group" ? { managedBy: "qq1", on: "mention" } : { on: "message" }) });
+
+test("enrollment pins physical keys and keeps DM out of account scope", async () => {
+  const edits = [];
+  await enroll(async p => {
+    if (p.op === "account.ls") return account;
+    if (p.op === "ls") return [];
+    edits.push(p);
+  }, channels);
+  assert.equal(edits.length, 2);
+  assert.equal(edits[0].op, "account.set");
+  assert.equal(edits[0].selection, account.selection);
+  assert.deepEqual(edits[1].scope, { on: "qq1/dm", key: "private" });
+  assert.equal(edits[1].on, "message");
+  assert.equal(edits[1].session, "a");
+  for (const scopes of [[...entries, { scope: "qq1/new" }], [entries[0]],
+    entries.map(r => ({ ...r, reply: false })), entries.map(r => ({ ...r, key: "different" }))]) {
+    await assert.rejects(enroll(async p => {
+      assert.equal(p.op, "account.ls");
+      return { ...account, scopes };
+    }, channels), /unexpected_catalog/);
+  }
+});
+
+test("a rapid remove and re-pair cannot revive an old conversation", async () => {
+  const edits = [];
+  await enroll(async p => {
+    if (p.op === "account.ls") return { ...account, rule: { name: "qq1", back: "origin", version: 7 },
+      scopes: entries.map((r, i) => ({ ...r, state: edits.length && !i ? "paused" : "managed" })) };
+    if (p.op === "ls") return channels.map(row);
+    edits.push(p);
+    return { version: 8 };
+  }, channels, [groups[0].key]);
+  assert.deepEqual(edits.map(p => p.op), ["rm", "account.set", "account.resume"]);
+  assert.equal(edits[0].name, "four");
+  assert.equal(edits[2].version, 8);
+  assert.equal(edits[2].key, groups[0].key);
+});
+
+test("preview recognizes a shared group session but rejects any DM overlap", () => {
+  const rows = channels.map(row);
+  assert.deepEqual(describe(channels, rows).map(r => r.shared), [false, true, true]);
+  assert.equal(describe(channels, rows.slice(0, 1))[2].session, undefined);
+  rows[0].session = rows[1].session;
+  assert.throws(() => describe(channels, rows), /unexpected_catalog/);
+});
