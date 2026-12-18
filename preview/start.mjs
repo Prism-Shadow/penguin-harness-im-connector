@@ -8,6 +8,7 @@ import { penguin, load, safeEnv } from "./penguin.mjs";
 import { switchboard } from "./switchboard.mjs";
 import { places } from "./admission.mjs";
 import { localSession } from "./profile.mjs";
+import { singleAccount } from "./instance.mjs";
 import { inspect } from "../scripts/doctor.mjs";
 
 const [build, plugin, dir, electron, flag, data, ...extra] = process.argv.slice(2);
@@ -16,7 +17,7 @@ if (!(build && plugin && dir && electron && flag === "--allow-qq-and-model" && d
 const joint = resolve(build), source = resolve(data), root = resolve(dir);
 const packages = join(joint, "penguin/packages");
 const desktop = join(dirname(fileURLToPath(import.meta.url)), "desktop.cjs");
-let pg, board, connection, ui, timer, finish;
+let pg, board, connection, ui, timer, finish, release;
 const ended = new Promise(resolve => { finish = resolve });
 for (const sig of ["SIGINT", "SIGTERM"]) process.once(sig, () => finish());
 function post(p) { if (ui?.connected) ui.send(p, () => {}) }
@@ -34,6 +35,8 @@ async function run() {
       throw Error("account_missing");
     account = { appId, appSecret };
   } finally { db.close() }
+  release = await singleAccount(account.appId, () => post({ type: "focus" }));
+  if (!release) return log("already_running");
   const portable = resolve(plugin);
   inspect(portable, join(packages, "server/src/ifaces.json"));
   const stamp = JSON.parse(await readFile(join(portable, "connector.json"), "utf8"));
@@ -106,5 +109,6 @@ try { await run() } catch (e) {
   if (ui?.connected) ui.disconnect();
   await board?.close();
   await pg?.close();
+  await release?.();
   log("stopped");
 }

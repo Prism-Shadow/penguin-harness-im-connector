@@ -59,7 +59,13 @@ async function start() {
     tell("quit");
     app.quit();
   });
-  app.on("second-instance", () => { win.restore(); win.show(); win.focus() });
+  const focusWindow = () => {
+    if (win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  };
+  app.on("second-instance", focusWindow);
   const page = join(__dirname, "panel.html");
   ipcMain.on("qq-preview", (e, cmd, name, ticket) => {
     if (e.sender !== win.webContents || e.senderFrame !== win.webContents.mainFrame ||
@@ -89,7 +95,8 @@ async function start() {
         await open(p.session);
         win.show();
         tell("mounted");
-      } else if (p.type === "code") {
+      } else if (p.type === "focus" && origin) focusWindow();
+      else if (p.type === "code") {
         clipboard.writeText(p.command);
         show({ type: "copied", name: p.name, role: p.command.startsWith("/pair ") });
       } else if (p.type === "open") await open(p.session);
