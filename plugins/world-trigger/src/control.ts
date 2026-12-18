@@ -6,6 +6,8 @@ import type { Worker } from "./worker.js";
 import type { AccountEdit } from "./accounts.js";
 
 export type Request =
+  | { op: "artifact.ls" }
+  | ({ op: "artifact.approve" } & import("./delegation.js").FileSelection)
   | { op: "binding.health" }
   | ({ op: "identity.begin" } & PairRequest)
   | { op: "identity.ls" | "identity.pending" }
@@ -108,6 +110,14 @@ export function controls(
         "unexpected_option",
       );
     switch (p.op) {
+      case "artifact.ls":
+        only();
+        check(worker.delegation, "delegation_disabled");
+        return worker.delegation.pending();
+      case "artifact.approve":
+        only("event", "name", "version", "sender", "path");
+        check(worker.delegation, "delegation_disabled");
+        return worker.delegation.approveFile(p);
       case "binding.health":
         only();
         return worker.recovery();
@@ -231,7 +241,9 @@ export function controls(
       if (!tool)
         check(
           (typeof input?.op === "string" &&
-            (input.op.startsWith("identity.") || input.op === "binding.health")) === owner,
+            (input.op.startsWith("identity.") ||
+              input.op.startsWith("artifact.") ||
+              input.op === "binding.health")) === owner,
           "unknown_operation",
         );
       if (!tool)
@@ -286,7 +298,9 @@ export async function request(
         input.markdown !== undefined ||
         input.split !== undefined));
   const path =
-    input.op.startsWith("identity.") || input.op === "binding.health"
+    input.op.startsWith("identity.") ||
+    input.op.startsWith("artifact.") ||
+    input.op === "binding.health"
       ? "/v4/hook"
       : input.op.startsWith("account.")
         ? "/v3/hook"
