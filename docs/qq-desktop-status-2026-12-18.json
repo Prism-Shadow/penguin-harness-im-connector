@@ -1,0 +1,163 @@
+{
+  "date": "2026-12-18",
+  "timezone": "Asia/Shanghai",
+  "target": "windows-x64",
+  "desktopCommit": "9269787c7905e819f24564edc9e15014f4be888a280411893c990764dd58ade0",
+  "pluginCommit": "05bbe2b6da7fdafc8bcfd0021d5b19029eaba1a1d69036050e169fb86ea0cdd3",
+  "world": "0b52f3b1799b03d55042660bf84ef291d52e283d",
+  "previousBuild": "qq-desktop-rotate-2026-12-18.json",
+  "node": "26.7.0",
+  "electron": "43.8.3",
+  "plugin": "0.1.0-connector.g05bbe2b6da7f.pbaa6bc9bc5e0",
+  "distribution": {
+    "fingerprint": "5ed3620d28c95c4000168dbac7a6e5c17dece2c8684ab99b043df046ae5cbdff",
+    "pluginArchiveSHA256": "fd6cf0bd665db8d1b5b26a4e4c5116e855e611fdf7a678424ead74ceab6b10aa",
+    "runtimeFiles": 922,
+    "binaryAndReceiptFiles": 78,
+    "archiveFilesCompared": 1005,
+    "archiveSHA256": "b11d358885ae2eaae52c8894282727ffe85c54e678f2198cbdb9747a8c929086",
+    "archiveBytes": 226539581
+  },
+  "local": {
+    "connectorTests": 55,
+    "triggerTests": 171,
+    "triggerFiles": 35,
+    "worldTestsAtPinnedCommit": 107,
+    "loopbackCases": 12,
+    "loopbackChecks": 43,
+    "archiveInstall": {
+      "installs": 2,
+      "removals": 2,
+      "restarts": 5,
+      "registeredTools": 7,
+      "unboundEvent": "denied",
+      "workerRecovery": "confirmed"
+    },
+    "twoVersions": {
+      "installs": 4,
+      "removals": 4,
+      "restarts": 7,
+      "upgrade": true,
+      "rollback": true,
+      "changesRequiredRestart": 2
+    }
+  },
+  "simulatedQQ": {
+    "sendsToQQ": 0,
+    "offline": {
+      "matched": 17,
+      "relayPassed": 7,
+      "reopenStages": 5
+    },
+    "onlineModel": {
+      "model": "gemini-4-argon",
+      "matched": 17,
+      "relayPassed": 7,
+      "reopenStages": 9,
+      "intentProbes": [
+        "negation",
+        "usage",
+        "reported",
+        "topic"
+      ]
+    }
+  },
+  "live": {
+    "time": [
+      "20:18",
+      "20:28"
+    ],
+    "gateway": "QQ",
+    "model": "gemini-4-argon",
+    "accounts": 3,
+    "groupMode": "mention",
+    "pairedAtLaunch": 0,
+    "pairedAtCheck": 3,
+    "scopeOrder": [
+      "dm",
+      "four",
+      "five"
+    ],
+    "priorPrivateProbe": "unknown",
+    "versionsBefore": [
+      1,
+      1,
+      1
+    ],
+    "steps": [
+      {
+        "scope": "dm",
+        "actor": "paired",
+        "mode": "command",
+        "result": "completed",
+        "version": 2
+      },
+      {
+        "scope": "four",
+        "actor": "member",
+        "mode": "command",
+        "result": "refused",
+        "version": 1,
+        "notice": "refused"
+      },
+      {
+        "scope": "four",
+        "actor": "paired",
+        "mode": "natural_language",
+        "approval": "allow",
+        "result": "completed",
+        "version": 2,
+        "notice": "pending_view"
+      },
+      {
+        "scope": "four",
+        "actor": "paired_after_revocation",
+        "mode": "command",
+        "result": "refused",
+        "version": 2,
+        "notice": "refused"
+      },
+      {
+        "scope": "four",
+        "actor": "paired_after_regrant",
+        "mode": "command",
+        "result": "completed",
+        "version": 3,
+        "notice": "pending_view"
+      }
+    ],
+    "refusalDuringReauthorization": {
+      "identityVerified": "still_visible",
+      "desktopApproval": "cleared",
+      "unrelatedPrivateNotice": "preserved"
+    },
+    "commandTasks": 0,
+    "commandReplies": 0,
+    "controlsInModelTurns": false,
+    "versionsAtEnd": [
+      2,
+      3,
+      1
+    ],
+    "completedTasks": [
+      1,
+      2,
+      1
+    ],
+    "confirmedReplies": [
+      1,
+      1,
+      1
+    ],
+    "oldReplySuppressed": [
+      0,
+      1,
+      0
+    ],
+    "distinctSessionsAtEnd": 3,
+    "temporaryGrantsAtEnd": 0,
+    "sharingRetestedOnThisBuild": false,
+    "changedQQPlatformSettings": false,
+    "recordedVoiceTest": false
+  }
+}
