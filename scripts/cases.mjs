@@ -15,6 +15,7 @@ export const cases = {
     'trigger/preflight',
     'receiver/qq',
     'receiver/hook-host',
+    'receiver/hook-reload',
   ],
   Q02: [
     '首次分配和账号隔离',

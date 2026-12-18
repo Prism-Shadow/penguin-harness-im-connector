@@ -138,6 +138,7 @@ test('failed assertions stay local, and passing sibling files remain identifiabl
 
 test('case output includes the worker race and the underlying QQ transport checks', () => {
   for (const [id, key] of [
+    ['Q01', 'receiver/hook-reload'],
     ['Q03', 'messaging/qq-permission-events'],
     ['Q04', 'trigger/worker'],
     ['Q05', 'receiver/field-model'],
