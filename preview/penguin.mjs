@@ -18,7 +18,7 @@ export const safeEnv = () => Object.fromEntries(
 const secret = () => randomBytes(32).toString("hex");
 export const load = (dir, file) => import(pathToFileURL(join(dir, file)).href);
 
-async function freePort() {
+export async function freePort() {
   const p = createServer().listen(0, "127.0.0.1");
   await once(p, "listening");
   const n = p.address().port;

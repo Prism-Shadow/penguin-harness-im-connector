@@ -9,7 +9,7 @@ export function launch(pg, init, receive, fail) {
   const child = fork(new URL("./account.mjs", import.meta.url), [], {
     stdio: ["ignore", "ignore", "ignore", "ipc"],
     env: { ...safeEnv(), HOME: pg.fields.home, USERPROFILE: pg.fields.home },
-    execArgv: ["--import", pg.loader], windowsHide: true, cwd: pg.fields.workspace,
+    execArgv: [], windowsHide: true, cwd: pg.fields.workspace,
   });
   const closed = once(child, "close").catch(() => {});
   const requests = new Map();

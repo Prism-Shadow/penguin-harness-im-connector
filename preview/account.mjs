@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { enroll, describe } from "./catalog.mjs";
 import { roles } from "./roles.mjs";
 import { checkReview } from "./review.mjs";
+import { host } from "./host.mjs";
 
 const send = p => { if (process.connected) process.send(p, () => {}) };
 const load = (dir, file) => import(pathToFileURL(join(dir, file)).href);
@@ -50,10 +51,8 @@ function reply(id, text, review) {
 async function run({ joint, home, appId, channels, retired, workspace, agentId, agentEnv, projectId, db, port, portable }) {
   const world = join(joint, "receiver/runtime/node_modules/world");
   const { invokeHost } = await load(world, "src/hook.mjs");
-  const { host } = await load(joint, "penguin/plugins/world-receiver/test/qq-host.mjs");
   const owner = { WORLD_HOOK_PORT: agentEnv.WORLD_HOOK_PORT, WORLD_HOOK_TOKEN: randomBytes(32).toString("hex") };
   Object.assign(process.env, agentEnv, owner, { PENGUIN_HOME: home, PORT: String(port), PENGUIN_IM_DELEGATED: "1",
-    WORLD_TEST_PORTABLE: portable,
     PENGUIN_WORLD_HOOK: JSON.stringify({ projectId, agentId, workspace, db }) });
   const catalog = channels.map(({ name, kind, peer, sender }) => ({
     name, kind, peer, reply: { subscription: name, consumer: "penguin" },
@@ -62,7 +61,7 @@ async function run({ joint, home, appId, channels, retired, workspace, agentId, 
   }));
   stage = "receiver";
   if (stopping) return;
-  await host(world, { appId, alias: "qq1", channels: catalog }, async ({ receiver, call }) => {
+  await host(joint, portable, { appId, alias: "qq1", channels: catalog }, async ({ receiver, pending }) => {
     let input;
     const link = await receiver.open(appId, async observer => {
       input = observer;
@@ -122,7 +121,7 @@ async function run({ joint, home, appId, channels, retired, workspace, agentId, 
         deliver = undefined;
         try {
           while (!stopping) {
-            const inboxes = await Promise.all(catalog.map(c => call("inbox.pending", c.reply)));
+            const inboxes = await Promise.all(catalog.map(c => pending(c.reply)));
             if (inboxes.every(items => items.length === 0)) break;
             await delay(160);
           }
