@@ -544,9 +544,25 @@ export class Worker {
             this.report("allocation_unconfirmed", slot);
           }
         }
+        const activeHooks = this.hooks
+          .list()
+          .filter((h) => h.key === f.key && h.on === f.match && admitted(h, e));
+        if (activeHooks.length) {
+          this.hooks.history.record({
+            scopeKey: f.key,
+            eventId: e.eventId,
+            platform: e.platform ?? "unknown",
+            kind: e.kind === "private" ? "private" : "group",
+            sender: e.sender,
+            text: e.text,
+            media: e.media,
+            mentioned: e.mentioned,
+            receivedAt: this.now(),
+            control: e.control,
+          });
+        }
         const tasks: Promise<void>[] = [];
-        for (const h of this.hooks.list()) {
-          if (h.key !== f.key || h.on !== f.match || !admitted(h, e)) continue;
+        for (const h of activeHooks) {
           if (h.observe) this.remember(h, e);
           else tasks.push(this.task(h, f, e));
         }

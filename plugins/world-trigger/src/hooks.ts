@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { Artifacts } from "./artifacts.js";
 import { IdentityStore } from "./identity.js";
+import { LocalHistoryStore } from "./local-history.js";
 import {
   initRecovery,
   recordReceipt,
@@ -57,6 +58,7 @@ function valid(spec: HookInput) {
 export class Hooks {
   readonly accounts: Accounts;
   readonly identity: IdentityStore;
+  readonly history: LocalHistoryStore;
   private readonly db: DatabaseSync;
   constructor(file: string, project: string) {
     identifier(project);
@@ -113,6 +115,9 @@ export class Hooks {
         retire: (generation) => this.retire(generation),
         list: () => this.list(),
         get: (name) => this.get(name),
+        transaction: (fn) => this.change(fn),
+      });
+      this.history = new LocalHistoryStore(this.db, {
         transaction: (fn) => this.change(fn),
       });
       // A database upgraded after revocation may already contain orphaned
@@ -429,6 +434,9 @@ export class Hooks {
   private erase(hook: Hook) {
     this.disconnect(hook);
     this.db.prepare("DELETE FROM hooks WHERE id=?").run(hook.id);
+    if (!this.db.prepare("SELECT 1 FROM hooks WHERE source=? LIMIT 1").get(hook.key)) {
+      this.history.purgeLocalHistory(hook.key, { resetPolicy: true });
+    }
   }
   remove(name: string, version: number) {
     return this.change(() => {

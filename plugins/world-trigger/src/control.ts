@@ -9,6 +9,16 @@ export type Request =
   | { op: "artifact.ls" }
   | ({ op: "artifact.approve" } & import("./delegation.js").FileSelection)
   | { op: "binding.health" }
+  | { op: "history.policy.get"; scopeKey: string }
+  | {
+      op: "history.policy.set";
+      scopeKey: string;
+      retain: boolean;
+      maxMessages?: number;
+      ttlMs?: number;
+    }
+  | { op: "history.query"; scopeKey: string; limit?: number; sinceMs?: number }
+  | { op: "history.purge"; scopeKey: string; resetPolicy?: boolean }
   | ({ op: "identity.begin" } & PairRequest)
   | { op: "identity.ls" | "identity.pending" }
   | { op: "identity.confirm"; id: string; sender: string }
@@ -135,6 +145,32 @@ export function controls(
       case "binding.health":
         only();
         return workerVersion ? { ...(await worker.health()), workerVersion } : worker.health();
+      case "history.policy.get":
+        only("scopeKey");
+        return manager.hooks.history.getPolicy(p.scopeKey);
+      case "history.policy.set":
+        only("scopeKey", "retain", "maxMessages", "ttlMs");
+        return manager.hooks.history.setPolicy(p.scopeKey, {
+          retain: p.retain,
+          maxMessages: p.maxMessages,
+          ttlMs: p.ttlMs,
+        });
+      case "history.query":
+        only("scopeKey", "limit", "sinceMs");
+        return manager.hooks.history.queryLocalHistory({
+          scopeKey: p.scopeKey,
+          limit: p.limit,
+          sinceMs: p.sinceMs,
+        });
+      case "history.purge":
+        only("scopeKey", "resetPolicy");
+        check(
+          p.resetPolicy === undefined || typeof p.resetPolicy === "boolean",
+          "invalid_reset_policy",
+        );
+        return manager.hooks.history.purgeLocalHistory(p.scopeKey, {
+          resetPolicy: p.resetPolicy === true,
+        });
       case "identity.begin":
         only("name", "role", "targets", "version", "sender");
         return manager.beginPair(p);
@@ -257,6 +293,7 @@ export function controls(
           (typeof input?.op === "string" &&
             (input.op.startsWith("identity.") ||
               input.op.startsWith("artifact.") ||
+              input.op.startsWith("history.") ||
               input.op === "binding.health")) === owner,
           "unknown_operation",
         );
@@ -314,6 +351,7 @@ export async function request(
   const path =
     input.op.startsWith("identity.") ||
     input.op.startsWith("artifact.") ||
+    input.op.startsWith("history.") ||
     input.op === "binding.health"
       ? "/v4/hook"
       : input.op.startsWith("account.")
