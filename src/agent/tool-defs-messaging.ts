@@ -6,15 +6,17 @@
  * - world_relay_session
  * - world_stop_turn
  *
- * Strict DAG rule: MUST NOT import `../world-agent-tools.js`, `./tool-defs-write.js`,
+ * Strict DAG rule: MUST NOT import `./index.js`, `./tool-defs-write.js`,
  * `./tool-defs-read.js`, or `./tool-defs-control.js`.
  */
 import type { BuiltinTool, HostToolContext } from "@prismshadow/penguin-core";
-import type { WorldQuestionOption } from "../shared/vocabulary.js";
+import type { WorldQuestionOption, WorldSessionTriggerOrigin } from "../shared/vocabulary.js";
 import {
   asNonEmptyString,
   emitJsonResult,
   extractErrorInfo,
+  failFatal,
+  failUnresolvedScope,
   parseScopeFallback,
   READ_ONLY_WORLD_ACTIONS,
   resolveScopeTarget,
@@ -30,14 +32,110 @@ export interface MessagingWorldAgentTools {
   stopTurnTool: BuiltinTool;
 }
 
-export function createMessagingWorldAgentTools(
+function resolveActorLabel(trigger: WorldSessionTriggerOrigin, ctx: HostToolContext): string {
+  return (
+    trigger.senderLabel ||
+    trigger.senderId ||
+    (ctx.agentId ? `agent:${ctx.agentId}` : ctx.sessionId ? `session:${ctx.sessionId}` : "agent")
+  );
+}
+
+type AskOptionValidation =
+  | { ok: true; options: WorldQuestionOption[] }
+  | { ok: false; code: string; reason: string };
+
+function normalizeAskOptions(rawOptions: unknown): AskOptionValidation {
+  if (!Array.isArray(rawOptions) || rawOptions.length < 2 || rawOptions.length > 4) {
+    return { ok: false, code: "invalid_options", reason: "参数 options 必须为包含 2 至 4 个选项的数组。" };
+  }
+  const normalized: WorldQuestionOption[] = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < rawOptions.length; i += 1) {
+    const item = rawOptions[i];
+    let id: string;
+    let label: string | undefined;
+    let description: string | undefined;
+    if (typeof item === "string") {
+      label = asNonEmptyString(item);
+      id = `opt_${i + 1}`;
+    } else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const obj = item as Record<string, unknown>;
+      label = asNonEmptyString(obj["label"]);
+      id = asNonEmptyString(obj["id"]) ?? `opt_${i + 1}`;
+      description = asNonEmptyString(obj["description"]);
+    } else {
+      return {
+        ok: false,
+        code: "invalid_option_item",
+        reason: `第 ${i + 1} 个选项格式无效，必须为非空字符串或包含 label 的对象。`,
+      };
+    }
+    if (!label) {
+      return { ok: false, code: "invalid_option_label", reason: `第 ${i + 1} 个选项缺少非空文本（label）。` };
+    }
+    if (seenIds.has(id)) id = `${id}_${i + 1}`;
+    seenIds.add(id);
+    normalized.push({ id, label, ...(description ? { description } : {}) });
+  }
+  return { ok: true, options: normalized };
+}
+
+type AskParamsValidation =
+  | {
+      ok: true;
+      scopeKey: string;
+      question: string;
+      options: WorldQuestionOption[];
+      timeoutSec: number;
+      allowedSenderIds?: string[];
+    }
+  | { ok: false; code: string; reason: string };
+
+function validateAskUserArgs(args: Record<string, unknown>): AskParamsValidation {
+  const scopeKey = asNonEmptyString(args["scope_key"]) ?? asNonEmptyString(args["scopeKey"]);
+  const question = asNonEmptyString(args["question"]);
+  if (!scopeKey) return { ok: false, code: "missing_scope_key", reason: "缺少必填参数 scope_key。" };
+  if (!question) return { ok: false, code: "missing_question", reason: "缺少必填参数 question。" };
+
+  const optResult = normalizeAskOptions(args["options"]);
+  if (!optResult.ok) return optResult;
+
+  const rawTimeout = args["timeout_sec"] ?? args["timeoutSec"];
+  let timeoutSec = 600;
+  if (rawTimeout !== undefined) {
+    if (typeof rawTimeout !== "number" || !Number.isFinite(rawTimeout) || rawTimeout < 10) {
+      return { ok: false, code: "invalid_timeout_sec", reason: "参数 timeout_sec 必须为不小于 10 的数字。" };
+    }
+    timeoutSec = Math.min(86400, Math.floor(rawTimeout));
+  }
+
+  const rawAllowed = args["allowed_sender_ids"] ?? args["allowedSenderIds"];
+  let allowedSenderIds: string[] | undefined;
+  if (rawAllowed !== undefined) {
+    if (!Array.isArray(rawAllowed)) {
+      return { ok: false, code: "invalid_allowed_sender_ids", reason: "参数 allowed_sender_ids 必须为字符串数组。" };
+    }
+    const cleaned = rawAllowed.map((s) => asNonEmptyString(s)).filter((s): s is string => Boolean(s));
+    if (cleaned.length > 0) allowedSenderIds = cleaned;
+  }
+
+  return {
+    ok: true,
+    scopeKey,
+    question,
+    options: optResult.options,
+    timeoutSec,
+    ...(allowedSenderIds ? { allowedSenderIds } : {}),
+  };
+}
+
+/** Builds the `world_send_message` Active Push tool. */
+export function buildSendMessageTool(
   deps: WorldAgentToolsDeps,
   ctx: HostToolContext,
-): MessagingWorldAgentTools {
+): BuiltinTool {
   const { worldState, controller } = deps;
-
-  // 6. world_send_message (permission: "rw")
-  const sendMessageTool: BuiltinTool = {
+  return {
     name: "world_send_message",
     definition: {
       name: "world_send_message",
@@ -49,22 +147,15 @@ export function createMessagingWorldAgentTools(
         type: "object",
         required: ["text"],
         properties: {
-          text: {
-            type: "string",
-            description: "Message text to send / 要发送的文本内容",
-          },
+          text: { type: "string", description: "Message text to send / 要发送的文本内容" },
           scopeKey: {
             type: "string",
             description: "Target scopeKey (optional; auto-resolves from current session if omitted)",
           },
-          chatLabel: {
-            type: "string",
-            description: "Target chat/group name (optional)",
-          },
+          chatLabel: { type: "string", description: "Target chat/group name (optional)" },
           markdown: {
             type: "boolean",
-            description:
-              "Whether to render Markdown when supported by the target platform (optional)",
+            description: "Whether to render Markdown when supported by the target platform (optional)",
           },
           replyToMessageId: {
             type: "string",
@@ -88,38 +179,17 @@ export function createMessagingWorldAgentTools(
       }
 
       const text = asNonEmptyString(args["text"]);
-      if (!text) {
-        return yield* emitJsonResult(
-          execCtx,
-          {
-            ok: false,
-            code: "invalid_text",
-            reason: "参数 text 必须为非空字符串。",
-          },
-          "fatal",
-        );
-      }
+      if (!text) return yield* failFatal(execCtx, "invalid_text", "参数 text 必须为非空字符串。");
 
       const resolved = resolveScopeTarget(
-        {
-          scopeKey: asNonEmptyString(args["scopeKey"]),
-          chatLabel: asNonEmptyString(args["chatLabel"]),
-        },
+        { scopeKey: asNonEmptyString(args["scopeKey"]), chatLabel: asNonEmptyString(args["chatLabel"]) },
         worldState,
         ctx.sessionId,
       );
-      if (!resolved.ok) {
-        return yield* emitJsonResult(execCtx, {
-          ok: false,
-          code: resolved.code,
-          reason: resolved.reason,
-          availableScopes: resolved.availableScopes,
-        });
-      }
+      if (!resolved.ok) return yield* failUnresolvedScope(execCtx, resolved);
 
       const markdown = typeof args["markdown"] === "boolean" ? args["markdown"] : undefined;
       const replyToMessageId = asNonEmptyString(args["replyToMessageId"]);
-
       try {
         const result = await controller.sendProactiveMessage({
           scopeKey: resolved.target.scopeKey,
@@ -150,9 +220,15 @@ export function createMessagingWorldAgentTools(
       }
     },
   };
+}
 
-  // 8. world_call_action (permission: "rw")
-  const callActionTool: BuiltinTool = {
+/** Builds the `world_call_action` manifest-declared platform action tool. */
+export function buildCallActionTool(
+  deps: WorldAgentToolsDeps,
+  ctx: HostToolContext,
+): BuiltinTool {
+  const { worldState, controller } = deps;
+  return {
     name: "world_call_action",
     definition: {
       name: "world_call_action",
@@ -168,19 +244,13 @@ export function createMessagingWorldAgentTools(
             type: "string",
             description: "Target scopeKey (optional; auto-resolves from current session if omitted)",
           },
-          chatLabel: {
-            type: "string",
-            description: "Target chat/group name to match (optional)",
-          },
+          chatLabel: { type: "string", description: "Target chat/group name to match (optional)" },
           action: {
             type: "string",
             description:
               "Manifest-declared action name (e.g. qq.group.state, reaction.add, feishu.card.update, telegram.topic.create)",
           },
-          args: {
-            type: "object",
-            description: "Optional action-specific arguments object / 动作参数",
-          },
+          args: { type: "object", description: "Optional action-specific arguments object / 动作参数" },
           eventId: {
             type: "string",
             description:
@@ -192,17 +262,7 @@ export function createMessagingWorldAgentTools(
     },
     async *execute(args, execCtx) {
       const action = asNonEmptyString(args["action"]);
-      if (!action) {
-        return yield* emitJsonResult(
-          execCtx,
-          {
-            ok: false,
-            code: "invalid_action",
-            reason: "参数 action 必须为非空字符串。",
-          },
-          "fatal",
-        );
-      }
+      if (!action) return yield* failFatal(execCtx, "invalid_action", "参数 action 必须为非空字符串。");
 
       const trigger = resolveTriggerOrigin(controller, ctx.sessionId);
       if (trigger.tier === "untrusted_member" && !READ_ONLY_WORLD_ACTIONS.has(action)) {
@@ -232,21 +292,11 @@ export function createMessagingWorldAgentTools(
       }
 
       const resolved = resolveScopeTarget(
-        {
-          scopeKey: asNonEmptyString(args["scopeKey"]),
-          chatLabel: asNonEmptyString(args["chatLabel"]),
-        },
+        { scopeKey: asNonEmptyString(args["scopeKey"]), chatLabel: asNonEmptyString(args["chatLabel"]) },
         worldState,
         ctx.sessionId,
       );
-      if (!resolved.ok) {
-        return yield* emitJsonResult(execCtx, {
-          ok: false,
-          code: resolved.code,
-          reason: resolved.reason,
-          availableScopes: resolved.availableScopes,
-        });
-      }
+      if (!resolved.ok) return yield* failUnresolvedScope(execCtx, resolved);
 
       const rawActionArgs = args["args"];
       const actionArgs =
@@ -287,9 +337,12 @@ export function createMessagingWorldAgentTools(
       }
     },
   };
+}
 
-  // 16. world_ask_user (permission: "rw"; untrusted_member limited to own scopeKey)
-  const askUserTool: BuiltinTool = {
+/** Builds the `world_ask_user` interactive 2-4 choice card tool. */
+export function buildAskUserTool(deps: WorldAgentToolsDeps, ctx: HostToolContext): BuiltinTool {
+  const { controller } = deps;
+  return {
     name: "world_ask_user",
     definition: {
       name: "world_ask_user",
@@ -301,10 +354,7 @@ export function createMessagingWorldAgentTools(
         type: "object",
         required: ["scope_key", "question", "options"],
         properties: {
-          scope_key: {
-            type: "string",
-            description: "Target World scopeKey / 目标聊天空间 scopeKey",
-          },
+          scope_key: { type: "string", description: "Target World scopeKey / 目标聊天空间 scopeKey" },
           question: {
             type: "string",
             description: "Question prompt displayed on the card / 展示在提问卡上的问题正文",
@@ -348,143 +398,20 @@ export function createMessagingWorldAgentTools(
       },
     },
     async *execute(args, execCtx) {
-      const scopeKey = asNonEmptyString(args["scope_key"]) ?? asNonEmptyString(args["scopeKey"]);
-      const question = asNonEmptyString(args["question"]);
-      if (!scopeKey) {
-        return yield* emitJsonResult(
-          execCtx,
-          {
-            ok: false,
-            code: "missing_scope_key",
-            reason: "缺少必填参数 scope_key。",
-          },
-          "fatal",
-        );
-      }
-      if (!question) {
-        return yield* emitJsonResult(
-          execCtx,
-          {
-            ok: false,
-            code: "missing_question",
-            reason: "缺少必填参数 question。",
-          },
-          "fatal",
-        );
-      }
+      const parsed = validateAskUserArgs(args);
+      if (!parsed.ok) return yield* failFatal(execCtx, parsed.code, parsed.reason);
 
-      const rawOptions = args["options"];
-      if (!Array.isArray(rawOptions) || rawOptions.length < 2 || rawOptions.length > 4) {
-        return yield* emitJsonResult(
-          execCtx,
-          {
-            ok: false,
-            code: "invalid_options",
-            reason: "参数 options 必须为包含 2 至 4 个选项的数组。",
-          },
-          "fatal",
-        );
-      }
-
-      const normalizedOptions: WorldQuestionOption[] = [];
-      const seenOptionIds = new Set<string>();
-      for (let i = 0; i < rawOptions.length; i += 1) {
-        const item = rawOptions[i];
-        let id: string;
-        let label: string | undefined;
-        let description: string | undefined;
-        if (typeof item === "string") {
-          label = asNonEmptyString(item);
-          id = `opt_${i + 1}`;
-        } else if (item && typeof item === "object" && !Array.isArray(item)) {
-          const obj = item as Record<string, unknown>;
-          label = asNonEmptyString(obj["label"]);
-          id = asNonEmptyString(obj["id"]) ?? `opt_${i + 1}`;
-          description = asNonEmptyString(obj["description"]);
-        } else {
-          return yield* emitJsonResult(
-            execCtx,
-            {
-              ok: false,
-              code: "invalid_option_item",
-              reason: `第 ${i + 1} 个选项格式无效，必须为非空字符串或包含 label 的对象。`,
-            },
-            "fatal",
-          );
-        }
-        if (!label) {
-          return yield* emitJsonResult(
-            execCtx,
-            {
-              ok: false,
-              code: "invalid_option_label",
-              reason: `第 ${i + 1} 个选项缺少非空文本（label）。`,
-            },
-            "fatal",
-          );
-        }
-        if (seenOptionIds.has(id)) {
-          id = `${id}_${i + 1}`;
-        }
-        seenOptionIds.add(id);
-        normalizedOptions.push({
-          id,
-          label,
-          ...(description ? { description } : {}),
-        });
-      }
-
-      const rawTimeout = args["timeout_sec"] ?? args["timeoutSec"];
-      let timeoutSec = 600;
-      if (rawTimeout !== undefined) {
-        if (typeof rawTimeout !== "number" || !Number.isFinite(rawTimeout) || rawTimeout < 10) {
-          return yield* emitJsonResult(
-            execCtx,
-            {
-              ok: false,
-              code: "invalid_timeout_sec",
-              reason: "参数 timeout_sec 必须为不小于 10 的数字。",
-            },
-            "fatal",
-          );
-        }
-        timeoutSec = Math.min(86400, Math.floor(rawTimeout));
-      }
-
-      const rawAllowedSenders = args["allowed_sender_ids"] ?? args["allowedSenderIds"];
-      let allowedSenderIds: string[] | undefined;
-      if (rawAllowedSenders !== undefined) {
-        if (!Array.isArray(rawAllowedSenders)) {
-          return yield* emitJsonResult(
-            execCtx,
-            {
-              ok: false,
-              code: "invalid_allowed_sender_ids",
-              reason: "参数 allowed_sender_ids 必须为字符串数组。",
-            },
-            "fatal",
-          );
-        }
-        const cleaned = rawAllowedSenders
-          .map((s) => asNonEmptyString(s))
-          .filter((s): s is string => Boolean(s));
-        if (cleaned.length > 0) {
-          allowedSenderIds = cleaned;
-        }
-      }
-
+      const { scopeKey, question, options, timeoutSec, allowedSenderIds } = parsed;
       const trigger = resolveTriggerOrigin(controller, ctx.sessionId);
-      if (trigger.tier === "untrusted_member") {
-        if (!trigger.scopeKey || trigger.scopeKey !== scopeKey) {
-          return yield* emitJsonResult(execCtx, {
-            ok: false,
-            code: "untrusted_member_cross_scope_denied",
-            triggerTier: trigger.tier,
-            scopeKey,
-            reason:
-              "权限不足：当前消息来自未授权的普通群成员，仅允许在当前来源聊天空间内发起互动提问卡，严禁跨群或向其他空间发送提问卡。",
-          });
-        }
+      if (trigger.tier === "untrusted_member" && (!trigger.scopeKey || trigger.scopeKey !== scopeKey)) {
+        return yield* emitJsonResult(execCtx, {
+          ok: false,
+          code: "untrusted_member_cross_scope_denied",
+          triggerTier: trigger.tier,
+          scopeKey,
+          reason:
+            "权限不足：当前消息来自未授权的普通群成员，仅允许在当前来源聊天空间内发起互动提问卡，严禁跨群或向其他空间发送提问卡。",
+        });
       }
 
       if (!controller.askUser) {
@@ -501,7 +428,7 @@ export function createMessagingWorldAgentTools(
           scopeKey,
           ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
           question,
-          options: normalizedOptions,
+          options,
           ...(allowedSenderIds ? { allowedSenderIds } : {}),
           timeoutSec,
         });
@@ -531,9 +458,15 @@ export function createMessagingWorldAgentTools(
       }
     },
   };
+}
 
-  // 17. world_relay_session (permission: "rw"; strictly local_desktop or trusted_controller only)
-  const relaySessionTool: BuiltinTool = {
+/** Builds the `world_relay_session` cross-scope session migration tool. */
+export function buildRelaySessionTool(
+  deps: WorldAgentToolsDeps,
+  ctx: HostToolContext,
+): BuiltinTool {
+  const { controller } = deps;
+  return {
     name: "world_relay_session",
     definition: {
       name: "world_relay_session",
@@ -579,34 +512,22 @@ export function createMessagingWorldAgentTools(
       const toScopeKey =
         asNonEmptyString(args["to_scope_key"]) ?? asNonEmptyString(args["toScopeKey"]);
       if (!fromScopeKey || !toScopeKey) {
-        return yield* emitJsonResult(
+        return yield* failFatal(
           execCtx,
-          {
-            ok: false,
-            code: "missing_scope_key",
-            reason: "缺少必填参数 from_scope_key 或 to_scope_key。",
-          },
-          "fatal",
+          "missing_scope_key",
+          "缺少必填参数 from_scope_key 或 to_scope_key。",
         );
       }
       if (fromScopeKey === toScopeKey) {
-        return yield* emitJsonResult(
+        return yield* failFatal(
           execCtx,
-          {
-            ok: false,
-            code: "same_scope_key",
-            reason: "来源空间（from_scope_key）与目标空间（to_scope_key）相同，无需执行会话接力。",
-          },
-          "fatal",
+          "same_scope_key",
+          "来源空间（from_scope_key）与目标空间（to_scope_key）相同，无需执行会话接力。",
         );
       }
 
       const force = typeof args["force"] === "boolean" ? args["force"] : undefined;
-      const actor =
-        trigger.senderLabel ||
-        trigger.senderId ||
-        (ctx.agentId ? `agent:${ctx.agentId}` : ctx.sessionId ? `session:${ctx.sessionId}` : "agent");
-
+      const actor = resolveActorLabel(trigger, ctx);
       if (!controller.relaySession) {
         return yield* emitJsonResult(execCtx, {
           ok: false,
@@ -624,9 +545,7 @@ export function createMessagingWorldAgentTools(
           ...(force !== undefined ? { force } : {}),
           actor,
         });
-        return yield* emitJsonResult(execCtx, {
-          ...res,
-        });
+        return yield* emitJsonResult(execCtx, { ...res });
       } catch (err) {
         const info = extractErrorInfo(err);
         return yield* emitJsonResult(execCtx, {
@@ -639,9 +558,12 @@ export function createMessagingWorldAgentTools(
       }
     },
   };
+}
 
-  // 18. world_stop_turn (permission: "rw"; local_desktop/trusted_controller anywhere; untrusted_member only own DM)
-  const stopTurnTool: BuiltinTool = {
+/** Builds the `world_stop_turn` active turn abort tool. */
+export function buildStopTurnTool(deps: WorldAgentToolsDeps, ctx: HostToolContext): BuiltinTool {
+  const { controller } = deps;
+  return {
     name: "world_stop_turn",
     definition: {
       name: "world_stop_turn",
@@ -661,27 +583,14 @@ export function createMessagingWorldAgentTools(
             type: "string",
             description: "Optional explicit sessionId to abort / 可选指定要中止的 sessionId",
           },
-          reason: {
-            type: "string",
-            description: "Optional human-readable abort reason / 可选中止原因说明",
-          },
+          reason: { type: "string", description: "Optional human-readable abort reason / 可选中止原因说明" },
         },
         additionalProperties: false,
       },
     },
     async *execute(args, execCtx) {
       const scopeKey = asNonEmptyString(args["scope_key"]) ?? asNonEmptyString(args["scopeKey"]);
-      if (!scopeKey) {
-        return yield* emitJsonResult(
-          execCtx,
-          {
-            ok: false,
-            code: "missing_scope_key",
-            reason: "缺少必填参数 scope_key。",
-          },
-          "fatal",
-        );
-      }
+      if (!scopeKey) return yield* failFatal(execCtx, "missing_scope_key", "缺少必填参数 scope_key。");
 
       const trigger = resolveTriggerOrigin(controller, ctx.sessionId);
       if (trigger.tier === "untrusted_member") {
@@ -704,11 +613,7 @@ export function createMessagingWorldAgentTools(
 
       const sessionId = asNonEmptyString(args["session_id"]) ?? asNonEmptyString(args["sessionId"]);
       const reason = asNonEmptyString(args["reason"]);
-      const actor =
-        trigger.senderLabel ||
-        trigger.senderId ||
-        (ctx.agentId ? `agent:${ctx.agentId}` : ctx.sessionId ? `session:${ctx.sessionId}` : "agent");
-
+      const actor = resolveActorLabel(trigger, ctx);
       if (!controller.abortScopeTurn) {
         return yield* emitJsonResult(execCtx, {
           ok: false,
@@ -725,9 +630,7 @@ export function createMessagingWorldAgentTools(
           actor,
           ...(reason ? { reason } : {}),
         });
-        return yield* emitJsonResult(execCtx, {
-          ...res,
-        });
+        return yield* emitJsonResult(execCtx, { ...res });
       } catch (err) {
         const info = extractErrorInfo(err);
         return yield* emitJsonResult(execCtx, {
@@ -740,12 +643,18 @@ export function createMessagingWorldAgentTools(
       }
     },
   };
+}
 
+/** Composes all 5 messaging & interaction World Agent tools. */
+export function createMessagingWorldAgentTools(
+  deps: WorldAgentToolsDeps,
+  ctx: HostToolContext,
+): MessagingWorldAgentTools {
   return {
-    sendMessageTool,
-    callActionTool,
-    askUserTool,
-    relaySessionTool,
-    stopTurnTool,
+    sendMessageTool: buildSendMessageTool(deps, ctx),
+    callActionTool: buildCallActionTool(deps, ctx),
+    askUserTool: buildAskUserTool(deps, ctx),
+    relaySessionTool: buildRelaySessionTool(deps, ctx),
+    stopTurnTool: buildStopTurnTool(deps, ctx),
   };
 }

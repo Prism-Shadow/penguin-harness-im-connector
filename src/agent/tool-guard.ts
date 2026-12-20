@@ -1,368 +1,67 @@
 /**
- * World Host Tool Guard, shared controller contracts, trust-tier helpers, and
- * scope resolution utilities for World Agent Tools.
+ * World Host Tool Guard, trust-tier helpers, scope resolution utilities, and
+ * common schema/result builders for World Agent Tools.
  *
- * Strict DAG rule: this module MUST NOT import `../world-agent-tools.js` or
- * any sibling `./tool-defs-*.js` module.
+ * Strict DAG rule: imports only `./tool-types.js`, `../storage/`, and `../shared/`.
+ * MUST NOT import `./index.js` or any `./tool-defs-*.js` module.
  */
 import { partialToolCallOutput } from "@prismshadow/penguin-core";
 import type {
   AmspRecord,
+  HostToolContext,
   HostToolGuard,
   HostToolGuardDecision,
   HostToolGuardInput,
   ToolExecutionContext,
   ToolResult,
 } from "@prismshadow/penguin-core";
-import type { MessagingHistory, WorldState } from "../storage/index.js";
-import type { BuildScopeCapabilityMatrixInput } from "../capabilities/index.js";
+import type { WorldState } from "../storage/index.js";
 import {
   parseGitHubScopePath,
-  type WorldApprovalRecord,
-  type WorldAuthAccountSummary,
-  type WorldAuthChallenge,
   type WorldBackMode,
   type WorldBindingRecord,
   type WorldChatKind,
-  type WorldDeliveryRecord,
   type WorldDiscoveredScope,
   type WorldEmitMode,
   type WorldExplainPreset,
-  type WorldExplainRequest,
-  type WorldExplainResponse,
-  type WorldHookFilterDirection,
-  type WorldHookFilterOnError,
-  type WorldHookFilterRule,
-  type WorldInboundFilterKind,
-  type WorldInboundFilterRule,
   type WorldMemberToolPolicy,
   type WorldOnMode,
-  type WorldOneTimeAuthSubmit,
-  type WorldOutboxReceipt,
-  type WorldPendingOwnerClaim,
   type WorldPlatform,
-  type WorldPlatformSetupGuide,
-  type WorldQuestionOption,
-  type WorldQuestionRecord,
-  type WorldQuestionStatus,
-  type WorldRelaySessionResult,
-  type WorldRuntimeStatus,
-  type WorldScopeCapabilityItem,
-  type WorldScopeMessagesResponse,
   type WorldSessionTriggerOrigin,
-  type WorldStopTurnResult,
-  type WorldTrustedControllerRecord,
-  type WorldWorkerRunRecord,
 } from "../shared/vocabulary.js";
+import type { WorldAgentToolsController } from "./tool-types.js";
 
-export interface WorldProactiveSendResult {
-  ok: boolean;
-  code?: string;
-  reason: string;
-  receipt?: WorldOutboxReceipt;
-  delivery?: WorldDeliveryRecord;
-}
-
-export interface WorldAgentManageBindingArgs {
-  operation: "upsert" | "update" | "pause" | "resume" | "remove";
-  scopeKey?: string;
-  bindingName?: string;
-  on?: WorldOnMode;
-  observe?: boolean;
-  back?: WorldBackMode;
-  emit?: WorldEmitMode;
-  split?: boolean;
-  markdown?: boolean;
-  retainHistory?: boolean;
-  allowProactiveTool?: boolean;
-  syncDesktopOutput?: boolean;
-  inboundFilter?: string | null;
-  outboundFilter?: string | null;
-  sessionId?: string;
-  chatLabel?: string;
-  topicLabel?: string;
-  requestedBy?: string;
-}
-
-export interface WorldAgentManageBindingResult {
-  ok: boolean;
-  operation: WorldAgentManageBindingArgs["operation"];
-  requiresApproval?: boolean;
-  approval?: WorldApprovalRecord;
-  binding?: WorldBindingRecord | null;
-  summary?: string;
-  code?: string;
-  reason?: string;
-}
-
-export interface WorldAgentScopeActionArgs {
-  scopeKey: string;
-  action: string;
-  args?: Record<string, unknown>;
-  eventId?: string;
-}
-
-export interface WorldAgentScopeActionResult {
-  ok: boolean;
-  status: "allowed" | "locked" | "unsupported";
-  action: string;
-  scopeKey: string;
-  viaTransport?: boolean;
-  result?: Record<string, unknown>;
-  reason: string;
-  unlockHint?: string;
-  errorCode?: string;
-}
-
-export interface WorldAgentHandoverScopeArgs {
-  action: "handover" | "release";
-  release?: boolean;
-  scopeKey: string;
-  sessionId?: string;
-  parentSessionId?: string;
-  title?: string;
-  prompt?: string;
-  repoPath?: string;
-  branch?: string;
-  notifyScopeKey?: string;
-  cleanupWorktree?: boolean;
-  forceNew?: boolean;
-  on?: WorldOnMode;
-  back?: WorldBackMode;
-  retainHistory?: boolean;
-  requestedBy?: string;
-}
-
-export interface WorldAgentHandoverScopeResult {
-  ok: boolean;
-  action?: "handover" | "release";
-  scopeKey?: string;
-  binding?: WorldBindingRecord | null;
-  workerRun?: WorldWorkerRunRecord | null;
-  isPassThrough?: boolean;
-  reusedExisting?: boolean;
-  activeWorkerCount?: number;
-  maxConcurrentWorkers?: number;
-  activeWorkers?: WorldWorkerRunRecord[];
-  removedBindingName?: string;
-  fallbackSessionId?: string;
-  summary?: string;
-  code?: "worker_already_running" | "worker_concurrency_limit" | (string & {});
-  reason?: string;
-  [key: string]: unknown;
-}
-
-export interface WorldAgentAuthStatusResult {
-  accounts: WorldAuthAccountSummary[];
-  pendingOwnerClaims?: WorldPendingOwnerClaim[];
-  supportedPlatforms?: WorldPlatform[];
-  securityNotice?: string;
-  [key: string]: unknown;
-}
-
-export interface WorldAgentClaimOwnerArgs {
-  platform: WorldPlatform;
-  botId: string;
-  senderId: string;
-  label?: string;
-  bindPrivateChat?: boolean;
-}
-
-export interface WorldAgentClaimOwnerResult {
-  ok?: boolean;
-  accountName?: string;
-  controller?: WorldTrustedControllerRecord;
-  controllers?: WorldTrustedControllerRecord[];
-  binding?: WorldBindingRecord | null;
-  summary?: string;
-  code?: string;
-  reason?: string;
-  [key: string]: unknown;
-}
-
-export interface WorldAskUserControllerResult {
-  question: WorldQuestionRecord;
-  delivery: {
-    delivered: boolean;
-    renderMode: "buttons" | "text";
-    messageId?: string;
-    reason?: string;
-  };
-}
-
-export interface WorldControllerRound18Methods {
-  abortScopeTurn?(
-    scopeKey: string,
-    opts?: { sessionId?: string; actor?: string; reason?: string },
-  ): Promise<WorldStopTurnResult> | WorldStopTurnResult;
-  relaySession?(args: {
-    fromScopeKey: string;
-    toScopeKey: string;
-    force?: boolean;
-    actor?: string;
-  }): Promise<WorldRelaySessionResult> | WorldRelaySessionResult;
-  askUser?(args: {
-    scopeKey: string;
-    sessionId?: string;
-    question: string;
-    options: WorldQuestionOption[];
-    allowedSenderIds?: string[];
-    timeoutSec?: number;
-  }): Promise<WorldAskUserControllerResult> | WorldAskUserControllerResult;
-  listQuestions?(filter?: {
-    scopeKey?: string;
-    status?: WorldQuestionStatus;
-  }): WorldQuestionRecord[] | Promise<WorldQuestionRecord[]>;
-  listActiveSessionsSummary?(filter?: { accountName?: string }): {
-    sessions: Array<{
-      scopeKey: string;
-      platform: WorldPlatform;
-      botId: string;
-      chatLabel: string;
-      sessionId: string;
-      on: WorldOnMode;
-      back: WorldBackMode;
-      isPassThrough?: boolean;
-      activeTurn?: boolean;
-      workerStatus?: string;
-      workerBranch?: string;
-      prUrl?: string;
-    }>;
-    activeWorkerCount: number;
-    maxConcurrentWorkers: number;
-    queuedDispatchCount: number;
-  };
-}
-
-export interface WorldAgentToolsController extends WorldControllerRound18Methods {
-  status(): WorldRuntimeStatus;
-  explainEvent(req: WorldExplainRequest): WorldExplainResponse;
-  buildScopeCapabilityMatrix(
-    input: Omit<BuildScopeCapabilityMatrixInput, "worldMod">,
-  ): WorldScopeCapabilityItem[];
-  getSetupGuides(): Partial<Record<WorldPlatform, WorldPlatformSetupGuide>>;
-  requestCrossGroupShare(
-    sourceScopeKey: string,
-    opts?: { targetScopeKey?: string; requestedBy?: string },
-  ): { approval: WorldApprovalRecord };
-  requestGroupReopenApproval(
-    scopeKey: string,
-    opts?: { reason?: string; requestedBy?: string },
-  ): { approval: WorldApprovalRecord };
-  requestFileSendApproval(
-    scopeKey: string,
-    opts?: { summary?: string; reason?: string; requestedBy?: string },
-  ): { approval: WorldApprovalRecord };
-  requestGitHubPrMerge?(
-    scopeKey: string,
-    opts?: {
-      mergeMethod?: "merge" | "squash" | "rebase";
-      commitTitle?: string;
-      commitMessage?: string;
-      sha?: string;
-      reason?: string;
-      requestedBy?: string;
-    },
-  ): { approval: WorldApprovalRecord };
-  sendProactiveMessage(args: {
-    scopeKey: string;
-    text: string;
-    sessionId?: string;
-    markdown?: boolean;
-    replyToMessageId?: string;
-  }): Promise<WorldProactiveSendResult>;
-  getScopeHistory?(
-    scopeKey: string,
-    opts?: { limit?: number; sinceMs?: number; sinceSeq?: number; beforeSeq?: number },
-  ): Promise<WorldScopeMessagesResponse>;
-  readScopeHistory?(
-    scopeKey: string,
-    opts?: { limit?: number; sinceMs?: number; sinceSeq?: number; beforeSeq?: number },
-  ): Promise<WorldScopeMessagesResponse>;
-  getScopePlatformPermissions?(scopeKey: string): {
-    observeAll?: boolean;
-    proactiveSend?: boolean;
-    receiveScope?: string;
-    adminPermissions?: Record<string, boolean>;
-  } | undefined;
-  getActiveTriggerOrigin?(sessionId?: string): WorldSessionTriggerOrigin;
-  getMemberToolPolicy?(platform?: WorldPlatform, botId?: string): WorldMemberToolPolicy;
-  recordToolGuardBlock?(input: {
-    platform?: WorldPlatform;
-    scopeKey?: string;
-    chatLabel?: string;
-    sessionId?: string;
-    toolName: string;
-    policy: WorldMemberToolPolicy;
-    senderLabel?: string;
-    senderId?: string;
-  }): void;
-  manageScopeBinding(args: WorldAgentManageBindingArgs): WorldAgentManageBindingResult;
-  callScopeAction(args: WorldAgentScopeActionArgs): Promise<WorldAgentScopeActionResult>;
-  handoverScope?(
-    args: WorldAgentHandoverScopeArgs,
-  ): WorldAgentHandoverScopeResult | Promise<WorldAgentHandoverScopeResult>;
-  getAuthStatus?():
-    | WorldAuthAccountSummary[]
-    | WorldAgentAuthStatusResult
-    | Promise<WorldAuthAccountSummary[] | WorldAgentAuthStatusResult>;
-  startAuthFlow?(platform: WorldPlatform): WorldAuthChallenge | Promise<WorldAuthChallenge>;
-  createOneTimeAuthSubmit?(
-    platform: WorldPlatform,
-    opts?: { serverUrl?: string },
-  ): WorldOneTimeAuthSubmit | Promise<WorldOneTimeAuthSubmit>;
-  listPendingOwnerClaims?(): WorldPendingOwnerClaim[] | Promise<WorldPendingOwnerClaim[]>;
-  claimFirstOwner?(
-    args: WorldAgentClaimOwnerArgs,
-  ): WorldAgentClaimOwnerResult | Promise<WorldAgentClaimOwnerResult>;
-  listPersistedFilters?(filter?: {
-    direction?: WorldHookFilterDirection;
-    scopeKey?: string;
-    bindingName?: string;
-  }): WorldHookFilterRule[] | Promise<WorldHookFilterRule[]>;
-  listPersistedInboundFilters?(): WorldInboundFilterRule[] | Promise<WorldInboundFilterRule[]>;
-  upsertPersistedFilter?(input: {
-    name: string;
-    scopeKey: string;
-    direction?: WorldHookFilterDirection;
-    bindingName?: string;
-    kind: WorldInboundFilterKind;
-    config?: Record<string, unknown>;
-    onError?: WorldHookFilterOnError;
-    enabled?: boolean;
-  }): WorldHookFilterRule | Promise<WorldHookFilterRule>;
-  upsertPersistedInboundFilter?(input: {
-    name: string;
-    scopeKey: string;
-    direction?: WorldHookFilterDirection;
-    bindingName?: string;
-    kind: WorldInboundFilterKind;
-    config?: Record<string, unknown>;
-    onError?: WorldHookFilterOnError;
-    enabled?: boolean;
-  }): WorldInboundFilterRule | Promise<WorldInboundFilterRule>;
-  deletePersistedFilter?(name: string): boolean | Promise<boolean>;
-  deletePersistedInboundFilter?(name: string): boolean | Promise<boolean>;
-  listWorkerRuns?(filter?: {
-    scopeKey?: string;
-    status?: string;
-  }): WorldWorkerRunRecord[] | Promise<WorldWorkerRunRecord[]>;
-  getWorkerRun?(
-    sessionId: string,
-  ): WorldWorkerRunRecord | null | Promise<WorldWorkerRunRecord | null>;
-}
-
-export interface WorldAgentToolsDeps {
-  worldState: WorldState;
-  messagingHistory: MessagingHistory;
-  controller: WorldAgentToolsController;
-}
+export type {
+  WorldAgentAuthStatusResult,
+  WorldAgentClaimOwnerArgs,
+  WorldAgentClaimOwnerResult,
+  WorldAgentHandoverScopeArgs,
+  WorldAgentHandoverScopeResult,
+  WorldAgentManageBindingArgs,
+  WorldAgentManageBindingResult,
+  WorldAgentScopeActionArgs,
+  WorldAgentScopeActionResult,
+  WorldAgentToolsController,
+  WorldAgentToolsDeps,
+  WorldAskUserControllerResult,
+  WorldControllerRound18Methods,
+  WorldProactiveSendResult,
+} from "./tool-types.js";
 
 export const UNRETAINED_HISTORY_NOTICE =
   "当前空间未开启本机聊天记录，无法查看历史消息，请勿编造。";
 
 export const ONBOARD_SECURITY_NOTICE =
   "安全红线：严禁在聊天框、大模型上下文或第三方 IM 中粘贴或发送任何明文 AppSecret、BotToken、Token 或 PEM 私钥！请仅通过 Penguin 桌面安全输入卡、一次性本机提交链接或本机终端 `penguin world --server <url> auth set <platform> ...` 完成凭据录入。";
+
+export const WORLD_PLATFORMS: readonly WorldPlatform[] = [
+  "qq",
+  "feishu",
+  "telegram",
+  "discord",
+  "wechat",
+  "github",
+];
 
 export const READ_ONLY_WORLD_ACTIONS = new Set([
   "qq.group.state",
@@ -409,161 +108,6 @@ export const ALWAYS_DANGEROUS_UNTRUSTED_TOOLS = new Set([
   "world_stop_turn",
 ]);
 
-export function resolveTriggerOrigin(
-  controller: WorldAgentToolsController,
-  sessionId?: string,
-): WorldSessionTriggerOrigin {
-  return (
-    controller.getActiveTriggerOrigin?.(sessionId) ?? {
-      tier: "local_desktop",
-      startedAtMs: 0,
-    }
-  );
-}
-
-/**
- * Creates a `HostToolGuard` for `@prismshadow/penguin-core`'s `registerHostToolGuard` seam.
- * Enforces the 3-tier trust boundary across ALL builtin, custom, and MCP tools (bash, file I/O,
- * search, process, network) BEFORE execution so prompt-injected untrusted group members can
- * never touch the host machine under default `chat_only` or `workspace_readonly` policies.
- */
-export function createWorldHostToolGuard(
-  controller: Pick<
-    WorldAgentToolsController,
-    "getActiveTriggerOrigin" | "getMemberToolPolicy" | "recordToolGuardBlock"
-  >,
-): HostToolGuard {
-  return (input: HostToolGuardInput): HostToolGuardDecision => {
-    const trigger = controller.getActiveTriggerOrigin?.(input.context.sessionId);
-    if (!trigger || trigger.tier === "local_desktop" || trigger.tier === "trusted_controller") {
-      return { allow: true };
-    }
-
-    // Untrusted external group/DM member!
-    const toolName = input.toolName;
-    if (SAFE_READONLY_WORLD_TOOLS.has(toolName)) {
-      return { allow: true };
-    }
-    if (toolName === "world_cursor") {
-      const action = typeof input.args?.["action"] === "string" ? input.args["action"].trim() : "";
-      if (action === "get" || action === "list") {
-        return { allow: true };
-      }
-      controller.recordToolGuardBlock?.({
-        platform: trigger.platform,
-        scopeKey: trigger.scopeKey,
-        chatLabel: trigger.chatLabel,
-        sessionId: input.context.sessionId,
-        toolName: `${toolName}:${action || "unknown"}`,
-        policy: controller.getMemberToolPolicy?.(trigger.platform, trigger.botId) ?? "chat_only",
-        senderLabel: trigger.senderLabel,
-        senderId: trigger.senderId,
-      });
-      return {
-        allow: false,
-        code: "untrusted_member_tool_blocked",
-        reason: `安全边界拦截：当前消息来自未授权的普通群成员，无权修改或删除消息游标（world_cursor:${action || "unknown"}）。仅允许只读查询（get / list），修改游标需由可信主人或电脑端操作。`,
-      };
-    }
-    if (toolName === "world_filter") {
-      const action = typeof input.args?.["action"] === "string" ? input.args["action"].trim() : "";
-      if (action === "list") {
-        return { allow: true };
-      }
-      controller.recordToolGuardBlock?.({
-        platform: trigger.platform,
-        scopeKey: trigger.scopeKey,
-        chatLabel: trigger.chatLabel,
-        sessionId: input.context.sessionId,
-        toolName: `${toolName}:${action || "unknown"}`,
-        policy: controller.getMemberToolPolicy?.(trigger.platform, trigger.botId) ?? "chat_only",
-        senderLabel: trigger.senderLabel,
-        senderId: trigger.senderId,
-      });
-      return {
-        allow: false,
-        code: "untrusted_member_tool_blocked",
-        reason: `安全边界拦截：当前消息来自未授权的普通群成员，无权配置或删除入站/出站过滤脚本（world_filter:${action || "unknown"}）。仅允许只读查询（list），修改或挂载本地命令过滤器需由可信主人或电脑端操作。`,
-      };
-    }
-    if (toolName === "world_call_action") {
-      const action = typeof input.args?.["action"] === "string" ? input.args["action"].trim() : "";
-      if (READ_ONLY_WORLD_ACTIONS.has(action)) {
-        return { allow: true };
-      }
-      controller.recordToolGuardBlock?.({
-        platform: trigger.platform,
-        scopeKey: trigger.scopeKey,
-        chatLabel: trigger.chatLabel,
-        sessionId: input.context.sessionId,
-        toolName: `${toolName}:${action || "unknown"}`,
-        policy: controller.getMemberToolPolicy?.(trigger.platform, trigger.botId) ?? "chat_only",
-        senderLabel: trigger.senderLabel,
-        senderId: trigger.senderId,
-      });
-      const isGitHubAction = trigger.platform === "github" || action.startsWith("github.");
-      return {
-        allow: false,
-        code: "untrusted_member_tool_blocked",
-        reason: isGitHubAction
-          ? `安全边界拦截：当前消息来自未授权的公开 GitHub 评论者（非可信主人/维护者），无权执行维护者写类操作（${action || "unknown"}）。公开评论者仅允许只读查询（github.issue.info、github.pr.files、github.pr.checks）。`
-          : `安全边界拦截：当前消息来自未授权的普通群成员，无权调用写类平台动作（${action || "unknown"}）。请仅正常聊天回答，或由可信主人在电脑端操作。`,
-      };
-    }
-
-    const policy =
-      controller.getMemberToolPolicy?.(trigger.platform, trigger.botId) ?? "chat_only";
-
-    if (policy === "inherit") {
-      // Even in `inherit`, World control/write tools still enforce their own `untrusted_member_denied` guard.
-      return { allow: true };
-    }
-
-    const lower = toolName.toLowerCase();
-    const isExplicitlyDangerous =
-      ALWAYS_DANGEROUS_UNTRUSTED_TOOLS.has(lower) ||
-      /(bash|shell|exec|command|terminal|write|edit|delete|remove|patch|spawn)/i.test(lower);
-
-    if (policy === "workspace_readonly") {
-      if (input.permission === "r" && !isExplicitlyDangerous) {
-        return { allow: true };
-      }
-      controller.recordToolGuardBlock?.({
-        platform: trigger.platform,
-        scopeKey: trigger.scopeKey,
-        chatLabel: trigger.chatLabel,
-        sessionId: input.context.sessionId,
-        toolName,
-        policy,
-        senderLabel: trigger.senderLabel,
-        senderId: trigger.senderId,
-      });
-      return {
-        allow: false,
-        code: "untrusted_member_tool_blocked",
-        reason: `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「仅允许只读查资料」，已禁止执行写入或命令行工具（${toolName}）。请礼貌告知需要获授权的可信主人或在电脑端操作。`,
-      };
-    }
-
-    // Default: `chat_only` — block ALL local filesystem, shell, search, network, and MCP tools!
-    controller.recordToolGuardBlock?.({
-      platform: trigger.platform,
-      scopeKey: trigger.scopeKey,
-      chatLabel: trigger.chatLabel,
-      sessionId: input.context.sessionId,
-      toolName,
-      policy,
-      senderLabel: trigger.senderLabel,
-      senderId: trigger.senderId,
-    });
-    return {
-      allow: false,
-      code: "untrusted_member_tool_blocked",
-      reason: `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「纯聊天最安全」，已禁止访问本机文件、终端命令或外部工具（被拦截工具：${toolName}）。请仅基于对话上下文与已授权的群聊记录正常回答，并礼貌告知需要可信主人在电脑端操作。`,
-    };
-  };
-}
-
 export const PLATFORM_LABELS: Readonly<Record<WorldPlatform, string>> = {
   qq: "QQ",
   feishu: "飞书",
@@ -582,6 +126,143 @@ export const VALID_EXPLAIN_PRESETS = new Set<WorldExplainPreset>([
   "board_event",
 ]);
 
+export function resolveTriggerOrigin(
+  controller: WorldAgentToolsController,
+  sessionId?: string,
+): WorldSessionTriggerOrigin {
+  return (
+    controller.getActiveTriggerOrigin?.(sessionId) ?? {
+      tier: "local_desktop",
+      startedAtMs: 0,
+    }
+  );
+}
+
+type GuardController = Pick<
+  WorldAgentToolsController,
+  "getActiveTriggerOrigin" | "getMemberToolPolicy" | "recordToolGuardBlock"
+>;
+
+function blockUntrustedTool(
+  controller: GuardController,
+  trigger: WorldSessionTriggerOrigin,
+  sessionId: string | undefined,
+  toolName: string,
+  policy: WorldMemberToolPolicy,
+  reason: string,
+): HostToolGuardDecision {
+  controller.recordToolGuardBlock?.({
+    platform: trigger.platform,
+    scopeKey: trigger.scopeKey,
+    chatLabel: trigger.chatLabel,
+    sessionId,
+    toolName,
+    policy,
+    senderLabel: trigger.senderLabel,
+    senderId: trigger.senderId,
+  });
+  return { allow: false, code: "untrusted_member_tool_blocked", reason };
+}
+
+function evaluateMixedWorldToolGuard(
+  controller: GuardController,
+  trigger: WorldSessionTriggerOrigin,
+  input: HostToolGuardInput,
+): HostToolGuardDecision | undefined {
+  const { toolName } = input;
+  const action = typeof input.args?.["action"] === "string" ? input.args["action"].trim() : "";
+  const policy = controller.getMemberToolPolicy?.(trigger.platform, trigger.botId) ?? "chat_only";
+
+  if (toolName === "world_cursor") {
+    if (action === "get" || action === "list") return { allow: true };
+    return blockUntrustedTool(
+      controller,
+      trigger,
+      input.context.sessionId,
+      `${toolName}:${action || "unknown"}`,
+      policy,
+      `安全边界拦截：当前消息来自未授权的普通群成员，无权修改或删除消息游标（world_cursor:${action || "unknown"}）。仅允许只读查询（get / list），修改游标需由可信主人或电脑端操作。`,
+    );
+  }
+  if (toolName === "world_filter") {
+    if (action === "list") return { allow: true };
+    return blockUntrustedTool(
+      controller,
+      trigger,
+      input.context.sessionId,
+      `${toolName}:${action || "unknown"}`,
+      policy,
+      `安全边界拦截：当前消息来自未授权的普通群成员，无权配置或删除入站/出站过滤脚本（world_filter:${action || "unknown"}）。仅允许只读查询（list），修改或挂载本地命令过滤器需由可信主人或电脑端操作。`,
+    );
+  }
+  if (toolName === "world_call_action") {
+    if (READ_ONLY_WORLD_ACTIONS.has(action)) return { allow: true };
+    const isGitHubAction = trigger.platform === "github" || action.startsWith("github.");
+    return blockUntrustedTool(
+      controller,
+      trigger,
+      input.context.sessionId,
+      `${toolName}:${action || "unknown"}`,
+      policy,
+      isGitHubAction
+        ? `安全边界拦截：当前消息来自未授权的公开 GitHub 评论者（非可信主人/维护者），无权执行维护者写类操作（${action || "unknown"}）。公开评论者仅允许只读查询（github.issue.info、github.pr.files、github.pr.checks）。`
+        : `安全边界拦截：当前消息来自未授权的普通群成员，无权调用写类平台动作（${action || "unknown"}）。请仅正常聊天回答，或由可信主人在电脑端操作。`,
+    );
+  }
+  return undefined;
+}
+
+/**
+ * Creates a `HostToolGuard` for `@prismshadow/penguin-core`'s `registerHostToolGuard` seam.
+ * Enforces the 3-tier trust boundary across ALL builtin, custom, and MCP tools BEFORE execution
+ * so prompt-injected untrusted group members can never touch the host machine under default
+ * `chat_only` or `workspace_readonly` policies.
+ */
+export function createWorldHostToolGuard(controller: GuardController): HostToolGuard {
+  return (input: HostToolGuardInput): HostToolGuardDecision => {
+    const trigger = controller.getActiveTriggerOrigin?.(input.context.sessionId);
+    if (!trigger || trigger.tier === "local_desktop" || trigger.tier === "trusted_controller") {
+      return { allow: true };
+    }
+
+    const { toolName } = input;
+    if (SAFE_READONLY_WORLD_TOOLS.has(toolName)) return { allow: true };
+
+    const mixedDecision = evaluateMixedWorldToolGuard(controller, trigger, input);
+    if (mixedDecision) return mixedDecision;
+
+    const policy =
+      controller.getMemberToolPolicy?.(trigger.platform, trigger.botId) ?? "chat_only";
+    if (policy === "inherit") return { allow: true };
+
+    const lower = toolName.toLowerCase();
+    const isExplicitlyDangerous =
+      ALWAYS_DANGEROUS_UNTRUSTED_TOOLS.has(lower) ||
+      /(bash|shell|exec|command|terminal|write|edit|delete|remove|patch|spawn)/i.test(lower);
+
+    if (policy === "workspace_readonly") {
+      if (input.permission === "r" && !isExplicitlyDangerous) return { allow: true };
+      return blockUntrustedTool(
+        controller,
+        trigger,
+        input.context.sessionId,
+        toolName,
+        policy,
+        `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「仅允许只读查资料」，已禁止执行写入或命令行工具（${toolName}）。请礼貌告知需要获授权的可信主人或在电脑端操作。`,
+      );
+    }
+
+    return blockUntrustedTool(
+      controller,
+      trigger,
+      input.context.sessionId,
+      toolName,
+      policy,
+      `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「纯聊天最安全」，已禁止访问本机文件、终端命令或外部工具（被拦截工具：${toolName}）。请仅基于对话上下文与已授权的群聊记录正常回答，并礼貌告知需要可信主人在电脑端操作。`,
+    );
+  };
+}
+
 export function isWorldPlatform(value: unknown): value is WorldPlatform {
   return (
     value === "qq" ||
@@ -595,6 +276,44 @@ export function isWorldPlatform(value: unknown): value is WorldPlatform {
 
 export function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+export const asOptBool = (val: unknown): boolean | undefined =>
+  typeof val === "boolean" ? val : undefined;
+
+export const parseOnMode = (val: unknown): WorldOnMode | undefined => {
+  const s = asNonEmptyString(val);
+  return s === "off" || s === "mention" || s === "all" ? s : undefined;
+};
+
+export const parseBackMode = (val: unknown): WorldBackMode | undefined => {
+  const s = asNonEmptyString(val);
+  return s === "off" || s === "reply" || s === "send" ? s : undefined;
+};
+
+export const parseEmitMode = (val: unknown): WorldEmitMode | undefined => {
+  const s = asNonEmptyString(val);
+  return s === "final" || s === "each" ? s : undefined;
+};
+
+export const strProp = (description: string, enumValues?: readonly string[]) =>
+  enumValues
+    ? { type: "string" as const, enum: [...enumValues], description }
+    : { type: "string" as const, description };
+
+export const boolProp = (description: string) => ({ type: "boolean" as const, description });
+
+export const objProp = (description: string) => ({ type: "object" as const, description });
+
+export const resolveRequestedBy = (ctx: HostToolContext): string =>
+  ctx.agentId ? `agent:${ctx.agentId}` : ctx.sessionId ? `session:${ctx.sessionId}` : "agent";
+
+export function stripUndefined<T extends object>(obj: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out as T;
 }
 
 export function extractErrorInfo(err: unknown): { code: string; reason: string } {
@@ -612,6 +331,72 @@ export function extractErrorInfo(err: unknown): { code: string; reason: string }
   return { code: "world_operation_failed", reason: String(err) };
 }
 
+function parseGitHubScopeFallback(
+  scopeKey: string,
+  parts: string[],
+  botId: string,
+): {
+  platform: WorldPlatform;
+  botId: string;
+  chatKind: WorldChatKind;
+  chatLabel: string;
+  topicLabel?: string;
+} | null {
+  const ghParsed = parseGitHubScopePath(scopeKey);
+  if (ghParsed) {
+    const repoLabel = `${ghParsed.owner}/${ghParsed.repo}`;
+    const chatLabel =
+      ghParsed.resourceKind === "pr"
+        ? `${repoLabel} #${ghParsed.number} (PR)`
+        : ghParsed.resourceKind === "discussion"
+          ? `${repoLabel} Discussion #${ghParsed.number}`
+          : repoLabel;
+    const topicLabel =
+      ghParsed.resourceKind === "discussion"
+        ? `Discussion #${ghParsed.number}`
+        : `#${ghParsed.number}`;
+    return { platform: "github", botId: ghParsed.botId, chatKind: "group", chatLabel, topicLabel };
+  }
+  if (parts[2] === "repo" && parts[3] && parts[4]) {
+    const repoLabel = `${parts[3]}/${parts[4]}`;
+    const isThreadKind =
+      parts[5] === "issue" ||
+      parts[5] === "pr" ||
+      parts[5] === "discussion" ||
+      parts[5] === "thread" ||
+      parts[5] === "topic";
+    const num =
+      isThreadKind && parts[6]
+        ? parts[5] === "discussion"
+          ? `Discussion #${parts[6]}`
+          : `#${parts[6]}`
+        : undefined;
+    return {
+      platform: "github",
+      botId,
+      chatKind: "group",
+      chatLabel: repoLabel,
+      ...(num ? { topicLabel: num } : {}),
+    };
+  }
+  if (
+    parts[2] === "group" &&
+    parts[3] &&
+    parts[4] &&
+    (parts[5] === "thread" || parts[5] === "topic") &&
+    parts[6]
+  ) {
+    return {
+      platform: "github",
+      botId,
+      chatKind: "group",
+      chatLabel: `${parts[3]}/${parts[4]}`,
+      topicLabel: `#${parts[6]}`,
+    };
+  }
+  return null;
+}
+
 export function parseScopeFallback(scopeKey: string): {
   platform: WorldPlatform;
   botId: string;
@@ -623,63 +408,8 @@ export function parseScopeFallback(scopeKey: string): {
   const platform: WorldPlatform = isWorldPlatform(parts[0]) ? parts[0] : "qq";
   const botId = parts[1] || "default";
   if (platform === "github") {
-    const ghParsed = parseGitHubScopePath(scopeKey);
-    if (ghParsed) {
-      const repoLabel = `${ghParsed.owner}/${ghParsed.repo}`;
-      const chatLabel =
-        ghParsed.resourceKind === "pr"
-          ? `${repoLabel} #${ghParsed.number} (PR)`
-          : ghParsed.resourceKind === "discussion"
-            ? `${repoLabel} Discussion #${ghParsed.number}`
-            : repoLabel;
-      const topicLabel =
-        ghParsed.resourceKind === "discussion"
-          ? `Discussion #${ghParsed.number}`
-          : `#${ghParsed.number}`;
-      return {
-        platform: "github",
-        botId: ghParsed.botId,
-        chatKind: "group",
-        chatLabel,
-        topicLabel,
-      };
-    }
-    if (parts[2] === "repo" && parts[3] && parts[4]) {
-      const repoLabel = `${parts[3]}/${parts[4]}`;
-      const num =
-        (parts[5] === "issue" ||
-          parts[5] === "pr" ||
-          parts[5] === "discussion" ||
-          parts[5] === "thread" ||
-          parts[5] === "topic") &&
-        parts[6]
-          ? parts[5] === "discussion"
-            ? `Discussion #${parts[6]}`
-            : `#${parts[6]}`
-          : undefined;
-      return {
-        platform: "github",
-        botId,
-        chatKind: "group",
-        chatLabel: repoLabel,
-        ...(num ? { topicLabel: num } : {}),
-      };
-    }
-    if (
-      parts[2] === "group" &&
-      parts[3] &&
-      parts[4] &&
-      (parts[5] === "thread" || parts[5] === "topic") &&
-      parts[6]
-    ) {
-      return {
-        platform: "github",
-        botId,
-        chatKind: "group",
-        chatLabel: `${parts[3]}/${parts[4]}`,
-        topicLabel: `#${parts[6]}`,
-      };
-    }
+    const gh = parseGitHubScopeFallback(scopeKey, parts, botId);
+    if (gh) return gh;
   }
   const chatKind: WorldChatKind =
     parts[2] === "private" || parts[2] === "dm" ? "private" : "group";
@@ -803,10 +533,7 @@ export function resolveScopeTarget(
   const availableScopes = buildAvailableScopesList(allBindings, discovered);
 
   if (opts.scopeKey) {
-    return {
-      ok: true,
-      target: materializeTarget(opts.scopeKey, allBindings, discovered),
-    };
+    return { ok: true, target: materializeTarget(opts.scopeKey, allBindings, discovered) };
   }
 
   if (opts.chatLabel) {
@@ -823,10 +550,7 @@ export function resolveScopeTarget(
         matchLabel(b.chatLabel, b.topicLabel, needle, exact),
       );
       if (bindingHit) {
-        return {
-          ok: true,
-          target: materializeTarget(bindingHit.scopeKey, allBindings, discovered),
-        };
+        return { ok: true, target: materializeTarget(bindingHit.scopeKey, allBindings, discovered) };
       }
       const discoveredHit = discovered.find((d) =>
         matchLabel(d.chatLabel, d.topicLabel, needle, exact),
@@ -847,7 +571,6 @@ export function resolveScopeTarget(
     };
   }
 
-  // Auto-resolve: prefer a scope bound to the current session, then any configured/discovered scope.
   const autoBinding =
     (sessionId
       ? allBindings.find((b) => b.enabled && b.sessionId === sessionId) ??
@@ -857,17 +580,10 @@ export function resolveScopeTarget(
     allBindings[0];
 
   if (autoBinding) {
-    return {
-      ok: true,
-      target: materializeTarget(autoBinding.scopeKey, allBindings, discovered),
-    };
+    return { ok: true, target: materializeTarget(autoBinding.scopeKey, allBindings, discovered) };
   }
-
   if (discovered.length > 0) {
-    return {
-      ok: true,
-      target: materializeTarget(discovered[0]!.scopeKey, allBindings, discovered),
-    };
+    return { ok: true, target: materializeTarget(discovered[0]!.scopeKey, allBindings, discovered) };
   }
 
   return {
@@ -890,3 +606,44 @@ export function* emitJsonResult(
   });
   return { status };
 }
+
+export const failFatal = (
+  execCtx: ToolExecutionContext,
+  code: string,
+  reason: string,
+  extra?: Record<string, unknown>,
+) => emitJsonResult(execCtx, { ok: false, ...extra, code, reason }, "fatal");
+
+export const failCaught = (
+  execCtx: ToolExecutionContext,
+  err: unknown,
+  extra?: Record<string, unknown>,
+) => {
+  const info = extractErrorInfo(err);
+  return emitJsonResult(execCtx, { ok: false, ...extra, code: info.code, reason: info.reason });
+};
+
+export const denyUntrusted = (
+  execCtx: ToolExecutionContext,
+  triggerTier: string,
+  reason: string,
+  extra?: Record<string, unknown>,
+) =>
+  emitJsonResult(execCtx, {
+    ok: false,
+    ...extra,
+    code: "untrusted_member_denied",
+    triggerTier,
+    reason,
+  });
+
+export const failUnresolvedScope = (
+  execCtx: ToolExecutionContext,
+  resolved: { code: string; reason: string; availableScopes: unknown },
+) =>
+  emitJsonResult(execCtx, {
+    ok: false,
+    code: resolved.code,
+    reason: resolved.reason,
+    availableScopes: resolved.availableScopes,
+  });

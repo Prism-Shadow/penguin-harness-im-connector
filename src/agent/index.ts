@@ -3,15 +3,18 @@
  * World IM inspection and action tools to Penguin Agents via `registerHostToolsProvider`.
  *
  * Modularized architecture (zero circular dependencies):
- * - `./world/tool-guard.ts`: `createWorldHostToolGuard`, controller interfaces, trust-tier & scope helpers
- * - `./world/tool-defs-read.ts`: read/query tools (`world_list_scopes`, `world_inspect_capabilities`,
- *   `world_read_history`, `world_explain_routing`, `world_guide`, `world_cursor`, `world_worker_status`)
- * - `./world/tool-defs-write.ts`: thin barrel combining:
- *   - `./world/tool-defs-messaging.ts`: messaging/interaction write tools (`world_send_message`,
+ * - `./tool-types.ts`: shared controller & tool TypeScript contracts
+ * - `./tool-guard.ts`: `createWorldHostToolGuard`, trust-tier & scope helpers
+ * - `./tool-defs-read.ts` + `./tool-defs-status.ts`: read/query tools (`world_list_scopes`,
+ *   `world_inspect_capabilities`, `world_read_history`, `world_explain_routing`,
+ *   `world_guide`, `world_cursor`, `world_worker_status`)
+ * - `./tool-defs-write.ts`: thin barrel combining:
+ *   - `./tool-defs-messaging.ts`: messaging/interaction write tools (`world_send_message`,
  *     `world_call_action`, `world_ask_user`, `world_relay_session`, `world_stop_turn`)
- *   - `./world/tool-defs-control.ts`: control/governance write tools (`world_request_action`,
- *     `world_manage_binding`, `world_onboard`, `world_claim_owner`, `world_handover_scope`,
- *     `world_filter`)
+ *   - `./tool-defs-control.ts`: thin composer over `./tool-defs-governance.ts`
+ *     (`world_request_action`, `world_manage_binding`), `./tool-defs-onboard.ts`
+ *     (`world_onboard`, `world_claim_owner`), and `./tool-defs-automation.ts`
+ *     (`world_handover_scope`, `world_filter`)
  *
  * Security & governance invariants:
  * - Zero secret leakage: raw bot credentials (`appSecret`, `botToken`, `token`, `account.config`)

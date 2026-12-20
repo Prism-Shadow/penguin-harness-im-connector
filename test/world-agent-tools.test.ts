@@ -124,7 +124,6 @@ function createTestHarness(opts: {
         startedAt: "2026-01-01T00:00:00.000Z",
         uptimeMs: 12_345,
         worldProtocolMajor: 1,
-        worldRuntimePath: null,
         worldFeatures: ["scopes", "origin.reply"],
         activeReceivers: accounts
           .filter((a) => a.enabled)
@@ -135,7 +134,6 @@ function createTestHarness(opts: {
             connection: "connected",
             scopeCount: bindings.filter((b) => b.platform === a.platform && b.botId === a.botId)
               .length,
-            viaWorldRuntime: true,
           })),
         bindingCount: bindings.length,
         accountCount: accounts.length,
@@ -146,23 +144,19 @@ function createTestHarness(opts: {
     },
 
     explainEvent(req) {
-      return evaluateExplain(
-        req,
-        {
-          bindings: worldState.listBindings(),
-          accounts: worldState.listAccounts(),
-          isHistoryRetained: (scopeKey) => messagingHistory.getPolicy(scopeKey).retain,
-        },
-        null,
-      );
+      return evaluateExplain(req, {
+        bindings: worldState.listBindings(),
+        accounts: worldState.listAccounts(),
+        isHistoryRetained: (scopeKey) => messagingHistory.getPolicy(scopeKey).retain,
+      });
     },
 
     buildScopeCapabilityMatrix(input) {
-      return buildScopeCapabilityMatrix({ ...input, worldMod: null });
+      return buildScopeCapabilityMatrix(input);
     },
 
     getSetupGuides() {
-      return getSetupGuides(null);
+      return getSetupGuides();
     },
 
     getActiveTriggerOrigin() {
@@ -276,7 +270,6 @@ function createTestHarness(opts: {
         text: args.text,
         markdown: args.markdown ?? binding.markdown,
         deliveredAt: nowIso,
-        viaWorldRuntime: true,
       };
       const delivery: WorldDeliveryRecord = {
         id: "dlv_proactive_1",
@@ -438,7 +431,6 @@ function createTestHarness(opts: {
           localHistoryCount: messagingHistory.countScope(args.scopeKey),
         },
         ...(binding ? { binding } : {}),
-        worldMod: null,
       });
       const item = matrix.find((i) => i.key === args.action);
       if (item && (item.status === "locked" || item.status === "unsupported")) {
@@ -451,7 +443,7 @@ function createTestHarness(opts: {
           ...(item.unlockHint ? { unlockHint: item.unlockHint } : {}),
         };
       }
-      const manifest = getPlatformManifest(platform, null);
+      const manifest = getPlatformManifest(platform);
       const declared = new Set([
         ...manifest.requiredActions,
         ...manifest.optionalActions,

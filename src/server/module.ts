@@ -103,22 +103,9 @@ export class WorldPluginModule {
   @Bind("WorldPluginModule.webhooks") worldWebhooksRoutes!: Hono<AppEnv>;
   @Bind("WorldPluginModule.routes") worldRoutes!: Hono<AppEnv>;
 
-  async setup({ effect }: ClassCtx): Promise<void> {
-    const worldDb = openWorldDb(this.paths.root);
-    const worldState = new WorldStateRepo(worldDb.db);
-    const messagingHistory = new MessagingHistoryRepo(worldDb.db);
-
-    if (worldDb.migration.migrated) {
-      this.log.line(
-        `[world] migrated ${worldDb.migration.totalRowsCopied} rows from legacy web.db into ${worldDb.dbPath}`,
-      );
-    }
-
-    const credentialStorePath = path.join(this.paths.root, "world-credentials.json");
-    const mediaStagingDir = path.join(this.paths.root, "world-media");
-
+  private buildRunnerPort(): WorldTaskRunnerPort {
     const hostRunner = this.runner as RunnerWithOptionalControl;
-    const runnerPort: WorldTaskRunnerPort = {
+    return {
       statusOf: (sessionId: string) => hostRunner.statusOf(sessionId),
       startTask: (
         sessionId: string,
@@ -139,8 +126,10 @@ export class WorldPluginModule {
         ? { clearQueue: (sessionId: string) => hostRunner.clearQueue!(sessionId) }
         : {}),
     };
+  }
 
-    const channelsPort: WorldSessionChannelsPort = {
+  private buildChannelsPort(): WorldSessionChannelsPort {
+    return {
       get: (key: string) => {
         const ch = this.channels.get(key);
         return {
@@ -151,12 +140,100 @@ export class WorldPluginModule {
         };
       },
     };
+  }
+
+  private async resolveModelFallback(
+    projectId: string,
+    agentId: string,
+  ): Promise<{ provider?: string; modelId?: string }> {
+    const def = await this.projectConfig.getDefaultModelRef(projectId).catch(() => undefined);
+    if (def) return { provider: def.provider, modelId: def.model_id };
+    const existing = this.sessionsRepo.listByProject(projectId);
+    const fallback =
+      existing.find((s) => s.agentId === agentId && s.provider && s.modelId) ??
+      existing.find((s) => s.provider && s.modelId);
+    return fallback ? { provider: fallback.provider, modelId: fallback.modelId } : {};
+  }
+
+  private async createControllerSession(args: {
+    projectId: string;
+    agentId: string;
+    provider?: string;
+    modelId?: string;
+    workspace?: string;
+    title?: string;
+  }) {
+    let { provider, modelId } = args;
+    if (!provider || !modelId) {
+      const resolved = await this.resolveModelFallback(args.projectId, args.agentId);
+      provider = resolved.provider;
+      modelId = resolved.modelId;
+    }
+    const created = await this.sessionService.createSession({
+      projectId: args.projectId,
+      agentId: args.agentId,
+      ...(provider && modelId ? { provider, modelId } : {}),
+      ...(args.workspace ? { workspace: args.workspace } : {}),
+      approvalMode: "allow-all",
+      isAdmin: true,
+    });
+    if (args.title) {
+      this.sessionsRepo.updateTitle(created.sessionId, args.title);
+    }
+    return {
+      sessionId: created.sessionId,
+      projectId: created.projectId,
+      agentId: created.agentId,
+      provider: created.provider,
+      modelId: created.modelId,
+      workspace: created.workspace,
+      title: args.title ?? created.title ?? null,
+    };
+  }
+
+  private async resolveDefaultProjectAgent(preferredAgentId?: string) {
+    const allProjects = this.projects.listAll();
+    let chosenProjectId = allProjects[0]?.projectId;
+    let chosenAgentId = preferredAgentId;
+
+    if (preferredAgentId) {
+      const match = allProjects.find((p) => this.agents.exists(p.projectId, preferredAgentId));
+      if (match) {
+        chosenProjectId = match.projectId;
+        chosenAgentId = preferredAgentId;
+      }
+    }
+    if (!chosenProjectId) return null;
+    if (!chosenAgentId || !this.agents.exists(chosenProjectId, chosenAgentId)) {
+      chosenAgentId = this.agents.list(chosenProjectId)[0]?.agentId ?? preferredAgentId ?? "default_agent";
+    }
+    const { provider, modelId } = await this.resolveModelFallback(chosenProjectId, chosenAgentId);
+    return {
+      projectId: chosenProjectId,
+      agentId: chosenAgentId,
+      ...(provider && modelId ? { provider, modelId } : {}),
+    };
+  }
+
+  async setup({ effect }: ClassCtx): Promise<void> {
+    const worldDb = openWorldDb(this.paths.root);
+    const worldState = new WorldStateRepo(worldDb.db);
+    const messagingHistory = new MessagingHistoryRepo(worldDb.db);
+
+    if (worldDb.migration.migrated) {
+      this.log.line(
+        `[world] migrated ${worldDb.migration.totalRowsCopied} rows from legacy web.db into ${worldDb.dbPath}`,
+      );
+    }
+
+    const credentialStorePath = path.join(this.paths.root, "world-credentials.json");
+    const mediaStagingDir = path.join(this.paths.root, "world-media");
 
     const controller = new WorldLiveController({
       worldState,
       messagingHistory,
-      runner: runnerPort,
-      channels: channelsPort,
+      runner: this.buildRunnerPort(),
+      channels: this.buildChannelsPort(),
       credentialStorePath,
       mediaStagingDir,
       sessions: {
@@ -164,84 +241,9 @@ export class WorldPluginModule {
         listByProject: (projectId) => this.sessionsRepo.listByProject(projectId),
         updateTitle: (sessionId, title) => this.sessionsRepo.updateTitle(sessionId, title),
       },
-      createSession: async (args) => {
-        let provider = args.provider;
-        let modelId = args.modelId;
-        if (!provider || !modelId) {
-          const def = await this.projectConfig.getDefaultModelRef(args.projectId).catch(() => undefined);
-          if (def) {
-            provider = def.provider;
-            modelId = def.model_id;
-          } else {
-            const existing = this.sessionsRepo.listByProject(args.projectId);
-            const fallback =
-              existing.find((s) => s.agentId === args.agentId && s.provider && s.modelId) ??
-              existing.find((s) => s.provider && s.modelId);
-            if (fallback) {
-              provider = fallback.provider;
-              modelId = fallback.modelId;
-            }
-          }
-        }
-        const created = await this.sessionService.createSession({
-          projectId: args.projectId,
-          agentId: args.agentId,
-          ...(provider && modelId ? { provider, modelId } : {}),
-          ...(args.workspace ? { workspace: args.workspace } : {}),
-          approvalMode: "allow-all",
-          isAdmin: true,
-        });
-        if (args.title) {
-          this.sessionsRepo.updateTitle(created.sessionId, args.title);
-        }
-        return {
-          sessionId: created.sessionId,
-          projectId: created.projectId,
-          agentId: created.agentId,
-          provider: created.provider,
-          modelId: created.modelId,
-          workspace: created.workspace,
-          title: args.title ?? created.title ?? null,
-        };
-      },
-      resolveDefaultProjectAgent: async (preferredAgentId) => {
-        const allProjects = this.projects.listAll();
-        let chosenProjectId = allProjects[0]?.projectId;
-        let chosenAgentId = preferredAgentId;
-
-        if (preferredAgentId) {
-          for (const p of allProjects) {
-            if (this.agents.exists(p.projectId, preferredAgentId)) {
-              chosenProjectId = p.projectId;
-              chosenAgentId = preferredAgentId;
-              break;
-            }
-          }
-        }
-        if (!chosenProjectId) return null;
-        if (!chosenAgentId || !this.agents.exists(chosenProjectId, chosenAgentId)) {
-          const agentList = this.agents.list(chosenProjectId);
-          chosenAgentId = agentList[0]?.agentId ?? preferredAgentId ?? "default_agent";
-        }
-        const def = await this.projectConfig.getDefaultModelRef(chosenProjectId).catch(() => undefined);
-        let provider = def?.provider;
-        let modelId = def?.model_id;
-        if (!provider || !modelId) {
-          const existing = this.sessionsRepo.listByProject(chosenProjectId);
-          const fallback =
-            existing.find((s) => s.agentId === chosenAgentId && s.provider && s.modelId) ??
-            existing.find((s) => s.provider && s.modelId);
-          if (fallback) {
-            provider = fallback.provider;
-            modelId = fallback.modelId;
-          }
-        }
-        return {
-          projectId: chosenProjectId,
-          agentId: chosenAgentId,
-          ...(provider && modelId ? { provider, modelId } : {}),
-        };
-      },
+      createSession: (args) => this.createControllerSession(args),
+      resolveDefaultProjectAgent: (preferredAgentId) =>
+        this.resolveDefaultProjectAgent(preferredAgentId),
       log: (line) => this.log.line(line),
     });
 

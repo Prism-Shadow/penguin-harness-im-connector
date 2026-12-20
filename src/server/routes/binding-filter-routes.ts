@@ -1,47 +1,35 @@
 /**
- * World Bindings, Dual-Direction Hook Filters, Scope History, Cursors & Isolation HTTP routes:
- * - `GET/POST /filters`, `DELETE /filters/:name` (v2 symmetric inbound/outbound hook filters)
- * - `GET /messages`, `GET/DELETE /scopes/:scopeKey/messages`, `POST /scopes/:scopeKey/history-policy`
- * - `POST /scopes/:scopeKey/split-independent`, `POST /scopes/:scopeKey/request-share`
- * - `GET/PUT/DELETE /cursors`
+ * World Bindings HTTP routes & barrel registrar combining `./filter-scope-routes.ts`:
  * - `POST /bindings`, `PATCH /bindings/:name`, `DELETE /bindings/:name`
+ * - delegates `/filters/*`, `/messages`, `/scopes/*`, `/cursors` to `./filter-scope-routes.ts`
  *
- * ZERO imports from `./index.js`.
+ * Strict DAG: ZERO imports from `./index.js`.
  */
 import type { Context, Hono } from "hono";
 import { HttpError, type AppEnv } from "@prismshadow/penguin-server/plugin";
-import type { UpsertWorldInboundFilterInput } from "../../storage/index.js";
-import {
-  listWorldFilterPresets,
-  materializeWorldFilterPreset,
-} from "../../engine/index.js";
 import type {
   WorldChatKind,
   WorldHookFilterDirection,
   WorldHookFilterOnError,
   WorldHookFilterRule,
-  WorldInboundFilterKind,
 } from "../../shared/vocabulary.js";
 import {
-  fallbackRequestCrossGroupShare,
-  fallbackSplitScopeIndependent,
-} from "./fallbacks.js";
+  persistFilterRule,
+  registerFilterEndpoints,
+  registerScopeHistoryEndpoints,
+} from "./filter-scope-routes.js";
 import {
   badRequest,
   evaluateCompatibility,
   isWorldBackMode,
   isWorldChatKind,
   isWorldEmitMode,
-  isWorldHookFilterDirection,
   isWorldOnMode,
   isWorldPlatform,
   optionalBoolean,
   optionalString,
   readJson,
-  readOptionalJson,
   requireString,
-  resolveWorldDataRoot,
-  rethrowControllerError,
   safeDecodeParam,
   sanitizeSlug,
   validateFilterOnErrorForDirection,
@@ -55,6 +43,55 @@ interface ParsedBindingScriptSpec {
   cwd?: string;
   onError?: WorldHookFilterOnError;
   enabled?: boolean;
+}
+
+function omitUndefined<T extends object>(obj: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out as T;
+}
+
+function parseBindingScriptObject(
+  obj: Record<string, unknown>,
+  fieldName: string,
+  direction: WorldHookFilterDirection,
+): ParsedBindingScriptSpec {
+  const command = typeof obj.command === "string" ? obj.command.trim() : "";
+  if (!command) throw badRequest(`${fieldName}.command 必须为非空字符串。`);
+
+  let args: string[] | undefined;
+  if (obj.args !== undefined) {
+    if (!Array.isArray(obj.args) || !obj.args.every((item) => typeof item === "string")) {
+      throw badRequest(`${fieldName}.args 必须为字符串数组。`);
+    }
+    args = obj.args;
+  }
+  let timeoutMs: number | undefined;
+  if (obj.timeoutMs !== undefined) {
+    if (typeof obj.timeoutMs !== "number" || !Number.isFinite(obj.timeoutMs) || obj.timeoutMs <= 0) {
+      throw badRequest(`${fieldName}.timeoutMs 必须为正数。`);
+    }
+    timeoutMs = Math.floor(obj.timeoutMs);
+  }
+  let cwd: string | undefined;
+  if (obj.cwd !== undefined) {
+    if (typeof obj.cwd !== "string") throw badRequest(`${fieldName}.cwd 必须为字符串。`);
+    cwd = obj.cwd.trim() || undefined;
+  }
+  const onError = validateFilterOnErrorForDirection(obj.onError, direction);
+  if (obj.enabled !== undefined && typeof obj.enabled !== "boolean") {
+    throw badRequest(`${fieldName}.enabled 必须为布尔值。`);
+  }
+  return omitUndefined<ParsedBindingScriptSpec>({
+    command,
+    args,
+    timeoutMs,
+    cwd,
+    onError,
+    enabled: obj.enabled as boolean | undefined,
+  });
 }
 
 function parseBindingScriptInput(
@@ -79,68 +116,7 @@ function parseBindingScriptInput(
   if (typeof raw !== "object" || Array.isArray(raw)) {
     throw badRequest(`${fieldName} 必须为命令字符串或脚本配置对象。`);
   }
-  const obj = raw as Record<string, unknown>;
-  const command = typeof obj.command === "string" ? obj.command.trim() : "";
-  if (!command) {
-    throw badRequest(`${fieldName}.command 必须为非空字符串。`);
-  }
-  let args: string[] | undefined;
-  if (obj.args !== undefined) {
-    if (!Array.isArray(obj.args) || !obj.args.every((item) => typeof item === "string")) {
-      throw badRequest(`${fieldName}.args 必须为字符串数组。`);
-    }
-    args = obj.args;
-  }
-  let timeoutMs: number | undefined;
-  if (obj.timeoutMs !== undefined) {
-    if (typeof obj.timeoutMs !== "number" || !Number.isFinite(obj.timeoutMs) || obj.timeoutMs <= 0) {
-      throw badRequest(`${fieldName}.timeoutMs 必须为正数。`);
-    }
-    timeoutMs = Math.floor(obj.timeoutMs);
-  }
-  let cwd: string | undefined;
-  if (obj.cwd !== undefined) {
-    if (typeof obj.cwd !== "string") {
-      throw badRequest(`${fieldName}.cwd 必须为字符串。`);
-    }
-    cwd = obj.cwd.trim() || undefined;
-  }
-  const onError = validateFilterOnErrorForDirection(obj.onError, direction);
-  let enabled: boolean | undefined;
-  if (obj.enabled !== undefined) {
-    if (typeof obj.enabled !== "boolean") {
-      throw badRequest(`${fieldName}.enabled 必须为布尔值。`);
-    }
-    enabled = obj.enabled;
-  }
-  return {
-    command,
-    ...(args ? { args } : {}),
-    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-    ...(cwd ? { cwd } : {}),
-    ...(onError ? { onError } : {}),
-    ...(enabled !== undefined ? { enabled } : {}),
-  };
-}
-
-function persistFilterRule(
-  deps: WorldRouteDeps,
-  input: UpsertWorldInboundFilterInput,
-): WorldHookFilterRule {
-  if (deps.controller) {
-    try {
-      return deps.controller.upsertPersistedFilter(input);
-    } catch (err) {
-      rethrowControllerError(err);
-    }
-  }
-  if (
-    input.kind === "command" &&
-    (typeof input.config?.command !== "string" || input.config.command.trim() === "")
-  ) {
-    throw badRequest('command 类型过滤器必须在 config 中提供非空 "command"。');
-  }
-  return deps.worldState.upsertInboundFilter(input);
+  return parseBindingScriptObject(raw as Record<string, unknown>, fieldName, direction);
 }
 
 function upsertBindingAttachedScript(
@@ -154,604 +130,271 @@ function upsertBindingAttachedScript(
   },
 ): WorldHookFilterRule {
   const ruleName = params.preferredName?.trim() || `${params.bindingName}:${params.direction}`;
-  const config: Record<string, unknown> = {
+  const config: Record<string, unknown> = omitUndefined({
     command: params.script.command,
-    ...(params.script.args ? { args: params.script.args } : {}),
-    ...(params.script.timeoutMs !== undefined ? { timeoutMs: params.script.timeoutMs } : {}),
-    ...(params.script.cwd ? { cwd: params.script.cwd } : {}),
-  };
-  return persistFilterRule(deps, {
-    name: ruleName,
-    scopeKey: params.scopeKey,
-    direction: params.direction,
-    bindingName: params.bindingName,
-    kind: "command",
-    config,
-    ...(params.script.onError ? { onError: params.script.onError } : {}),
-    enabled: params.script.enabled ?? true,
+    args: params.script.args,
+    timeoutMs: params.script.timeoutMs,
+    cwd: params.script.cwd,
   });
+  return persistFilterRule(
+    deps,
+    omitUndefined({
+      name: ruleName,
+      scopeKey: params.scopeKey,
+      direction: params.direction,
+      bindingName: params.bindingName,
+      kind: "command" as const,
+      config,
+      onError: params.script.onError,
+      enabled: params.script.enabled ?? true,
+    }),
+  );
 }
 
-export function registerBindingFilterRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
-  // ---- Persisted Runtime Hook Filters (v2 symmetric `inbound` & `outbound`) ----
+function parseBindingModeFields(body: Record<string, unknown>) {
+  const on = (body as { on?: unknown }).on;
+  if (on !== undefined && !isWorldOnMode(on)) throw badRequest("on 必须为 off、mention 或 all。");
+  const back = (body as { back?: unknown }).back;
+  if (back !== undefined && !isWorldBackMode(back)) throw badRequest("back 必须为 off、reply 或 send。");
+  const emit = (body as { emit?: unknown }).emit;
+  if (emit !== undefined && !isWorldEmitMode(emit)) throw badRequest("emit 必须为 final 或 each。");
+  return { on, back, emit };
+}
 
-  app.get("/filters", (c) => {
-    const rawDirection = c.req.query("direction")?.trim();
-    let direction: WorldHookFilterDirection | undefined;
-    if (rawDirection !== undefined && rawDirection !== "") {
-      if (!isWorldHookFilterDirection(rawDirection)) {
-        throw badRequest('direction 必须为 "inbound" 或 "outbound"。');
-      }
-      direction = rawDirection;
-    }
-    const scopeKey = c.req.query("scopeKey")?.trim() || undefined;
-    const bindingName = c.req.query("bindingName")?.trim() || undefined;
-    const filter = {
-      ...(direction ? { direction } : {}),
-      ...(scopeKey ? { scopeKey } : {}),
-      ...(bindingName ? { bindingName } : {}),
-    };
-    const filters = deps.controller
-      ? deps.controller.listPersistedFilters(filter)
-      : deps.worldState.listHookFilters(filter);
-    return c.json({ filters });
-  });
+function parseCreateBindingBody(body: Record<string, unknown>) {
+  const scopeKey = requireString(body, "scopeKey", { minLen: 1, maxLen: 200 }).trim();
+  const sessionId = requireString(body, "sessionId", { minLen: 1, maxLen: 200 }).trim();
+  const rawPlatform = (body as { platform?: unknown }).platform;
+  if (rawPlatform !== "board" && !isWorldPlatform(rawPlatform)) {
+    throw badRequest("platform 必须为 qq、feishu、telegram、discord、wechat 或 github 之一。");
+  }
+  const chatKindRaw = (body as { chatKind?: unknown }).chatKind;
+  const chatKind: WorldChatKind = isWorldChatKind(chatKindRaw) ? chatKindRaw : "group";
+  const resourceKindRaw = optionalString(body, "resourceKind", { maxLen: 64 })?.trim();
+  const explicitNonImKind =
+    resourceKindRaw ??
+    (typeof chatKindRaw === "string" && !isWorldChatKind(chatKindRaw) ? chatKindRaw.trim() : undefined);
+  const chatLabel =
+    optionalString(body, "chatLabel", { maxLen: 120 })?.trim() || (chatKind === "private" ? "私聊" : "群聊");
+  const rawName = optionalString(body, "name", { maxLen: 120 })?.trim();
+  const rawReqFields = (body as { requiredFields?: unknown }).requiredFields;
+  const requiredFields = Array.isArray(rawReqFields)
+    ? rawReqFields.filter((f): f is string => typeof f === "string" && f.trim() !== "")
+    : undefined;
+  const modes = parseBindingModeFields(body);
 
-  app.post("/filters", async (c) => {
-    const body = await readJson(c);
-    const name = requireString(body, "name", { minLen: 1, maxLen: 120 }).trim();
-    const scopeKey = optionalString(body, "scopeKey", { maxLen: 240 })?.trim() || "*";
-    const rawDirection = (body as { direction?: unknown }).direction;
-    if (rawDirection !== undefined && !isWorldHookFilterDirection(rawDirection)) {
-      throw badRequest('direction 必须为 "inbound" 或 "outbound"。');
-    }
-    const direction: WorldHookFilterDirection = rawDirection ?? "inbound";
-    const bindingName = optionalString(body, "bindingName", { maxLen: 120 })?.trim() || undefined;
-    const rawKind = (body as { kind?: unknown }).kind;
-    if (rawKind !== "debounce" && rawKind !== "command") {
-      throw badRequest('kind 必须为 "debounce" 或 "command"。');
-    }
-    const kind: WorldInboundFilterKind = rawKind;
-    if (direction === "outbound" && kind === "debounce") {
-      throw badRequest('出站过滤器（direction="outbound"）不支持 debounce 类型，仅支持 "command" 脚本。');
-    }
-    const rawConfig = (body as { config?: unknown }).config;
-    if (rawConfig !== undefined && (rawConfig === null || typeof rawConfig !== "object" || Array.isArray(rawConfig))) {
-      throw badRequest("config 必须为 JSON 对象。");
-    }
-    const config = (rawConfig as Record<string, unknown> | undefined) ?? {};
-    const onError = validateFilterOnErrorForDirection(
-      (body as { onError?: unknown }).onError,
-      direction,
-    );
-    const enabled = optionalBoolean(body, "enabled") ?? true;
+  return {
+    scopeKey,
+    sessionId,
+    rawPlatform,
+    botId: optionalString(body, "botId", { maxLen: 200 })?.trim() || scopeKey.split("/")[1] || "default",
+    chatKind,
+    explicitNonImKind,
+    chatLabel,
+    topicLabel: optionalString(body, "topicLabel", { maxLen: 120 })?.trim(),
+    eventType: optionalString(body, "eventType", { maxLen: 64 })?.trim(),
+    consumer: optionalString(body, "consumer", { maxLen: 80 })?.trim(),
+    requiredFields,
+    name: rawName ? sanitizeSlug(rawName) : sanitizeSlug(`${rawPlatform}-${chatLabel}-${sessionId.slice(-6)}`),
+    on: modes.on ?? ("mention" as const),
+    back: modes.back ?? ("reply" as const),
+    emit: modes.emit ?? ("final" as const),
+    observe: optionalBoolean(body, "observe") ?? false,
+    split: optionalBoolean(body, "split") ?? false,
+    markdown: optionalBoolean(body, "markdown") ?? true,
+    retainHistory: optionalBoolean(body, "retainHistory") ?? false,
+    allowProactiveTool: optionalBoolean(body, "allowProactiveTool"),
+    syncDesktopOutput: optionalBoolean(body, "syncDesktopOutput"),
+    enabled: optionalBoolean(body, "enabled") ?? true,
+    inboundFilter: optionalString(body, "inboundFilter", { maxLen: 120 })?.trim() || undefined,
+    outboundFilter: optionalString(body, "outboundFilter", { maxLen: 120 })?.trim() || undefined,
+    inboundScript: parseBindingScriptInput((body as { inboundScript?: unknown }).inboundScript, "inbound", false),
+    outboundScript: parseBindingScriptInput((body as { outboundScript?: unknown }).outboundScript, "outbound", false),
+  };
+}
 
-    const filter = persistFilterRule(deps, {
-      name,
-      scopeKey,
-      direction,
-      ...(bindingName ? { bindingName } : {}),
-      kind,
-      config,
-      ...(onError ? { onError } : {}),
-      enabled,
-    });
-    return c.json({ filter }, 201);
-  });
+function applyBindingScriptAttachment(
+  deps: WorldRouteDeps,
+  bindingName: string,
+  scopeKey: string,
+  direction: WorldHookFilterDirection,
+  filterName: string | null | undefined,
+  script: ParsedBindingScriptSpec | null | undefined,
+): string | null | undefined {
+  if (script === null && filterName === undefined) return null;
+  if (!script) return filterName;
+  return upsertBindingAttachedScript(deps, omitUndefined({
+    bindingName,
+    scopeKey,
+    direction,
+    preferredName: typeof filterName === "string" && filterName ? filterName : undefined,
+    script,
+  })).name;
+}
 
-  app.get("/filters/presets", (c) => {
-    return c.json({ ok: true, presets: listWorldFilterPresets() });
-  });
+async function handleCreateBinding(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const parsed = parseCreateBindingBody(await readJson(c));
+  const compatibility = evaluateCompatibility(
+    deps,
+    omitUndefined({
+      platform: parsed.rawPlatform,
+      scopeKey: parsed.scopeKey,
+      chatKind: parsed.chatKind,
+      resourceKind: parsed.explicitNonImKind,
+      topicLabel: parsed.topicLabel,
+      on: parsed.on,
+      observe: parsed.observe,
+      back: parsed.back,
+      eventType: parsed.eventType,
+      requiredFields: parsed.requiredFields,
+      consumer: parsed.consumer,
+    }),
+  );
 
-  app.post("/filters/from-preset", async (c) => {
-    const body = await readJson(c);
-    const presetId = requireString(body, "presetId", { minLen: 1, maxLen: 80 }).trim();
-    const scopeKey = requireString(body, "scopeKey", { minLen: 1, maxLen: 240 }).trim();
-    const name = optionalString(body, "name", { maxLen: 120 })?.trim() || undefined;
-    const enabled = optionalBoolean(body, "enabled") ?? true;
-    const rawWindowMs = (body as { windowMs?: unknown }).windowMs;
-    let windowMs: number | undefined;
-    if (rawWindowMs !== undefined) {
-      if (typeof rawWindowMs !== "number" || !Number.isFinite(rawWindowMs) || rawWindowMs <= 0) {
-        throw badRequest("windowMs 必须为正整数毫秒。");
-      }
-      windowMs = Math.floor(rawWindowMs);
-    }
-
-    let materialized: ReturnType<typeof materializeWorldFilterPreset>;
-    try {
-      materialized = materializeWorldFilterPreset({
-        presetId,
-        dataRoot: resolveWorldDataRoot(deps),
-        scopeKey,
-        ...(name ? { name } : {}),
-        enabled,
-        ...(windowMs !== undefined ? { windowMs } : {}),
-      });
-    } catch (err) {
-      const e = err as Error & { statusCode?: number; code?: string };
-      throw new HttpError(e.statusCode ?? 400, e.code ?? "invalid_filter_preset", e.message);
-    }
-
-    const filter = persistFilterRule(deps, materialized.ruleInput);
+  if (compatibility.status === "incompatible" || !isWorldPlatform(parsed.rawPlatform)) {
     return c.json(
       {
-        ok: true,
-        filter,
-        scriptPath: materialized.scriptPath,
-      },
-      201,
-    );
-  });
-
-  app.delete("/filters/:name", (c) => {
-    const name = safeDecodeParam(c.req.param("name")).trim();
-    if (!name) throw badRequest("name 不能为空。");
-    const deleted = deps.controller
-      ? deps.controller.deletePersistedFilter(name)
-      : deps.worldState.deleteInboundFilter(name);
-    return c.json({ deleted, name }, 200);
-  });
-
-  // ---- Local / remote message history per scope (with monotonic seq cursor pagination) ----
-
-  const queryScopeMessages = async (c: Context<AppEnv>, scopeKey: string) => {
-    const limitRaw = c.req.query("limit");
-    const sinceRaw = c.req.query("since");
-    const sinceSeqRaw =
-      c.req.query("sinceSeq") ?? c.req.query("afterSeq") ?? c.req.query("sinceId");
-    const beforeSeqRaw = c.req.query("beforeSeq") ?? c.req.query("beforeId");
-    const limit = limitRaw !== undefined ? Number(limitRaw) : 30;
-    const sinceMs = sinceRaw !== undefined ? Number(sinceRaw) : undefined;
-    const sinceSeq = sinceSeqRaw !== undefined && sinceSeqRaw !== "" ? Number(sinceSeqRaw) : undefined;
-    const beforeSeq = beforeSeqRaw !== undefined && beforeSeqRaw !== "" ? Number(beforeSeqRaw) : undefined;
-
-    if (!Number.isFinite(limit) || limit < 1) {
-      throw badRequest("limit 必须为正整数。");
-    }
-    if (sinceMs !== undefined && !Number.isFinite(sinceMs)) {
-      throw badRequest("since 必须为毫秒时间戳。");
-    }
-    if (sinceSeq !== undefined && (!Number.isFinite(sinceSeq) || sinceSeq < 0)) {
-      throw badRequest("sinceSeq / sinceId 必须为非负整数。");
-    }
-    if (beforeSeq !== undefined && (!Number.isFinite(beforeSeq) || beforeSeq < 1)) {
-      throw badRequest("beforeSeq / beforeId 必须为正整数。");
-    }
-    const queryOpts = {
-      limit: Math.min(500, Math.floor(limit)),
-      ...(sinceMs !== undefined ? { sinceMs: Math.floor(sinceMs) } : {}),
-      ...(sinceSeq !== undefined ? { sinceSeq: Math.floor(sinceSeq) } : {}),
-      ...(beforeSeq !== undefined ? { beforeSeq: Math.floor(beforeSeq) } : {}),
-    };
-    if (deps.controller) {
-      return c.json(await deps.controller.getScopeHistory(scopeKey, queryOpts));
-    }
-    return c.json(deps.messagingHistory.query(scopeKey, queryOpts));
-  };
-
-  app.get("/messages", async (c) => {
-    const scopeKey = c.req.query("scopeKey")?.trim() ?? "";
-    if (scopeKey === "") throw badRequest("scopeKey 不能为空。");
-    return await queryScopeMessages(c, scopeKey);
-  });
-
-  app.get("/scopes/:scopeKey/messages", async (c) => {
-    const scopeKey = safeDecodeParam(c.req.param("scopeKey")).trim();
-    if (scopeKey === "") throw badRequest("scopeKey 不能为空。");
-    return await queryScopeMessages(c, scopeKey);
-  });
-
-  app.delete("/scopes/:scopeKey/messages", (c) => {
-    const scopeKey = safeDecodeParam(c.req.param("scopeKey")).trim();
-    if (scopeKey === "") throw badRequest("scopeKey 不能为空。");
-    const deleted = deps.messagingHistory.purgeScope(scopeKey);
-    return c.json({ ok: true, scopeKey, deleted });
-  });
-
-  app.post("/scopes/:scopeKey/history-policy", async (c) => {
-    const scopeKey = safeDecodeParam(c.req.param("scopeKey")).trim();
-    if (scopeKey === "") throw badRequest("scopeKey 不能为空。");
-    const body = await readJson(c);
-    const retain = (body as { retain?: unknown }).retain;
-    if (typeof retain !== "boolean") throw badRequest("retain 必须为布尔值。");
-    const maxMessagesRaw = (body as { maxMessages?: unknown }).maxMessages;
-    const ttlMsRaw = (body as { ttlMs?: unknown }).ttlMs;
-    const purgeOnDisable = optionalBoolean(body, "purgeOnDisable") ?? false;
-    const policy = deps.messagingHistory.setPolicy(scopeKey, {
-      retain,
-      ...(typeof maxMessagesRaw === "number" && Number.isFinite(maxMessagesRaw)
-        ? { maxMessages: maxMessagesRaw }
-        : {}),
-      ...(typeof ttlMsRaw === "number" && Number.isFinite(ttlMsRaw) ? { ttlMs: ttlMsRaw } : {}),
-      purgeOnDisable,
-    });
-    // Keep any matching bindings' retainHistory flag in sync with the scope policy.
-    for (const b of deps.worldState.listBindings()) {
-      if (b.scopeKey === scopeKey && b.retainHistory !== retain) {
-        deps.worldState.patchBinding(b.name, { retainHistory: retain });
-      }
-    }
-    deps.controller?.sync();
-    return c.json({ policy });
-  });
-
-  // ---- Persistent Consumer Cursors (`world_cursors`) ----
-
-  app.get("/cursors", (c) => {
-    const consumer = c.req.query("consumer")?.trim() || undefined;
-    const scopeKey = c.req.query("scopeKey")?.trim() || undefined;
-    const cursors = deps.worldState.listCursors({
-      ...(consumer ? { consumer } : {}),
-      ...(scopeKey ? { scopeKey } : {}),
-    });
-    return c.json({ cursors });
-  });
-
-  app.put("/cursors", async (c) => {
-    const body = await readJson(c);
-    const consumer = requireString(body, "consumer", { minLen: 1, maxLen: 160 }).trim();
-    const scopeKey = requireString(body, "scopeKey", { minLen: 1, maxLen: 240 }).trim();
-    const rawSeq = (body as { cursorSeq?: unknown }).cursorSeq;
-    if (typeof rawSeq !== "number" || !Number.isFinite(rawSeq) || rawSeq < 0) {
-      throw badRequest("cursorSeq 必须为非负整数。");
-    }
-    const rawMeta = (body as { metadata?: unknown }).metadata;
-    if (
-      rawMeta !== undefined &&
-      (rawMeta === null || typeof rawMeta !== "object" || Array.isArray(rawMeta))
-    ) {
-      throw badRequest("metadata 必须为 JSON 对象。");
-    }
-    const cursor = deps.worldState.upsertCursor({
-      consumer,
-      scopeKey,
-      cursorSeq: Math.floor(rawSeq),
-      ...(rawMeta ? { metadata: rawMeta as Record<string, unknown> } : {}),
-    });
-    return c.json({ cursor });
-  });
-
-  app.delete("/cursors", (c) => {
-    const consumer = c.req.query("consumer")?.trim() ?? "";
-    const scopeKey = c.req.query("scopeKey")?.trim() ?? "";
-    if (consumer === "" || scopeKey === "") {
-      throw badRequest("consumer 与 scopeKey 均不能为空。");
-    }
-    const deleted = deps.worldState.deleteCursor(consumer, scopeKey);
-    return c.json({ deleted, consumer, scopeKey });
-  });
-
-  // ---- Scope context isolation actions (split independent / request cross-group share) ----
-
-  app.post("/scopes/:scopeKey/split-independent", async (c) => {
-    const scopeKey = safeDecodeParam(c.req.param("scopeKey")).trim();
-    if (scopeKey === "") throw badRequest("scopeKey 不能为空。");
-
-    if (deps.controller) {
-      try {
-        return c.json(await deps.controller.splitScopeToIndependentSession(scopeKey), 200);
-      } catch (err) {
-        rethrowControllerError(err);
-      }
-    }
-    return c.json(fallbackSplitScopeIndependent(deps.worldState, scopeKey), 200);
-  });
-
-  app.post("/scopes/:scopeKey/request-share", async (c) => {
-    const scopeKey = safeDecodeParam(c.req.param("scopeKey")).trim();
-    if (scopeKey === "") throw badRequest("scopeKey 不能为空。");
-    const body = await readOptionalJson(c);
-    const targetScopeKey = optionalString(body, "targetScopeKey", { maxLen: 200 })?.trim();
-    const requestedBy = c.var.user?.userId ?? "local_user";
-
-    if (deps.controller) {
-      try {
-        return c.json(
-          deps.controller.requestCrossGroupShare(scopeKey, {
-            ...(targetScopeKey ? { targetScopeKey } : {}),
-            requestedBy,
-          }),
-          201,
-        );
-      } catch (err) {
-        rethrowControllerError(err);
-      }
-    }
-    return c.json(
-      fallbackRequestCrossGroupShare(deps.worldState, scopeKey, targetScopeKey, requestedBy),
-      201,
-    );
-  });
-
-  // ---- Multi-to-many Scope <-> Session bindings ----
-
-  app.post("/bindings", async (c) => {
-    const body = await readJson(c);
-    const scopeKey = requireString(body, "scopeKey", { minLen: 1, maxLen: 200 }).trim();
-    const sessionId = requireString(body, "sessionId", { minLen: 1, maxLen: 200 }).trim();
-    const rawPlatform = (body as { platform?: unknown }).platform;
-    if (rawPlatform !== "board" && !isWorldPlatform(rawPlatform)) {
-      throw badRequest("platform 必须为 qq、feishu、telegram、discord、wechat 或 github 之一。");
-    }
-    const botId =
-      optionalString(body, "botId", { maxLen: 200 })?.trim() ||
-      scopeKey.split("/")[1] ||
-      "default";
-    const chatKindRaw = (body as { chatKind?: unknown }).chatKind;
-    const resourceKindRaw = optionalString(body, "resourceKind", { maxLen: 64 })?.trim();
-    const eventTypeRaw = optionalString(body, "eventType", { maxLen: 64 })?.trim();
-    const consumerRaw = optionalString(body, "consumer", { maxLen: 80 })?.trim();
-    const rawReqFields = (body as { requiredFields?: unknown }).requiredFields;
-    const requiredFields = Array.isArray(rawReqFields)
-      ? rawReqFields.filter((f): f is string => typeof f === "string" && f.trim() !== "")
-      : undefined;
-
-    const chatKind: WorldChatKind = isWorldChatKind(chatKindRaw) ? chatKindRaw : "group";
-    const explicitNonImKind =
-      resourceKindRaw ??
-      (typeof chatKindRaw === "string" && !isWorldChatKind(chatKindRaw) ? chatKindRaw.trim() : undefined);
-
-    const chatLabel =
-      optionalString(body, "chatLabel", { maxLen: 120 })?.trim() ||
-      (chatKind === "private" ? "私聊" : "群聊");
-    const topicLabel = optionalString(body, "topicLabel", { maxLen: 120 })?.trim();
-    const rawName = optionalString(body, "name", { maxLen: 120 })?.trim();
-    const name = rawName ? sanitizeSlug(rawName) : sanitizeSlug(`${rawPlatform}-${chatLabel}-${sessionId.slice(-6)}`);
-
-    const onRaw = (body as { on?: unknown }).on;
-    if (onRaw !== undefined && !isWorldOnMode(onRaw)) {
-      throw badRequest("on 必须为 off、mention 或 all。");
-    }
-    const backRaw = (body as { back?: unknown }).back;
-    if (backRaw !== undefined && !isWorldBackMode(backRaw)) {
-      throw badRequest("back 必须为 off、reply 或 send。");
-    }
-    const emitRaw = (body as { emit?: unknown }).emit;
-    if (emitRaw !== undefined && !isWorldEmitMode(emitRaw)) {
-      throw badRequest("emit 必须为 final 或 each。");
-    }
-
-    const observe = optionalBoolean(body, "observe") ?? false;
-    const split = optionalBoolean(body, "split") ?? false;
-    const markdown = optionalBoolean(body, "markdown") ?? true;
-    const retainHistory = optionalBoolean(body, "retainHistory") ?? false;
-    const allowProactiveTool = optionalBoolean(body, "allowProactiveTool");
-    const syncDesktopOutput = optionalBoolean(body, "syncDesktopOutput");
-    const enabled = optionalBoolean(body, "enabled") ?? true;
-
-    let inboundFilter = optionalString(body, "inboundFilter", { maxLen: 120 })?.trim() || undefined;
-    let outboundFilter = optionalString(body, "outboundFilter", { maxLen: 120 })?.trim() || undefined;
-    const inboundScript = parseBindingScriptInput(
-      (body as { inboundScript?: unknown }).inboundScript,
-      "inbound",
-      false,
-    );
-    const outboundScript = parseBindingScriptInput(
-      (body as { outboundScript?: unknown }).outboundScript,
-      "outbound",
-      false,
-    );
-
-    // Platform / Consumer Manifest Compatibility Check (Contract 1 & 2)
-    const compatibility = evaluateCompatibility(deps, {
-      platform: rawPlatform,
-      scopeKey,
-      chatKind,
-      ...(explicitNonImKind ? { resourceKind: explicitNonImKind } : {}),
-      ...(topicLabel ? { topicLabel } : {}),
-      on: onRaw ?? "mention",
-      observe,
-      back: backRaw ?? "reply",
-      ...(eventTypeRaw ? { eventType: eventTypeRaw } : {}),
-      ...(requiredFields ? { requiredFields } : {}),
-      ...(consumerRaw ? { consumer: consumerRaw } : {}),
-    });
-
-    if (compatibility.status === "incompatible" || !isWorldPlatform(rawPlatform)) {
-      return c.json(
-        {
-          error: {
-            code: compatibility.code || "incompatible_binding",
-            message: compatibility.reason || "当前平台或资源类型与 IM 消费者不兼容，无法创建挂载。",
-          },
-          compatibility,
+        error: {
+          code: compatibility.code || "incompatible_binding",
+          message: compatibility.reason || "当前平台或资源类型与 IM 消费者不兼容，无法创建挂载。",
         },
-        422,
-      );
-    }
+        compatibility,
+      },
+      422,
+    );
+  }
 
-    if (inboundScript) {
-      const rule = upsertBindingAttachedScript(deps, {
-        bindingName: name,
-        scopeKey,
-        direction: "inbound",
-        ...(inboundFilter ? { preferredName: inboundFilter } : {}),
-        script: inboundScript,
-      });
-      inboundFilter = rule.name;
-    }
-    if (outboundScript) {
-      const rule = upsertBindingAttachedScript(deps, {
-        bindingName: name,
-        scopeKey,
-        direction: "outbound",
-        ...(outboundFilter ? { preferredName: outboundFilter } : {}),
-        script: outboundScript,
-      });
-      outboundFilter = rule.name;
-    }
+  const inboundFilter = applyBindingScriptAttachment(
+    deps, parsed.name, parsed.scopeKey, "inbound", parsed.inboundFilter, parsed.inboundScript,
+  );
+  const outboundFilter = applyBindingScriptAttachment(
+    deps, parsed.name, parsed.scopeKey, "outbound", parsed.outboundFilter, parsed.outboundScript,
+  );
 
-    const binding = deps.worldState.upsertBinding({
-      name,
-      scopeKey,
-      sessionId,
-      botId,
-      platform: rawPlatform,
-      chatKind,
-      chatLabel,
-      ...(topicLabel ? { topicLabel } : {}),
-      on: onRaw ?? "mention",
-      observe,
-      back: backRaw ?? "reply",
-      emit: emitRaw ?? "final",
-      split,
-      markdown,
-      retainHistory,
-      ...(allowProactiveTool !== undefined ? { allowProactiveTool } : {}),
-      ...(syncDesktopOutput !== undefined ? { syncDesktopOutput } : {}),
-      ...(inboundFilter ? { inboundFilter } : {}),
-      ...(outboundFilter ? { outboundFilter } : {}),
-      enabled,
-    });
+  const binding = deps.worldState.upsertBinding(
+    omitUndefined({
+      name: parsed.name,
+      scopeKey: parsed.scopeKey,
+      sessionId: parsed.sessionId,
+      botId: parsed.botId,
+      platform: parsed.rawPlatform,
+      chatKind: parsed.chatKind,
+      chatLabel: parsed.chatLabel,
+      topicLabel: parsed.topicLabel,
+      on: parsed.on,
+      observe: parsed.observe,
+      back: parsed.back,
+      emit: parsed.emit,
+      split: parsed.split,
+      markdown: parsed.markdown,
+      retainHistory: parsed.retainHistory,
+      allowProactiveTool: parsed.allowProactiveTool,
+      syncDesktopOutput: parsed.syncDesktopOutput,
+      inboundFilter: inboundFilter ?? undefined,
+      outboundFilter: outboundFilter ?? undefined,
+      enabled: parsed.enabled,
+    }),
+  );
 
-    // Clear any auto-discovered unbound record so the scope transitions seamlessly to bound.
-    deps.worldState.deleteDiscoveredScope(scopeKey);
+  deps.worldState.deleteDiscoveredScope(parsed.scopeKey);
+  deps.messagingHistory.setPolicy(parsed.scopeKey, { retain: parsed.retainHistory });
+  deps.controller?.sync();
+  return c.json({ binding: { ...binding, compatibility }, compatibility }, 201);
+}
 
-    // Explicitly synchronize opt-in history policy (default OFF).
-    deps.messagingHistory.setPolicy(scopeKey, { retain: retainHistory });
-    deps.controller?.sync();
+function parseNullableFilterName(raw: unknown, field: string): string | null | undefined {
+  if (raw !== undefined && raw !== null && typeof raw !== "string") {
+    throw badRequest(`${field} 必须为字符串或 null。`);
+  }
+  if (raw === null) return null;
+  if (typeof raw === "string") return raw.trim() || null;
+  return undefined;
+}
 
-    return c.json({ binding: { ...binding, compatibility }, compatibility }, 201);
+function parsePatchBindingInput(
+  deps: WorldRouteDeps,
+  name: string,
+  scopeKey: string,
+  body: Record<string, unknown>,
+) {
+  const modes = parseBindingModeFields(body);
+  const rawTopic = (body as { topicLabel?: unknown }).topicLabel;
+  const topicLabel =
+    rawTopic === null ? null : typeof rawTopic === "string" ? rawTopic.trim() || null : undefined;
+  const inboundFilter = applyBindingScriptAttachment(
+    deps,
+    name,
+    scopeKey,
+    "inbound",
+    parseNullableFilterName((body as { inboundFilter?: unknown }).inboundFilter, "inboundFilter"),
+    parseBindingScriptInput((body as { inboundScript?: unknown }).inboundScript, "inbound", true),
+  );
+  const outboundFilter = applyBindingScriptAttachment(
+    deps,
+    name,
+    scopeKey,
+    "outbound",
+    parseNullableFilterName((body as { outboundFilter?: unknown }).outboundFilter, "outboundFilter"),
+    parseBindingScriptInput((body as { outboundScript?: unknown }).outboundScript, "outbound", true),
+  );
+  const retainHistory = optionalBoolean(body, "retainHistory");
+  const patch = omitUndefined({
+    sessionId: optionalString(body, "sessionId", { maxLen: 200 })?.trim() || undefined,
+    chatLabel: optionalString(body, "chatLabel", { maxLen: 120 })?.trim() || undefined,
+    topicLabel,
+    on: modes.on,
+    observe: optionalBoolean(body, "observe"),
+    back: modes.back,
+    emit: modes.emit,
+    split: optionalBoolean(body, "split"),
+    markdown: optionalBoolean(body, "markdown"),
+    retainHistory,
+    allowProactiveTool: optionalBoolean(body, "allowProactiveTool"),
+    syncDesktopOutput: optionalBoolean(body, "syncDesktopOutput"),
+    inboundFilter,
+    outboundFilter,
+    enabled: optionalBoolean(body, "enabled"),
   });
+  return { patch, retainHistory };
+}
 
-  app.patch("/bindings/:name", async (c) => {
-    const name = safeDecodeParam(c.req.param("name")).trim();
-    const existing = deps.worldState.findBinding(name);
-    if (!existing) {
-      throw new HttpError(404, "world_binding_not_found", "未找到对应的空间挂载规则。");
-    }
-    const body = await readJson(c);
-    const onRaw = (body as { on?: unknown }).on;
-    if (onRaw !== undefined && !isWorldOnMode(onRaw)) {
-      throw badRequest("on 必须为 off、mention 或 all。");
-    }
-    const backRaw = (body as { back?: unknown }).back;
-    if (backRaw !== undefined && !isWorldBackMode(backRaw)) {
-      throw badRequest("back 必须为 off、reply 或 send。");
-    }
-    const emitRaw = (body as { emit?: unknown }).emit;
-    if (emitRaw !== undefined && !isWorldEmitMode(emitRaw)) {
-      throw badRequest("emit 必须为 final 或 each。");
-    }
+async function handlePatchBinding(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+  const existing = deps.worldState.findBinding(name);
+  if (!existing) {
+    throw new HttpError(404, "world_binding_not_found", "未找到对应的空间挂载规则。");
+  }
+  const { patch, retainHistory } = parsePatchBindingInput(deps, name, existing.scopeKey, await readJson(c));
+  const binding = deps.worldState.patchBinding(name, patch);
 
-    const sessionId = optionalString(body, "sessionId", { maxLen: 200 })?.trim();
-    const chatLabel = optionalString(body, "chatLabel", { maxLen: 120 })?.trim();
-    const rawTopic = (body as { topicLabel?: unknown }).topicLabel;
-    const topicLabel =
-      rawTopic === null
-        ? null
-        : typeof rawTopic === "string"
-          ? rawTopic.trim() || null
-          : undefined;
+  if (retainHistory !== undefined && binding) {
+    deps.messagingHistory.setPolicy(binding.scopeKey, { retain: retainHistory });
+  }
+  deps.controller?.sync();
 
-    const rawInboundFilter = (body as { inboundFilter?: unknown }).inboundFilter;
-    if (rawInboundFilter !== undefined && rawInboundFilter !== null && typeof rawInboundFilter !== "string") {
-      throw badRequest("inboundFilter 必须为字符串或 null。");
-    }
-    let inboundFilter: string | null | undefined =
-      rawInboundFilter === null
-        ? null
-        : typeof rawInboundFilter === "string"
-          ? rawInboundFilter.trim() || null
-          : undefined;
+  const compatibility = binding
+    ? evaluateCompatibility(deps, {
+        platform: binding.platform,
+        scopeKey: binding.scopeKey,
+        chatKind: binding.chatKind,
+        topicLabel: binding.topicLabel,
+        on: binding.on,
+        observe: binding.observe,
+        back: binding.back,
+      })
+    : undefined;
 
-    const rawOutboundFilter = (body as { outboundFilter?: unknown }).outboundFilter;
-    if (rawOutboundFilter !== undefined && rawOutboundFilter !== null && typeof rawOutboundFilter !== "string") {
-      throw badRequest("outboundFilter 必须为字符串或 null。");
-    }
-    let outboundFilter: string | null | undefined =
-      rawOutboundFilter === null
-        ? null
-        : typeof rawOutboundFilter === "string"
-          ? rawOutboundFilter.trim() || null
-          : undefined;
-
-    const inboundScript = parseBindingScriptInput(
-      (body as { inboundScript?: unknown }).inboundScript,
-      "inbound",
-      true,
-    );
-    const outboundScript = parseBindingScriptInput(
-      (body as { outboundScript?: unknown }).outboundScript,
-      "outbound",
-      true,
-    );
-
-    if (inboundScript === null && inboundFilter === undefined) {
-      inboundFilter = null;
-    } else if (inboundScript) {
-      const rule = upsertBindingAttachedScript(deps, {
-        bindingName: name,
-        scopeKey: existing.scopeKey,
-        direction: "inbound",
-        ...(typeof inboundFilter === "string" && inboundFilter ? { preferredName: inboundFilter } : {}),
-        script: inboundScript,
-      });
-      inboundFilter = rule.name;
-    }
-
-    if (outboundScript === null && outboundFilter === undefined) {
-      outboundFilter = null;
-    } else if (outboundScript) {
-      const rule = upsertBindingAttachedScript(deps, {
-        bindingName: name,
-        scopeKey: existing.scopeKey,
-        direction: "outbound",
-        ...(typeof outboundFilter === "string" && outboundFilter ? { preferredName: outboundFilter } : {}),
-        script: outboundScript,
-      });
-      outboundFilter = rule.name;
-    }
-
-    const observe = optionalBoolean(body, "observe");
-    const split = optionalBoolean(body, "split");
-    const markdown = optionalBoolean(body, "markdown");
-    const retainHistory = optionalBoolean(body, "retainHistory");
-    const allowProactiveTool = optionalBoolean(body, "allowProactiveTool");
-    const syncDesktopOutput = optionalBoolean(body, "syncDesktopOutput");
-    const enabled = optionalBoolean(body, "enabled");
-
-    const binding = deps.worldState.patchBinding(name, {
-      ...(sessionId ? { sessionId } : {}),
-      ...(chatLabel ? { chatLabel } : {}),
-      ...(topicLabel !== undefined ? { topicLabel } : {}),
-      ...(onRaw !== undefined ? { on: onRaw } : {}),
-      ...(observe !== undefined ? { observe } : {}),
-      ...(backRaw !== undefined ? { back: backRaw } : {}),
-      ...(emitRaw !== undefined ? { emit: emitRaw } : {}),
-      ...(split !== undefined ? { split } : {}),
-      ...(markdown !== undefined ? { markdown } : {}),
-      ...(retainHistory !== undefined ? { retainHistory } : {}),
-      ...(allowProactiveTool !== undefined ? { allowProactiveTool } : {}),
-      ...(syncDesktopOutput !== undefined ? { syncDesktopOutput } : {}),
-      ...(inboundFilter !== undefined ? { inboundFilter } : {}),
-      ...(outboundFilter !== undefined ? { outboundFilter } : {}),
-      ...(enabled !== undefined ? { enabled } : {}),
-    });
-
-    if (retainHistory !== undefined && binding) {
-      deps.messagingHistory.setPolicy(binding.scopeKey, { retain: retainHistory });
-    }
-    deps.controller?.sync();
-
-    const compatibility = binding
-      ? evaluateCompatibility(deps, {
-          platform: binding.platform,
-          scopeKey: binding.scopeKey,
-          chatKind: binding.chatKind,
-          topicLabel: binding.topicLabel,
-          on: binding.on,
-          observe: binding.observe,
-          back: binding.back,
-        })
-      : undefined;
-
-    return c.json({
+  return c.json(
+    omitUndefined({
       binding: binding && compatibility ? { ...binding, compatibility } : binding,
-      ...(compatibility ? { compatibility } : {}),
-    });
-  });
+      compatibility,
+    }),
+  );
+}
+
+function registerBindingEndpoints(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
+  app.post("/bindings", (c) => handleCreateBinding(c, deps));
+  app.patch("/bindings/:name", (c) => handlePatchBinding(c, deps));
 
   app.delete("/bindings/:name", (c) => {
     const name = safeDecodeParam(c.req.param("name")).trim();
@@ -760,9 +403,7 @@ export function registerBindingFilterRoutes(app: Hono<AppEnv>, deps: WorldRouteD
       throw new HttpError(404, "world_binding_not_found", "未找到对应的空间挂载规则。");
     }
     const purgeHistory = c.req.query("purgeHistory") === "true";
-    const remaining = deps.worldState
-      .listBindings()
-      .filter((b) => b.scopeKey === deleted.scopeKey);
+    const remaining = deps.worldState.listBindings().filter((b) => b.scopeKey === deleted.scopeKey);
     if (purgeHistory || (remaining.length === 0 && deleted.retainHistory)) {
       deps.messagingHistory.setPolicy(deleted.scopeKey, {
         retain: false,
@@ -772,4 +413,11 @@ export function registerBindingFilterRoutes(app: Hono<AppEnv>, deps: WorldRouteD
     deps.controller?.sync();
     return c.json({ ok: true, name });
   });
+}
+
+/** Registers `/filters/*`, `/messages`, `/scopes/*`, `/cursors`, and `/bindings/*` endpoints. */
+export function registerBindingFilterRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
+  registerFilterEndpoints(app, deps);
+  registerScopeHistoryEndpoints(app, deps);
+  registerBindingEndpoints(app, deps);
 }

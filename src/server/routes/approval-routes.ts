@@ -6,11 +6,12 @@
  * - `POST /approvals/:id/card`
  * - `POST /approvals/:id/resolve`
  *
- * ZERO imports from `./index.js`.
+ * Strict DAG: ZERO imports from `./index.js`.
  */
 import type { Hono } from "hono";
 import { HttpError, type AppEnv } from "@prismshadow/penguin-server/plugin";
 import { buildGitHubMergeConflictRebasePrompt } from "../../engine/approval-github-merge.js";
+import type { WorldResolveGuardedOutcome } from "../../engine/index.js";
 import {
   parseGitHubScopePath,
   type WorldApprovalStatus,
@@ -28,9 +29,104 @@ import {
   type WorldRouteDeps,
 } from "./shared.js";
 
-export function registerApprovalRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
-  // ---- Local Visual Approvals ----
+function createFallbackGitHubMergeApproval(
+  deps: WorldRouteDeps,
+  opts: {
+    scopeKey: string;
+    mergeMethod?: "merge" | "squash" | "rebase";
+    commitTitle?: string;
+    commitMessage?: string;
+    sha?: string;
+    reason?: string;
+    requestedBy: string;
+  },
+) {
+  const ghParsed = parseGitHubScopePath(opts.scopeKey);
+  if (!ghParsed || ghParsed.resourceKind === "discussion") {
+    throw new HttpError(
+      400,
+      "invalid_github_pr_scope",
+      "合并 GitHub PR 审批需要有效的 GitHub PR 空间路径（例如 github/<botId>/repo/<owner>/<repo>/pr/<num>）。",
+    );
+  }
+  const effectiveMethod = opts.mergeMethod ?? "merge";
+  const prLabel = `${ghParsed.owner}/${ghParsed.repo} #${ghParsed.number}`;
+  return deps.worldState.createApproval({
+    kind: "github_pr_merge",
+    title: `合并 GitHub PR：${prLabel}`,
+    summary: opts.reason
+      ? `请求使用 ${effectiveMethod} 方式合并 PR ${prLabel}：${opts.reason}`
+      : `请求使用 ${effectiveMethod} 方式合并 PR ${prLabel}。`,
+    impact: `批准后将调用 GitHub API（${effectiveMethod}）将 ${prLabel} 合并至目标分支；若 GitHub App 未开通 Contents: Read & Write 权限，将返回明确权限提示。`,
+    sourceScopeKey: opts.scopeKey,
+    targetScopeKey: opts.scopeKey,
+    requestedBy: opts.requestedBy,
+    payload: {
+      platform: "github",
+      botId: ghParsed.botId,
+      owner: ghParsed.owner,
+      repo: ghParsed.repo,
+      prNumber: ghParsed.number,
+      mergeMethod: effectiveMethod,
+      ...(opts.commitTitle ? { commitTitle: opts.commitTitle } : {}),
+      ...(opts.commitMessage ? { commitMessage: opts.commitMessage } : {}),
+      ...(opts.sha ? { sha: opts.sha } : {}),
+      ...(opts.reason ? { reason: opts.reason } : {}),
+    },
+  });
+}
 
+async function maybeDispatchMergeConflictRebase(
+  deps: WorldRouteDeps,
+  outcome: WorldResolveGuardedOutcome,
+): Promise<void> {
+  if (
+    !deps.controller ||
+    outcome.status !== "accepted" ||
+    outcome.effect.kind !== "github_pr_merge" ||
+    outcome.effect.conflict !== true ||
+    outcome.effect.suggestedAction !== "reopen_worker_rebase" ||
+    !outcome.effect.reopenedWorkerSessionId
+  ) {
+    return;
+  }
+  const prScopeKey = outcome.approval.sourceScopeKey ?? outcome.approval.targetScopeKey ?? "";
+  const ghParsed = parseGitHubScopePath(prScopeKey);
+  const owner =
+    (typeof outcome.approval.payload.owner === "string" && outcome.approval.payload.owner) ||
+    ghParsed?.owner ||
+    "";
+  const repo =
+    (typeof outcome.approval.payload.repo === "string" && outcome.approval.payload.repo) ||
+    ghParsed?.repo ||
+    "";
+  const prNumber =
+    typeof outcome.approval.payload.prNumber === "number"
+      ? outcome.approval.payload.prNumber
+      : (ghParsed?.number ?? 0);
+  if (!prScopeKey || !owner || !repo || prNumber <= 0) return;
+
+  const worker = deps.worldState.findWorkerRun(outcome.effect.reopenedWorkerSessionId);
+  const rebasePrompt = buildGitHubMergeConflictRebasePrompt({
+    owner,
+    repo,
+    prNumber,
+    detail: outcome.effect.summary,
+    ...(worker?.branch ? { branch: worker.branch } : {}),
+  });
+  try {
+    await deps.controller.handoverScope({
+      scopeKey: prScopeKey,
+      sessionId: outcome.effect.reopenedWorkerSessionId,
+      prompt: rebasePrompt,
+      forceNew: true,
+    });
+  } catch {
+    // Best-effort worker rebase dispatch — never fails approval resolution response.
+  }
+}
+
+function registerApprovalCrudRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
   app.get("/approvals", (c) => {
     const rawStatus = c.req.query("status");
     let status: WorldApprovalStatus | undefined;
@@ -118,42 +214,20 @@ export function registerApprovalRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps):
       }
     }
 
-    const ghParsed = parseGitHubScopePath(scopeKey);
-    if (!ghParsed || ghParsed.resourceKind === "discussion") {
-      throw new HttpError(
-        400,
-        "invalid_github_pr_scope",
-        "合并 GitHub PR 审批需要有效的 GitHub PR 空间路径（例如 github/<botId>/repo/<owner>/<repo>/pr/<num>）。",
-      );
-    }
-    const effectiveMethod = mergeMethod ?? "merge";
-    const prLabel = `${ghParsed.owner}/${ghParsed.repo} #${ghParsed.number}`;
-    const approval = deps.worldState.createApproval({
-      kind: "github_pr_merge",
-      title: `合并 GitHub PR：${prLabel}`,
-      summary: reason
-        ? `请求使用 ${effectiveMethod} 方式合并 PR ${prLabel}：${reason}`
-        : `请求使用 ${effectiveMethod} 方式合并 PR ${prLabel}。`,
-      impact: `批准后将调用 GitHub API（${effectiveMethod}）将 ${prLabel} 合并至目标分支；若 GitHub App 未开通 Contents: Read & Write 权限，将返回明确权限提示。`,
-      sourceScopeKey: scopeKey,
-      targetScopeKey: scopeKey,
+    const approval = createFallbackGitHubMergeApproval(deps, {
+      scopeKey,
+      ...(mergeMethod ? { mergeMethod } : {}),
+      ...(commitTitle ? { commitTitle } : {}),
+      ...(commitMessage ? { commitMessage } : {}),
+      ...(sha ? { sha } : {}),
+      ...(reason ? { reason } : {}),
       requestedBy,
-      payload: {
-        platform: "github",
-        botId: ghParsed.botId,
-        owner: ghParsed.owner,
-        repo: ghParsed.repo,
-        prNumber: ghParsed.number,
-        mergeMethod: effectiveMethod,
-        ...(commitTitle ? { commitTitle } : {}),
-        ...(commitMessage ? { commitMessage } : {}),
-        ...(sha ? { sha } : {}),
-        ...(reason ? { reason } : {}),
-      },
     });
     return c.json({ approval }, 201);
   });
+}
 
+function registerApprovalResolutionRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
   app.post("/approvals/:id/card", async (c) => {
     if (!deps.controller) {
       throw new HttpError(503, "world_runtime_unavailable", "World 实时运行时未启动。");
@@ -181,9 +255,8 @@ export function registerApprovalRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps):
         : rawDecision === "reject" || rawDecision === "rejected"
           ? "rejected"
           : null;
-    if (!decision) {
-      throw badRequest("decision 必须为 approve 或 reject。");
-    }
+    if (!decision) throw badRequest("decision 必须为 approve 或 reject。");
+
     const note = optionalString(body, "note", { maxLen: 500 })?.trim();
     const interactionId = optionalString(body, "interactionId", { maxLen: 200 })?.trim();
     const vvRaw = (body as { viewVersion?: unknown }).viewVersion;
@@ -192,68 +265,27 @@ export function registerApprovalRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps):
     }
     const viewVersion = vvRaw !== undefined ? Math.floor(vvRaw) : undefined;
     const resolvedBy = c.var.user?.userId ?? "local_user";
-
-    if (deps.controller) {
-      const outcome = await deps.controller.resolveApprovalWithGuard(id, {
-        decision,
-        resolvedBy,
-        ...(note ? { note } : {}),
-        ...(viewVersion !== undefined ? { viewVersion } : {}),
-        ...(interactionId ? { interactionId } : {}),
-      });
-      // Best-effort auto-dispatch rebase instruction to associated Worker Session on 405/409 conflict
-      if (
-        outcome.status === "accepted" &&
-        outcome.effect.kind === "github_pr_merge" &&
-        outcome.effect.conflict === true &&
-        outcome.effect.suggestedAction === "reopen_worker_rebase" &&
-        outcome.effect.reopenedWorkerSessionId
-      ) {
-        const prScopeKey = outcome.approval.sourceScopeKey ?? outcome.approval.targetScopeKey ?? "";
-        const ghParsed = parseGitHubScopePath(prScopeKey);
-        const owner =
-          (typeof outcome.approval.payload.owner === "string" && outcome.approval.payload.owner) ||
-          ghParsed?.owner ||
-          "";
-        const repo =
-          (typeof outcome.approval.payload.repo === "string" && outcome.approval.payload.repo) ||
-          ghParsed?.repo ||
-          "";
-        const prNumber =
-          typeof outcome.approval.payload.prNumber === "number"
-            ? outcome.approval.payload.prNumber
-            : (ghParsed?.number ?? 0);
-        if (prScopeKey && owner && repo && prNumber > 0) {
-          const worker = deps.worldState.findWorkerRun(outcome.effect.reopenedWorkerSessionId);
-          const rebasePrompt = buildGitHubMergeConflictRebasePrompt({
-            owner,
-            repo,
-            prNumber,
-            detail: outcome.effect.summary,
-            ...(worker?.branch ? { branch: worker.branch } : {}),
-          });
-          try {
-            await deps.controller.handoverScope({
-              scopeKey: prScopeKey,
-              sessionId: outcome.effect.reopenedWorkerSessionId,
-              prompt: rebasePrompt,
-              forceNew: true,
-            });
-          } catch {
-            // Best-effort worker rebase dispatch — never fails approval resolution response.
-          }
-        }
-      }
-      return respondApprovalGuardedOutcome(c, outcome);
-    }
-
-    const guarded = deps.worldState.resolveApprovalGuarded(id, {
+    const resolveOpts = {
       decision,
       resolvedBy,
       ...(note ? { note } : {}),
       ...(viewVersion !== undefined ? { viewVersion } : {}),
       ...(interactionId ? { interactionId } : {}),
-    });
+    } as const;
+
+    if (deps.controller) {
+      const outcome = await deps.controller.resolveApprovalWithGuard(id, resolveOpts);
+      await maybeDispatchMergeConflictRebase(deps, outcome);
+      return respondApprovalGuardedOutcome(c, outcome);
+    }
+
+    const guarded = deps.worldState.resolveApprovalGuarded(id, resolveOpts);
     return respondApprovalGuardedOutcome(c, guarded);
   });
+}
+
+/** Registers all `/approvals/*` endpoints on the World Hono sub-app. */
+export function registerApprovalRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
+  registerApprovalCrudRoutes(app, deps);
+  registerApprovalResolutionRoutes(app, deps);
 }

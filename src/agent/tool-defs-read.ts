@@ -4,35 +4,38 @@
  * - world_inspect_capabilities
  * - world_read_history
  * - world_explain_routing
- * - world_guide
- * - world_cursor (get/list read-only; set/rm gated by trust tier)
- * - world_worker_status
+ * - plus guide / cursor / workerStatus tools composed from `./tool-defs-status.ts`
  *
- * Strict DAG rule: MUST NOT import `../world-agent-tools.js` or `./tool-defs-write.js`.
+ * Strict DAG rule: MUST NOT import `./index.js` or `./tool-defs-write.js`.
  */
 import type { BuiltinTool, HostToolContext } from "@prismshadow/penguin-core";
 import { computeScopeIsolation } from "../capabilities/index.js";
-import { getWorldGuideRecipes } from "../engine/recipes.js";
 import type {
+  WorldAccountRecord,
   WorldBindingRecord,
   WorldExplainPreset,
   WorldExplainRequest,
   WorldPlatform,
+  WorldRuntimeReceiverInfo,
   WorldScopeCapabilities,
-  WorldWorkerRunStatus,
+  WorldScopeMessagesResponse,
 } from "../shared/vocabulary.js";
 import {
   asNonEmptyString,
   emitJsonResult,
-  extractErrorInfo,
+  failUnresolvedScope,
   isWorldPlatform,
   PLATFORM_LABELS,
   resolveScopeTarget,
-  resolveTriggerOrigin,
   UNRETAINED_HISTORY_NOTICE,
   VALID_EXPLAIN_PRESETS,
   type WorldAgentToolsDeps,
 } from "./tool-guard.js";
+import {
+  buildCursorTool,
+  buildGuideTool,
+  buildWorkerStatusTool,
+} from "./tool-defs-status.js";
 
 export interface ReadWorldAgentTools {
   listScopesTool: BuiltinTool;
@@ -44,14 +47,101 @@ export interface ReadWorldAgentTools {
   workerStatusTool: BuiltinTool;
 }
 
-export function createReadWorldAgentTools(
-  deps: WorldAgentToolsDeps,
-  ctx: HostToolContext,
-): ReadWorldAgentTools {
-  const { worldState, messagingHistory, controller } = deps;
+function collectBotSummaries(
+  accounts: readonly WorldAccountRecord[],
+  receivers: readonly WorldRuntimeReceiverInfo[],
+  platformFilter?: WorldPlatform,
+): Record<string, unknown>[] {
+  const receiverByBot = new Map(receivers.map((r) => [`${r.platform}:${r.botId}`, r]));
+  const botMap = new Map<string, Record<string, unknown>>();
 
-  // 1. world_list_scopes (permission: "r")
-  const listScopesTool: BuiltinTool = {
+  for (const acc of accounts) {
+    if (platformFilter && acc.platform !== platformFilter) continue;
+    const key = `${acc.platform}:${acc.botId}`;
+    const receiver = receiverByBot.get(key);
+    botMap.set(key, {
+      name: acc.name,
+      platform: acc.platform,
+      platformLabel: PLATFORM_LABELS[acc.platform],
+      botId: acc.botId,
+      botLabel: acc.botLabel,
+      agentId: acc.agentId,
+      autoSession: acc.autoSession,
+      defaultOn: acc.defaultOn,
+      defaultBack: acc.defaultBack,
+      retainHistory: acc.retainHistory,
+      enabled: acc.enabled,
+      online: Boolean(receiver),
+      ...(receiver
+        ? { mode: receiver.mode, connection: receiver.connection, scopeCount: receiver.scopeCount }
+        : {}),
+    });
+  }
+  for (const receiver of receivers) {
+    if (platformFilter && receiver.platform !== platformFilter) continue;
+    const key = `${receiver.platform}:${receiver.botId}`;
+    if (!botMap.has(key)) {
+      botMap.set(key, {
+        platform: receiver.platform,
+        platformLabel: PLATFORM_LABELS[receiver.platform],
+        botId: receiver.botId,
+        botLabel: `${PLATFORM_LABELS[receiver.platform]} Bot (${receiver.botId})`,
+        enabled: true,
+        online: true,
+        mode: receiver.mode,
+        connection: receiver.connection,
+        scopeCount: receiver.scopeCount,
+      });
+    }
+  }
+  return [...botMap.values()];
+}
+
+function buildBoundScopeSummary(
+  scopeKey: string,
+  scopeBindings: readonly WorldBindingRecord[],
+  allBindings: readonly WorldBindingRecord[],
+  deps: WorldAgentToolsDeps,
+  sessionId?: string,
+) {
+  const primary = scopeBindings.find((b) => b.enabled) ?? scopeBindings[0]!;
+  const boundSessionIds = [...new Set(scopeBindings.map((b) => b.sessionId))];
+  const boundToCurrentSession = Boolean(sessionId && boundSessionIds.includes(sessionId));
+  const policy = deps.messagingHistory.getPolicy(scopeKey);
+  return {
+    scopeKey,
+    platform: primary.platform,
+    platformLabel: PLATFORM_LABELS[primary.platform],
+    botId: primary.botId,
+    chatKind: primary.chatKind,
+    chatLabel: primary.chatLabel,
+    ...(primary.topicLabel ? { topicLabel: primary.topicLabel } : {}),
+    boundToCurrentSession,
+    boundSessionIds,
+    localHistoryEnabled: policy.retain || scopeBindings.some((b) => b.retainHistory),
+    localHistoryCount: deps.messagingHistory.countScope(scopeKey),
+    isolation: computeScopeIsolation(scopeKey, allBindings),
+    bindings: scopeBindings.map((b) => ({
+      name: b.name,
+      sessionId: b.sessionId,
+      enabled: b.enabled,
+      on: b.on,
+      observe: b.observe,
+      back: b.back,
+      emit: b.emit,
+      split: b.split,
+      markdown: b.markdown,
+      retainHistory: b.retainHistory,
+      ...(b.inboundFilter ? { inboundFilter: b.inboundFilter } : {}),
+      ...(b.outboundFilter ? { outboundFilter: b.outboundFilter } : {}),
+    })),
+  };
+}
+
+/** Builds the `world_list_scopes` read-only inventory tool. */
+export function buildListScopesTool(deps: WorldAgentToolsDeps, ctx: HostToolContext): BuiltinTool {
+  const { worldState, controller } = deps;
+  return {
     name: "world_list_scopes",
     definition: {
       name: "world_list_scopes",
@@ -77,55 +167,7 @@ export function createReadWorldAgentTools(
       const allAccounts = worldState.listAccounts();
       const allBindings = worldState.listBindings();
       const allDiscovered = worldState.listDiscoveredScopes();
-
-      const receiverByBot = new Map(
-        runtime.activeReceivers.map((r) => [`${r.platform}:${r.botId}`, r]),
-      );
-
-      const botMap = new Map<string, Record<string, unknown>>();
-      for (const acc of allAccounts) {
-        if (platformFilter && acc.platform !== platformFilter) continue;
-        const key = `${acc.platform}:${acc.botId}`;
-        const receiver = receiverByBot.get(key);
-        botMap.set(key, {
-          name: acc.name,
-          platform: acc.platform,
-          platformLabel: PLATFORM_LABELS[acc.platform],
-          botId: acc.botId,
-          botLabel: acc.botLabel,
-          agentId: acc.agentId,
-          autoSession: acc.autoSession,
-          defaultOn: acc.defaultOn,
-          defaultBack: acc.defaultBack,
-          retainHistory: acc.retainHistory,
-          enabled: acc.enabled,
-          online: Boolean(receiver),
-          ...(receiver
-            ? {
-                mode: receiver.mode,
-                connection: receiver.connection,
-                scopeCount: receiver.scopeCount,
-              }
-            : {}),
-        });
-      }
-      for (const receiver of runtime.activeReceivers) {
-        if (platformFilter && receiver.platform !== platformFilter) continue;
-        const key = `${receiver.platform}:${receiver.botId}`;
-        if (!botMap.has(key)) {
-          botMap.set(key, {
-            platform: receiver.platform,
-            platformLabel: PLATFORM_LABELS[receiver.platform],
-            botId: receiver.botId,
-            botLabel: `${PLATFORM_LABELS[receiver.platform]} Bot (${receiver.botId})`,
-            enabled: true,
-            online: true,
-            mode: receiver.mode,
-            connection: receiver.connection,
-            scopeCount: receiver.scopeCount,
-          });
-        }
-      }
+      const bots = collectBotSummaries(allAccounts, runtime.activeReceivers, platformFilter);
 
       const bindingsByScope = new Map<string, WorldBindingRecord[]>();
       for (const b of allBindings) {
@@ -135,46 +177,11 @@ export function createReadWorldAgentTools(
         bindingsByScope.set(b.scopeKey, list);
       }
 
-      const boundScopes = [...bindingsByScope.entries()].map(([scopeKey, scopeBindings]) => {
-        const primary = scopeBindings.find((b) => b.enabled) ?? scopeBindings[0]!;
-        const boundSessionIds = [...new Set(scopeBindings.map((b) => b.sessionId))];
-        const boundToCurrentSession = Boolean(
-          ctx.sessionId && boundSessionIds.includes(ctx.sessionId),
-        );
-        const policy = messagingHistory.getPolicy(scopeKey);
-        const isolation = computeScopeIsolation(scopeKey, allBindings);
-        return {
-          scopeKey,
-          platform: primary.platform,
-          platformLabel: PLATFORM_LABELS[primary.platform],
-          botId: primary.botId,
-          chatKind: primary.chatKind,
-          chatLabel: primary.chatLabel,
-          ...(primary.topicLabel ? { topicLabel: primary.topicLabel } : {}),
-          boundToCurrentSession,
-          boundSessionIds,
-          localHistoryEnabled: policy.retain || scopeBindings.some((b) => b.retainHistory),
-          localHistoryCount: messagingHistory.countScope(scopeKey),
-          isolation,
-          bindings: scopeBindings.map((b) => ({
-            name: b.name,
-            sessionId: b.sessionId,
-            enabled: b.enabled,
-            on: b.on,
-            observe: b.observe,
-            back: b.back,
-            emit: b.emit,
-            split: b.split,
-            markdown: b.markdown,
-            retainHistory: b.retainHistory,
-            ...(b.inboundFilter ? { inboundFilter: b.inboundFilter } : {}),
-            ...(b.outboundFilter ? { outboundFilter: b.outboundFilter } : {}),
-          })),
-        };
-      });
-
-      // Surface scopes bound to the current session first for model clarity.
-      boundScopes.sort((a, b) => Number(b.boundToCurrentSession) - Number(a.boundToCurrentSession));
+      const boundScopes = [...bindingsByScope.entries()]
+        .map(([scopeKey, scopeBindings]) =>
+          buildBoundScopeSummary(scopeKey, scopeBindings, allBindings, deps, ctx.sessionId),
+        )
+        .sort((a, b) => Number(b.boundToCurrentSession) - Number(a.boundToCurrentSession));
 
       const discoveredScopes = allDiscovered
         .filter((d) => !bindingsByScope.has(d.scopeKey))
@@ -207,15 +214,43 @@ export function createReadWorldAgentTools(
           bindingCount: runtime.bindingCount,
           accountCount: runtime.accountCount,
         },
-        bots: [...botMap.values()],
+        bots,
         boundScopes,
         discoveredScopes,
       });
     },
   };
+}
 
-  // 2. world_inspect_capabilities (permission: "r")
-  const inspectCapabilitiesTool: BuiltinTool = {
+function summarizeLocalRules(binding: WorldBindingRecord) {
+  return {
+    wakeupRule:
+      binding.on === "all"
+        ? "每句都回"
+        : binding.on === "off" || binding.observe
+          ? "仅旁听（不插嘴）"
+          : "被 @ 才回复",
+    inboundReplyRule:
+      binding.back === "off"
+        ? "不自动发回"
+        : binding.back === "send"
+          ? "发新消息到群里"
+          : "引用原消息回复",
+    allowProactiveTool: binding.allowProactiveTool !== false,
+    syncDesktopOutput: binding.syncDesktopOutput === true,
+    retainHistory: binding.retainHistory,
+    ...(binding.inboundFilter ? { inboundFilter: binding.inboundFilter } : {}),
+    ...(binding.outboundFilter ? { outboundFilter: binding.outboundFilter } : {}),
+  };
+}
+
+/** Builds the `world_inspect_capabilities` live capability matrix inspection tool. */
+export function buildInspectCapabilitiesTool(
+  deps: WorldAgentToolsDeps,
+  ctx: HostToolContext,
+): BuiltinTool {
+  const { worldState, messagingHistory, controller } = deps;
+  return {
     name: "world_inspect_capabilities",
     definition: {
       name: "world_inspect_capabilities",
@@ -240,21 +275,11 @@ export function createReadWorldAgentTools(
     },
     async *execute(args, execCtx) {
       const resolved = resolveScopeTarget(
-        {
-          scopeKey: asNonEmptyString(args["scopeKey"]),
-          chatLabel: asNonEmptyString(args["chatLabel"]),
-        },
+        { scopeKey: asNonEmptyString(args["scopeKey"]), chatLabel: asNonEmptyString(args["chatLabel"]) },
         worldState,
         ctx.sessionId,
       );
-      if (!resolved.ok) {
-        return yield* emitJsonResult(execCtx, {
-          ok: false,
-          code: resolved.code,
-          reason: resolved.reason,
-          availableScopes: resolved.availableScopes,
-        });
-      }
+      if (!resolved.ok) return yield* failUnresolvedScope(execCtx, resolved);
 
       const { target } = resolved;
       const allBindings = worldState.listBindings();
@@ -279,32 +304,7 @@ export function createReadWorldAgentTools(
         ...(binding ? { binding } : {}),
         ...(livePerms ? { platformPermissions: livePerms } : {}),
       });
-
-      const localRules = binding
-        ? {
-            wakeupRule:
-              binding.on === "all"
-                ? "每句都回"
-                : binding.on === "off" || binding.observe
-                  ? "仅旁听（不插嘴）"
-                  : "被 @ 才回复",
-            inboundReplyRule:
-              binding.back === "off"
-                ? "不自动发回"
-                : binding.back === "send"
-                  ? "发新消息到群里"
-                  : "引用原消息回复",
-            allowProactiveTool: binding.allowProactiveTool !== false,
-            syncDesktopOutput: binding.syncDesktopOutput === true,
-            retainHistory: binding.retainHistory,
-            ...(binding.inboundFilter ? { inboundFilter: binding.inboundFilter } : {}),
-            ...(binding.outboundFilter ? { outboundFilter: binding.outboundFilter } : {}),
-          }
-        : null;
-
-      const isolation = computeScopeIsolation(target.scopeKey, allBindings);
-      const guides = controller.getSetupGuides();
-      const guide = guides[target.platform];
+      const guide = controller.getSetupGuides()[target.platform];
 
       return yield* emitJsonResult(execCtx, {
         ok: true,
@@ -337,8 +337,8 @@ export function createReadWorldAgentTools(
             }
           : null,
         ...(livePerms ? { platformPermissions: livePerms } : {}),
-        localRules,
-        isolation,
+        localRules: binding ? summarizeLocalRules(binding) : null,
+        isolation: computeScopeIsolation(target.scopeKey, allBindings),
         capabilities,
         capabilityMatrix,
         platformHint: guide
@@ -347,17 +347,75 @@ export function createReadWorldAgentTools(
               friendlyHint: guide.friendlyHint,
               capabilitiesSummary: guide.capabilitiesSummary,
             }
-          : {
-              displayName: PLATFORM_LABELS[target.platform],
-              friendlyHint: "",
-              capabilitiesSummary: [],
-            },
+          : { displayName: PLATFORM_LABELS[target.platform], friendlyHint: "", capabilitiesSummary: [] },
       });
     },
   };
+}
 
-  // 3. world_read_history (permission: "r")
-  const readHistoryTool: BuiltinTool = {
+function formatControllerHistoryPayload(
+  scopeKey: string,
+  chatLabel: string,
+  queried: WorldScopeMessagesResponse,
+): Record<string, unknown> {
+  const latestSeq =
+    typeof queried.latestSeq === "number" && Number.isFinite(queried.latestSeq)
+      ? queried.latestSeq
+      : queried.messages.reduce((max, m) => Math.max(max, m.id), 0);
+  if (queried.source === "remote") {
+    return {
+      ok: true,
+      source: "remote",
+      sourceLabel: queried.sourceLabel ?? "平台远端历史",
+      coverage: queried.coverage,
+      complete: queried.complete,
+      scopeKey,
+      chatLabel,
+      retained: true,
+      count: queried.count,
+      latestSeq,
+      returned: queried.messages.length,
+      messages: queried.messages,
+      ...(queried.notice ? { notice: queried.notice } : {}),
+    };
+  }
+  if (!queried.retained) {
+    return {
+      ok: true,
+      source: "local_db",
+      sourceLabel: queried.sourceLabel ?? "未开启记录",
+      coverage: "partial",
+      complete: false,
+      scopeKey,
+      chatLabel,
+      retained: false,
+      count: 0,
+      latestSeq,
+      messages: [],
+      message: UNRETAINED_HISTORY_NOTICE,
+      note: UNRETAINED_HISTORY_NOTICE,
+    };
+  }
+  return {
+    ok: true,
+    source: "local_db",
+    sourceLabel: queried.sourceLabel ?? "本机局部记录",
+    coverage: "partial",
+    complete: false,
+    scopeKey,
+    chatLabel,
+    retained: true,
+    count: queried.count,
+    latestSeq,
+    returned: queried.messages.length,
+    messages: queried.messages,
+  };
+}
+
+/** Builds the `world_read_history` Active Pull message history tool. */
+export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolContext): BuiltinTool {
+  const { worldState, messagingHistory, controller } = deps;
+  return {
     name: "world_read_history",
     definition: {
       name: "world_read_history",
@@ -400,21 +458,11 @@ export function createReadWorldAgentTools(
     },
     async *execute(args, execCtx) {
       const resolved = resolveScopeTarget(
-        {
-          scopeKey: asNonEmptyString(args["scopeKey"]),
-          chatLabel: asNonEmptyString(args["chatLabel"]),
-        },
+        { scopeKey: asNonEmptyString(args["scopeKey"]), chatLabel: asNonEmptyString(args["chatLabel"]) },
         worldState,
         ctx.sessionId,
       );
-      if (!resolved.ok) {
-        return yield* emitJsonResult(execCtx, {
-          ok: false,
-          code: resolved.code,
-          reason: resolved.reason,
-          availableScopes: resolved.availableScopes,
-        });
-      }
+      if (!resolved.ok) return yield* failUnresolvedScope(execCtx, resolved);
 
       const rawLimit = args["limit"];
       const limit =
@@ -442,58 +490,10 @@ export function createReadWorldAgentTools(
       const historyReader = controller.getScopeHistory ?? controller.readScopeHistory;
       if (historyReader) {
         const queried = await historyReader.call(controller, target.scopeKey, queryOpts);
-        const latestSeq =
-          typeof queried.latestSeq === "number" && Number.isFinite(queried.latestSeq)
-            ? queried.latestSeq
-            : queried.messages.reduce((max, m) => Math.max(max, m.id), 0);
-        if (queried.source === "remote") {
-          return yield* emitJsonResult(execCtx, {
-            ok: true,
-            source: "remote",
-            sourceLabel: queried.sourceLabel ?? "平台远端历史",
-            coverage: queried.coverage,
-            complete: queried.complete,
-            scopeKey: target.scopeKey,
-            chatLabel: target.chatLabel,
-            retained: true,
-            count: queried.count,
-            latestSeq,
-            returned: queried.messages.length,
-            messages: queried.messages,
-            ...(queried.notice ? { notice: queried.notice } : {}),
-          });
-        }
-        if (!queried.retained) {
-          return yield* emitJsonResult(execCtx, {
-            ok: true,
-            source: "local_db",
-            sourceLabel: queried.sourceLabel ?? "未开启记录",
-            coverage: "partial",
-            complete: false,
-            scopeKey: target.scopeKey,
-            chatLabel: target.chatLabel,
-            retained: false,
-            count: 0,
-            latestSeq,
-            messages: [],
-            message: UNRETAINED_HISTORY_NOTICE,
-            note: UNRETAINED_HISTORY_NOTICE,
-          });
-        }
-        return yield* emitJsonResult(execCtx, {
-          ok: true,
-          source: "local_db",
-          sourceLabel: queried.sourceLabel ?? "本机局部记录",
-          coverage: "partial",
-          complete: false,
-          scopeKey: target.scopeKey,
-          chatLabel: target.chatLabel,
-          retained: true,
-          count: queried.count,
-          latestSeq,
-          returned: queried.messages.length,
-          messages: queried.messages,
-        });
+        return yield* emitJsonResult(
+          execCtx,
+          formatControllerHistoryPayload(target.scopeKey, target.chatLabel, queried),
+        );
       }
 
       const queried = messagingHistory.query(target.scopeKey, queryOpts);
@@ -517,7 +517,6 @@ export function createReadWorldAgentTools(
           note: UNRETAINED_HISTORY_NOTICE,
         });
       }
-
       return yield* emitJsonResult(execCtx, {
         ok: true,
         source: "local_db",
@@ -533,9 +532,15 @@ export function createReadWorldAgentTools(
       });
     },
   };
+}
 
-  // 4. world_explain_routing (permission: "r")
-  const explainRoutingTool: BuiltinTool = {
+/** Builds the `world_explain_routing` zero-side-effect explain simulation tool. */
+export function buildExplainRoutingTool(
+  deps: WorldAgentToolsDeps,
+  ctx: HostToolContext,
+): BuiltinTool {
+  const { worldState, controller } = deps;
+  return {
     name: "world_explain_routing",
     definition: {
       name: "world_explain_routing",
@@ -601,14 +606,7 @@ export function createReadWorldAgentTools(
       let resolvedPlatform: WorldPlatform | "board" | undefined = platform;
       if (!scopeKey && explicitChatLabel) {
         const res = resolveScopeTarget({ chatLabel: explicitChatLabel }, worldState, ctx.sessionId);
-        if (!res.ok) {
-          return yield* emitJsonResult(execCtx, {
-            ok: false,
-            code: res.code,
-            reason: res.reason,
-            availableScopes: res.availableScopes,
-          });
-        }
+        if (!res.ok) return yield* failUnresolvedScope(execCtx, res);
         scopeKey = res.target.scopeKey;
         resolvedPlatform = resolvedPlatform ?? res.target.platform;
       } else if (!scopeKey && !preset && !resolvedPlatform) {
@@ -628,354 +626,23 @@ export function createReadWorldAgentTools(
       };
 
       const explanation = controller.explainEvent(req);
-      return yield* emitJsonResult(execCtx, {
-        ok: true,
-        ...explanation,
-      });
+      return yield* emitJsonResult(execCtx, { ok: true, ...explanation });
     },
   };
+}
 
-  // 9. world_guide (permission: "r", read-only, safe for all tiers including untrusted_member)
-  const guideTool: BuiltinTool = {
-    name: "world_guide",
-    definition: {
-      name: "world_guide",
-      permission: "r",
-      description:
-        "【Day 0 接入与四象限/双端脚本协作首选指南】当用户问「我想接一个 QQ/微信/Telegram/Discord/飞书/GitHub 机器人」「怎么把你接到手机上聊天」「怎么配置多群协同或 Router-Worker」「多人并发聊天会不会串群或越权」「怎么配置 30% 概率群触发或出站自动脱敏/草稿拦截脚本」时，请第一时间调用本工具（并配合 world_onboard）查阅官方标准配方，切勿凭空猜测步骤！覆盖主题：Day 0 零 WebUI 接入与首消息认主（onboarding）、4 类高频多群协同与多人并发安全（multi_group）、双端脚本 Hook（入站 30% 概率/合批/VIP + 出站脱敏/草稿拦截，group_timing）、DSH Super-Agent / Magpie 范式 Router-Worker 并发研发与上限护栏（router_worker）、四象限原子 CLI（cli_atoms）。只读安全，支持中英文模糊主题查询（如「多群」「出站脚本」「30%」「脱敏」「四象限」「认主」「沉默」「router」）。\n" +
-        "FIRST-CALL Day 0 & World v2 4-quadrant collaboration guide: whenever the user asks how to connect a bot, configure multi-group workflows, inbound/outbound hook scripts (30% probability sampling, outbound redaction/fail-closed draft blocking), concurrency/FIFO queues, or Router-Worker automation, ALWAYS call this tool first instead of guessing. Strictly read-only and safe for all tiers.",
-      parameters: {
-        type: "object",
-        properties: {
-          topic: {
-            type: "string",
-            description:
-              "Optional topic ID or keyword (e.g. 'onboarding', 'multi_group', 'group_timing', 'router_worker', 'cli_atoms', or keywords like '出站脚本', '30%', '脱敏', '四象限', '多群', '认主', '沉默', 'router') / 可选主题或中英文关键词",
-          },
-        },
-        additionalProperties: false,
-      },
-    },
-    async *execute(args, execCtx) {
-      const topic = asNonEmptyString(args["topic"]);
-      const guide = getWorldGuideRecipes(topic);
-      return yield* emitJsonResult(execCtx, {
-        ok: true,
-        ...guide,
-      });
-    },
-  };
-
-  // 10. world_cursor (permission: "rw"; get/list read-only for all tiers, set/rm hard-denied for untrusted_member)
-  const cursorTool: BuiltinTool = {
-    name: "world_cursor",
-    definition: {
-      name: "world_cursor",
-      permission: "rw",
-      description:
-        "读取或维护消费端在某个聊天空间上的持久化消息进度游标（cursorSeq），用于按单调 seq 增量拉取消息（配合 world_read_history 的 sinceSeq，属于 ① 主动接收通道，与 Binding 解耦）。get/list 为只读查询；set/rm 仅允许电脑端或可信主人执行，严禁未授权群友修改游标。\n" +
-        "Get, list, set, or remove persisted per-(consumer, scopeKey) sequence cursors for incremental message polling. get/list are read-only; set/rm are hard-denied for untrusted_member.",
-      parameters: {
-        type: "object",
-        required: ["action"],
-        properties: {
-          action: {
-            type: "string",
-            enum: ["get", "set", "rm", "list"],
-            description: "Cursor operation: get, set, rm, or list / 游标操作类型",
-          },
-          consumer: {
-            type: "string",
-            description:
-              "Consumer identifier (required for get/set/rm; optional filter for list) / 消费者标识（如 daily-digest、unanswered-3m）",
-          },
-          scopeKey: {
-            type: "string",
-            description:
-              "Target scopeKey (required for get/set/rm unless auto-resolvable; optional filter for list) / 目标空间 scopeKey",
-          },
-          cursorSeq: {
-            type: "integer",
-            minimum: 0,
-            description: "Non-negative integer sequence cursor (required for set) / 单调递增游标序号（set 必填）",
-          },
-          metadata: {
-            type: "object",
-            description: "Optional JSON metadata object stored alongside the cursor (for set) / 可选附加元信息",
-          },
-        },
-        additionalProperties: false,
-      },
-    },
-    async *execute(args, execCtx) {
-      const action = asNonEmptyString(args["action"]);
-      if (action !== "get" && action !== "set" && action !== "rm" && action !== "list") {
-        return yield* emitJsonResult(
-          execCtx,
-          {
-            ok: false,
-            code: "invalid_action",
-            reason: '参数 action 必须为 "get"、"set"、"rm" 或 "list" 之一。',
-          },
-          "fatal",
-        );
-      }
-
-      if (action === "set" || action === "rm") {
-        const trigger = resolveTriggerOrigin(controller, ctx.sessionId);
-        if (trigger.tier === "untrusted_member") {
-          return yield* emitJsonResult(execCtx, {
-            ok: false,
-            action,
-            code: "untrusted_member_denied",
-            triggerTier: trigger.tier,
-            reason:
-              "权限不足：当前消息来自未授权的普通群成员，无权写入或删除消息进度游标（world_cursor set/rm）。请由获授权的可信主人或在电脑端操作。",
-          });
-        }
-      }
-
-      const consumer = asNonEmptyString(args["consumer"]);
-      let scopeKey = asNonEmptyString(args["scopeKey"]);
-
-      if (action === "list") {
-        const cursors = worldState.listCursors({
-          ...(consumer ? { consumer } : {}),
-          ...(scopeKey ? { scopeKey } : {}),
-        });
-        return yield* emitJsonResult(execCtx, {
-          ok: true,
-          action: "list",
-          count: cursors.length,
-          cursors,
-        });
-      }
-
-      if (!consumer) {
-        return yield* emitJsonResult(
-          execCtx,
-          {
-            ok: false,
-            action,
-            code: "invalid_consumer",
-            reason: `操作 ${action} 缺少必填参数 consumer。`,
-          },
-          "fatal",
-        );
-      }
-
-      if (!scopeKey) {
-        const resolved = resolveScopeTarget({}, worldState, ctx.sessionId);
-        if (resolved.ok) {
-          scopeKey = resolved.target.scopeKey;
-        }
-      }
-      if (!scopeKey) {
-        return yield* emitJsonResult(
-          execCtx,
-          {
-            ok: false,
-            action,
-            code: "missing_scope_key",
-            reason: `操作 ${action} 缺少参数 scopeKey，且当前会话未绑定默认空间。`,
-          },
-          "fatal",
-        );
-      }
-
-      if (action === "get") {
-        const cursor = worldState.getCursor(consumer, scopeKey);
-        return yield* emitJsonResult(execCtx, {
-          ok: true,
-          action: "get",
-          consumer,
-          scopeKey,
-          found: cursor !== null,
-          cursor,
-        });
-      }
-
-      if (action === "rm") {
-        const removed = worldState.deleteCursor(consumer, scopeKey);
-        return yield* emitJsonResult(execCtx, {
-          ok: true,
-          action: "rm",
-          consumer,
-          scopeKey,
-          removed,
-        });
-      }
-
-      // action === "set"
-      const rawSeq = args["cursorSeq"];
-      if (
-        typeof rawSeq !== "number" ||
-        !Number.isFinite(rawSeq) ||
-        rawSeq < 0 ||
-        !Number.isInteger(rawSeq)
-      ) {
-        return yield* emitJsonResult(
-          execCtx,
-          {
-            ok: false,
-            action: "set",
-            code: "invalid_cursor_seq",
-            reason: "参数 cursorSeq 必须为非负整数。",
-          },
-          "fatal",
-        );
-      }
-      const rawMeta = args["metadata"];
-      const metadata =
-        rawMeta !== null && typeof rawMeta === "object" && !Array.isArray(rawMeta)
-          ? (rawMeta as Record<string, unknown>)
-          : undefined;
-      const cursor = worldState.upsertCursor({
-        consumer,
-        scopeKey,
-        cursorSeq: rawSeq,
-        ...(metadata ? { metadata } : {}),
-      });
-      return yield* emitJsonResult(execCtx, {
-        ok: true,
-        action: "set",
-        cursor,
-      });
-    },
-  };
-
-  // 15. world_worker_status (permission: "r"; safe read-only lookup)
-  const workerStatusTool: BuiltinTool = {
-    name: "world_worker_status",
-    definition: {
-      name: "world_worker_status",
-      permission: "r",
-      description:
-        "只读查询已派发的 Router-Worker 后台任务状态（running / completed / failed / awaiting_human）、隔离 Git Worktree 路径、分支名、执行摘要与 PR 链接。\n" +
-        "Read-only status lookup of dispatched Workers (status, worktreePath, branch, summary, prUrl).",
-      parameters: {
-        type: "object",
-        properties: {
-          action: {
-            type: "string",
-            enum: ["list", "get"],
-            description:
-              'Lookup mode: "list" or "get" (defaults to "get" when sessionId is given, else "list") / 查询模式',
-          },
-          sessionId: {
-            type: "string",
-            description: "Target Worker sessionId (required for get) / 目标 Worker 会话 ID（get 必填）",
-          },
-          scopeKey: {
-            type: "string",
-            description: "Optional scopeKey filter for list / 可选按空间筛选",
-          },
-          status: {
-            type: "string",
-            enum: ["running", "completed", "failed", "awaiting_human"],
-            description: "Optional status filter for list / 可选按状态筛选",
-          },
-        },
-        additionalProperties: false,
-      },
-    },
-    async *execute(args, execCtx) {
-      const sessionId = asNonEmptyString(args["sessionId"]);
-      const rawAction = asNonEmptyString(args["action"]);
-      const action = rawAction ?? (sessionId ? "get" : "list");
-      if (action !== "list" && action !== "get") {
-        return yield* emitJsonResult(
-          execCtx,
-          {
-            ok: false,
-            code: "invalid_action",
-            reason: '参数 action 必须为 "list" 或 "get"。',
-          },
-          "fatal",
-        );
-      }
-
-      try {
-        if (action === "get") {
-          if (!sessionId) {
-            return yield* emitJsonResult(
-              execCtx,
-              {
-                ok: false,
-                action: "get",
-                code: "missing_session_id",
-                reason: "get 操作缺少必填参数 sessionId。",
-              },
-              "fatal",
-            );
-          }
-          const worker = controller.getWorkerRun
-            ? await controller.getWorkerRun(sessionId)
-            : worldState.findWorkerRun(sessionId);
-          return yield* emitJsonResult(execCtx, {
-            ok: true,
-            action: "get",
-            sessionId,
-            found: worker !== null,
-            worker,
-          });
-        }
-
-        const scopeKey = asNonEmptyString(args["scopeKey"]);
-        const rawStatus = asNonEmptyString(args["status"]);
-        const status: WorldWorkerRunStatus | undefined =
-          rawStatus === "running" ||
-          rawStatus === "completed" ||
-          rawStatus === "failed" ||
-          rawStatus === "awaiting_human"
-            ? rawStatus
-            : undefined;
-        if (rawStatus !== undefined && !status) {
-          return yield* emitJsonResult(
-            execCtx,
-            {
-              ok: false,
-              action: "list",
-              code: "invalid_status",
-              reason:
-                '参数 status 必须为 "running"、"completed"、"failed" 或 "awaiting_human"。',
-            },
-            "fatal",
-          );
-        }
-
-        const filter = {
-          ...(scopeKey ? { scopeKey } : {}),
-          ...(status ? { status } : {}),
-        };
-        const workers = controller.listWorkerRuns
-          ? await controller.listWorkerRuns(filter)
-          : worldState.listWorkerRuns(filter);
-        return yield* emitJsonResult(execCtx, {
-          ok: true,
-          action: "list",
-          count: workers.length,
-          workers,
-        });
-      } catch (err) {
-        const info = extractErrorInfo(err);
-        return yield* emitJsonResult(execCtx, {
-          ok: false,
-          action,
-          code: info.code,
-          reason: info.reason,
-        });
-      }
-    },
-  };
-
+/** Composes all 7 read-side World Agent tools. */
+export function createReadWorldAgentTools(
+  deps: WorldAgentToolsDeps,
+  ctx: HostToolContext,
+): ReadWorldAgentTools {
   return {
-    listScopesTool,
-    inspectCapabilitiesTool,
-    readHistoryTool,
-    explainRoutingTool,
-    guideTool,
-    cursorTool,
-    workerStatusTool,
+    listScopesTool: buildListScopesTool(deps, ctx),
+    inspectCapabilitiesTool: buildInspectCapabilitiesTool(deps, ctx),
+    readHistoryTool: buildReadHistoryTool(deps, ctx),
+    explainRoutingTool: buildExplainRoutingTool(deps, ctx),
+    guideTool: buildGuideTool(),
+    cursorTool: buildCursorTool(deps, ctx),
+    workerStatusTool: buildWorkerStatusTool(deps),
   };
 }
