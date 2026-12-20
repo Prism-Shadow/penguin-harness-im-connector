@@ -1,7 +1,7 @@
 ---
 name: world-collaboration
-description: "Guide Penguin Agents through Day 0 IM/GitHub onboarding, the 4-quadrant World communication model, multi-group collaboration, dual-direction scriptable hook filters, and Router-Worker orchestration."
-version: 2026.12.20.1
+description: "Guide Penguin Agents through Day 0 IM/GitHub onboarding, the 4-quadrant World communication model, multi-group collaboration, dual-direction scriptable hook filters, zero-code presets, scheduled cursor digests, and Router-Worker orchestration."
+version: 2026.12.20.2
 ---
 
 # Penguin World Collaboration Guide
@@ -62,10 +62,66 @@ Use `world_manage_filters` (or `binding` `inboundFilter` / `outboundFilter`) for
   - Stdin JSON includes `source` (`"inbound_reply" | "desktop_sync"`), `scopeKey`, `sessionId`, `origin`, `text`, `markdown`, `attachments`.
   - Stdout JSON: `{ "action": "drop", "reason"?: string }` or `{ "action": "send", "textOverride"?: string, "markdown"?: boolean }`.
   - **Fail-Closed Default**: `onError: "drop"`—script errors or timeouts block delivery so raw/unredacted text never leaks (only sends on error if `onError: "send"` is explicitly configured).
+- **Zero-Code Presets**: Call `GET /api/world/filters/presets` and `POST /api/world/filters/from-preset` (`group_sample_30`, `burst_debounce_3s`, `outbound_redact_secrets`, `outbound_drop_drafts`) to materialize editable `.mjs` scripts under `<paths.root>/world-filters/` or install native 3s debounce with zero core modification.
 
 ---
 
-## 5. Router-Worker & Live Turn Control
+## 5. 定时增量汇总无人值守配方（`world cursor` + 主动收发闭环）
+
+Use this idempotent recipe in cron jobs, automation schedules, or autonomous Agent runs to collect updates from silent source groups (`on: "off"`, `retainHistory: true`) and publish digests to a target report channel—guaranteeing **zero duplicate broadcasts** and **100% no-op** when no new messages arrived.
+
+### Step-by-Step Flow (① Active Pull → Summarize → ② Active Push → Advance Cursor)
+
+1. **Read current watermark (`cursor get`)**: Fetch the last processed sequence number (`cursorSeq`, default `0` if unset).
+2. **Pull incremental delta (① Active Pull)**: Query messages strictly after `cursorSeq` using `history --since-seq <seq>` (alias `--after-seq <seq>`) or `world_get_history(scopeKey, sinceSeq)`.
+3. **Zero-delta short-circuit**: If `messages.length === 0`, exit immediately without invoking any summary or outbound send (100% idempotent no-op).
+4. **Summarize & Publish (② Active Push)**: Summarize ONLY the delta messages and explicitly broadcast to `<targetScopeKey>` via `call send` / `world_send_message` (no passive binding required on the target channel).
+5. **Advance watermark (`cursor set`)**: Persist `latestSeq` ONLY AFTER delivery succeeds, so transient errors safely retry on the next tick without skipping messages.
+
+### Copy-Ready CLI Recipe (`penguin world --server`)
+
+```bash
+SERVER="${PENGUIN_SERVER_URL:-http://127.0.0.1:7378}"
+CONSUMER="daily-digest"
+SOURCE_SCOPE="qq/1906706705/group/10001"
+TARGET_SCOPE="telegram/88001122/private/99001"
+
+# 1. Read persisted watermark (defaults to 0 when not yet created)
+LAST_SEQ=$(penguin world --server "$SERVER" cursor get "$CONSUMER" "$SOURCE_SCOPE" --json \
+  | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.cursor?.cursorSeq ?? 0);')
+
+# 2. ① Active Pull: fetch strictly newer messages after LAST_SEQ
+DELTA_JSON=$(penguin world --server "$SERVER" history "$SOURCE_SCOPE" --after-seq "$LAST_SEQ" --limit 200 --json)
+NEW_COUNT=$(printf '%s' "$DELTA_JSON" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log((d.messages ?? []).length);')
+
+# 3. Idempotent no-op when there are no new messages
+if [ "$NEW_COUNT" -eq 0 ]; then
+  echo "[digest] 0 new messages since seq=$LAST_SEQ; exiting cleanly."
+  exit 0
+fi
+
+# 4. Build concise digest & compute new watermark (latestSeq)
+LATEST_SEQ=$(printf '%s' "$DELTA_JSON" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); const msgs = d.messages ?? []; console.log(d.latestSeq ?? msgs[msgs.length - 1]?.id ?? 0);')
+DIGEST=$(printf '%s' "$DELTA_JSON" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); const lines = (d.messages ?? []).map(m => `- ${m.senderLabel || m.senderId}: ${m.body}`); console.log(`【增量汇总】新增 ${lines.length} 条消息：\n` + lines.join("\n"));')
+
+# 5. ② Active Push: broadcast summary to target channel, then advance cursor
+penguin world --server "$SERVER" call send "$TARGET_SCOPE" --text "$DIGEST"
+penguin world --server "$SERVER" cursor set "$CONSUMER" "$SOURCE_SCOPE" --seq "$LATEST_SEQ" --json
+```
+
+### Equivalent Agent Tool Sequence (Autonomous Scheduled Prompt)
+
+```text
+1. world_cursor(action="get", consumer="daily-digest", scopeKey="<sourceScopeKey>") -> lastSeq (default 0)
+2. world_get_history(scopeKey="<sourceScopeKey>", sinceSeq=lastSeq, limit=200) -> { messages, latestSeq }
+3. If messages.length === 0: reply "NO_NEW_MESSAGES" and stop (do NOT call world_send_message).
+4. Summarize messages concisely -> world_send_message(scopeKey="<targetScopeKey>", text="<summary>")
+5. world_cursor(action="set", consumer="daily-digest", scopeKey="<sourceScopeKey>", cursorSeq=latestSeq)
+```
+
+---
+
+## 6. Router-Worker & Live Turn Control
 
 Combine a lightweight `per_account` Router with isolated Worktree Workers for concurrent engineering and human-in-the-loop control:
 
