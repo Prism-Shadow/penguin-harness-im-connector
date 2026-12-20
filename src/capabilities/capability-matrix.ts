@@ -1,12 +1,13 @@
 /**
  * Live Per-Scope Capability Discovery Matrix & Context Isolation Computation.
  *
- * `buildScopeCapabilityMatrix` is decomposed into clean category builders:
+ * `buildScopeCapabilityMatrix` composes four category builders:
  * - Core Messaging (`receive`, `reply`, `send`, `observe_all`, QQ admin perms)
  * - History & Media (`local_history`, `media.read`)
  * - Interactive & Topic (`topic`, `interaction.created`)
- * - Platform-Specific Actions (per-platform builders)
+ * - Platform-Specific Actions (delegated to `./capability-matrix-helpers.js`)
  */
+
 import type {
   WorldBindingRecord,
   WorldChatKind,
@@ -18,17 +19,11 @@ import type {
   WorldScopeIsolationPeer,
   WorldScopeNode,
 } from "../shared/vocabulary.js";
+import { getPlatformManifest, PLATFORM_DISPLAY_LABELS } from "./manifests.js";
 import {
-  getPlatformManifest,
-  PLATFORM_DISPLAY_LABELS,
-  type WorldImCapabilitiesHooks,
-} from "./manifests.js";
-
-const CAPABILITY_STATUS_LABELS: Readonly<Record<WorldScopeCapabilityItem["status"], string>> = {
-  allowed: "可用",
-  locked: "未开通",
-  unsupported: "平台不支持",
-};
+  buildPlatformSpecificCapabilities,
+  makeCapabilityItem,
+} from "./capability-matrix-helpers.js";
 
 export interface BuildScopeCapabilityMatrixInput {
   platform: WorldPlatform;
@@ -43,7 +38,6 @@ export interface BuildScopeCapabilityMatrixInput {
     receiveScope?: string;
     adminPermissions?: Record<string, boolean>;
   };
-  worldMod?: WorldImCapabilitiesHooks | null;
 }
 
 interface MatrixBuildContext {
@@ -54,37 +48,6 @@ interface MatrixBuildContext {
   observeAll: boolean;
   localHistoryEnabled: boolean;
   replyTtlMs: number;
-}
-
-function makeCapabilityItem(
-  item: Omit<WorldScopeCapabilityItem, "statusLabel"> & { statusLabel?: string },
-): WorldScopeCapabilityItem {
-  return {
-    ...item,
-    statusLabel: item.statusLabel ?? CAPABILITY_STATUS_LABELS[item.status],
-  };
-}
-
-function makeBoundPlatformCapability(params: {
-  key: string;
-  label: string;
-  isBound: boolean;
-  allowedReason: string;
-  lockedReason: string;
-  unlockHint: string;
-  alwaysShowUnlockHint?: boolean;
-  ttlMs?: number;
-}): WorldScopeCapabilityItem {
-  const { key, label, isBound, allowedReason, lockedReason, unlockHint, alwaysShowUnlockHint, ttlMs } = params;
-  return makeCapabilityItem({
-    key,
-    label,
-    category: "platform",
-    status: isBound ? "allowed" : "locked",
-    reason: isBound ? allowedReason : lockedReason,
-    ...(alwaysShowUnlockHint || !isBound ? { unlockHint } : {}),
-    ...(ttlMs !== undefined ? { ttlMs } : {}),
-  });
 }
 
 function buildReceiveCapability(ctx: MatrixBuildContext): WorldScopeCapabilityItem {
@@ -167,8 +130,63 @@ function buildReplyCapability(ctx: MatrixBuildContext): WorldScopeCapabilityItem
   });
 }
 
+function buildQqProactiveSendCapability(
+  ctx: MatrixBuildContext,
+): WorldScopeCapabilityItem {
+  const { capabilities, binding, platformPermissions } = ctx.input;
+  const confirmed = platformPermissions?.proactiveSend === true;
+  const denied = platformPermissions?.proactiveSend === false;
+  const toolAllowed = binding ? binding.allowProactiveTool !== false : true;
+  const available =
+    !denied &&
+    toolAllowed &&
+    (confirmed || (binding ? binding.enabled && binding.back === "send" : capabilities.proactiveSend));
+
+  if (available) {
+    return makeCapabilityItem({
+      key: "send",
+      label: "主动发消息",
+      category: "optional",
+      status: "allowed",
+      reason: confirmed
+        ? "QQ 平台已开通主动发消息（allow_proactive_msg = true），且已允许 AI 按你的明确指令主动发群消息（平时电脑端聊天不会自动发进群）。"
+        : "已开启 QQ 主动发送能力（投递前仍会核验平台主动消息权限与目标指纹）。",
+    });
+  }
+  if (confirmed && !toolAllowed) {
+    return makeCapabilityItem({
+      key: "send",
+      label: "主动发消息",
+      category: "optional",
+      status: "locked",
+      statusLabel: "本机已关闭",
+      reason: "QQ 平台已开通主动发消息（allow_proactive_msg = true），但你在本机规则关闭了「允许 AI 按指令主动发群消息」。",
+      unlockHint: "在「回复规则」中打开「允许 AI 按指令主动发群消息」开关即可启用，不会把电脑私聊同步进群。",
+    });
+  }
+  if (denied) {
+    return makeCapabilityItem({
+      key: "send",
+      label: "主动发消息",
+      category: "optional",
+      status: "locked",
+      statusLabel: "平台未开通",
+      reason: "QQ 平台当前未对该群开放主动消息权限（allow_proactive_msg = false）。",
+      unlockHint: "请在手机 QQ 群资料 → 群机器人设置中开启允许主动发消息。",
+    });
+  }
+  return makeCapabilityItem({
+    key: "send",
+    label: "主动发消息",
+    category: "optional",
+    status: "locked",
+    reason: "QQ 群聊受平台主动推送额度与权限限制，默认等待平台实网权限确认或手动开启主动发送。",
+    unlockHint: "确认 QQ 开放平台已开通主动消息权限后，在「回复规则」确认打开「允许 AI 按指令主动发群消息」。",
+  });
+}
+
 function buildProactiveSendCapability(ctx: MatrixBuildContext): WorldScopeCapabilityItem {
-  const { platform, topicLabel, capabilities, binding, platformPermissions } = ctx.input;
+  const { platform, topicLabel, capabilities, binding } = ctx.input;
 
   if (platform === "wechat") {
     return makeCapabilityItem({
@@ -191,55 +209,7 @@ function buildProactiveSendCapability(ctx: MatrixBuildContext): WorldScopeCapabi
     });
   }
   if (platform === "qq") {
-    const qqPlatformProactiveConfirmed = platformPermissions?.proactiveSend === true;
-    const qqPlatformProactiveDenied = platformPermissions?.proactiveSend === false;
-    const toolAllowed = binding ? binding.allowProactiveTool !== false : true;
-    const qqProactiveAvailable =
-      !qqPlatformProactiveDenied &&
-      toolAllowed &&
-      (qqPlatformProactiveConfirmed ||
-        (binding ? binding.enabled && binding.back === "send" : capabilities.proactiveSend));
-    if (qqProactiveAvailable) {
-      return makeCapabilityItem({
-        key: "send",
-        label: "主动发消息",
-        category: "optional",
-        status: "allowed",
-        reason: qqPlatformProactiveConfirmed
-          ? "QQ 平台已开通主动发消息（allow_proactive_msg = true），且已允许 AI 按你的明确指令主动发群消息（平时电脑端聊天不会自动发进群）。"
-          : "已开启 QQ 主动发送能力（投递前仍会核验平台主动消息权限与目标指纹）。",
-      });
-    }
-    if (qqPlatformProactiveConfirmed && !toolAllowed) {
-      return makeCapabilityItem({
-        key: "send",
-        label: "主动发消息",
-        category: "optional",
-        status: "locked",
-        statusLabel: "本机已关闭",
-        reason: "QQ 平台已开通主动发消息（allow_proactive_msg = true），但你在本机规则关闭了「允许 AI 按指令主动发群消息」。",
-        unlockHint: "在「回复规则」中打开「允许 AI 按指令主动发群消息」开关即可启用，不会把电脑私聊同步进群。",
-      });
-    }
-    if (qqPlatformProactiveDenied) {
-      return makeCapabilityItem({
-        key: "send",
-        label: "主动发消息",
-        category: "optional",
-        status: "locked",
-        statusLabel: "平台未开通",
-        reason: "QQ 平台当前未对该群开放主动消息权限（allow_proactive_msg = false）。",
-        unlockHint: "请在手机 QQ 群资料 → 群机器人设置中开启允许主动发消息。",
-      });
-    }
-    return makeCapabilityItem({
-      key: "send",
-      label: "主动发消息",
-      category: "optional",
-      status: "locked",
-      reason: "QQ 群聊受平台主动推送额度与权限限制，默认等待平台实网权限确认或手动开启主动发送。",
-      unlockHint: "确认 QQ 开放平台已开通主动消息权限后，在「回复规则」确认打开「允许 AI 按指令主动发群消息」。",
-    });
+    return buildQqProactiveSendCapability(ctx);
   }
 
   const toolAllowed = binding
@@ -355,7 +325,6 @@ function buildQqAdminPermissionCapabilities(
   return items;
 }
 
-/** Category 1: Core Messaging (`receive`, `reply`, `send`, `observe_all`, plus QQ live admin permissions). */
 function buildCoreMessagingCapabilities(ctx: MatrixBuildContext): WorldScopeCapabilityItem[] {
   const items: WorldScopeCapabilityItem[] = [
     buildReceiveCapability(ctx),
@@ -374,7 +343,6 @@ function buildCoreMessagingCapabilities(ctx: MatrixBuildContext): WorldScopeCapa
   return items;
 }
 
-/** Category 2: History & Media (`local_history`, `media.read`). */
 function buildHistoryAndMediaCapabilities(ctx: MatrixBuildContext): WorldScopeCapabilityItem[] {
   const { input, isBound, localHistoryEnabled } = ctx;
   const { platform, capabilities } = input;
@@ -411,7 +379,6 @@ function buildHistoryAndMediaCapabilities(ctx: MatrixBuildContext): WorldScopeCa
   return [historyItem, mediaItem];
 }
 
-/** Category 3: Interactive & Topic capabilities (`topic`, `interaction.created`). */
 function buildInteractiveAndTopicCapabilities(ctx: MatrixBuildContext): WorldScopeCapabilityItem[] {
   const { input, manifest } = ctx;
   const { platform, topicLabel } = input;
@@ -488,322 +455,6 @@ function buildInteractiveAndTopicCapabilities(ctx: MatrixBuildContext): WorldSco
   return [topicItem, interactionItem];
 }
 
-function buildQqPlatformCapabilities(isBound: boolean): WorldScopeCapabilityItem[] {
-  return [
-    makeBoundPlatformCapability({
-      key: "qq.group.state",
-      label: "QQ 群能力状态核验",
-      isBound,
-      allowedReason: "可随运行态核验 QQ 群的消息接收范围与主动消息开关，防止静默失败。",
-      lockedReason: "为该 QQ 群关联对话后即可自动启用群能力状态核验。",
-      unlockHint: "先在「关联对话」中绑定该群并保持 QQ 机器人在线。",
-    }),
-  ];
-}
-
-function buildFeishuPlatformCapabilities(isBound: boolean): WorldScopeCapabilityItem[] {
-  return [
-    makeBoundPlatformCapability({
-      key: "reaction.add",
-      label: "飞书表情回应",
-      isBound,
-      allowedReason: "支持对群友发来的原消息贴表情回应（如已收到、处理完成）。",
-      lockedReason: "关联对话后可对收到的飞书消息自动贴表情回应。",
-      unlockHint: "先为该飞书群关联 AI 对话即可启用。",
-      ttlMs: 60_000,
-    }),
-    makeBoundPlatformCapability({
-      key: "feishu.card.update",
-      label: "飞书 Markdown 卡片排版",
-      isBound,
-      allowedReason: "支持使用飞书 Markdown 卡片清晰呈现汇报摘要与代码清单。",
-      lockedReason: "关联对话后自动启用飞书 Markdown 卡片排版。",
-      unlockHint: "先为该飞书群关联 AI 对话即可启用。",
-    }),
-  ];
-}
-
-function buildTelegramPlatformCapabilities(
-  isBound: boolean,
-  chatKind: WorldChatKind,
-): WorldScopeCapabilityItem[] {
-  return [
-    makeBoundPlatformCapability({
-      key: "reaction.add",
-      label: "Telegram 表情回应",
-      isBound,
-      allowedReason: "支持对原消息添加轻量表情回应以提示机器人已收到。",
-      lockedReason: "关联对话后可启用消息表情回应。",
-      unlockHint: "先为该聊天关联 AI 对话即可启用。",
-    }),
-    makeBoundPlatformCapability({
-      key: "telegram.callback.answer",
-      label: "Telegram 按钮回调应答",
-      isBound,
-      allowedReason: "支持即时应答内联按钮点击，避免客户端按钮一直转圈。",
-      lockedReason: "关联对话后自动启用按钮回调应答。",
-      unlockHint: "先为该聊天关联 AI 对话即可启用。",
-    }),
-    makeBoundPlatformCapability({
-      key: "telegram.chat.info",
-      label: "查询 Telegram 群与权限状态",
-      isBound,
-      allowedReason: "可实时查询群名、Forum 话题模式开关与机器人在群内的管理权限。",
-      lockedReason: "关联对话后可随时核验 Telegram 群权限状态。",
-      unlockHint: "先为该聊天关联 AI 对话即可启用。",
-    }),
-    makeCapabilityItem({
-      key: "telegram.topic.create",
-      label: "主动创建 Forum 话题",
-      category: "platform",
-      status: chatKind !== "group" ? "unsupported" : isBound ? "allowed" : "locked",
-      reason:
-        chatKind !== "group"
-          ? "仅 Telegram 超级群聊（Forum）支持创建独立话题。"
-          : isBound
-            ? "可在群内主动创建新 Forum 话题并返回对应三层空间路径。"
-            : "关联对话后可启用主动创建 Forum 话题能力。",
-      ...(chatKind === "group" && !isBound
-        ? { unlockHint: "先为该群关联 AI 对话并授予机器人 Manage Topics 权限。" }
-        : {}),
-    }),
-    makeBoundPlatformCapability({
-      key: "telegram.message.edit",
-      label: "编辑已发消息",
-      isBound,
-      allowedReason: "支持原地修改机器人发出的消息内容。",
-      lockedReason: "关联对话后可编辑机器人发出的消息。",
-      unlockHint: "先为该聊天关联 AI 对话即可启用。",
-    }),
-    makeBoundPlatformCapability({
-      key: "telegram.message.delete",
-      label: "撤回消息",
-      isBound,
-      allowedReason: "支持撤回机器人发出的指定消息。",
-      lockedReason: "关联对话后可撤回机器人发出的消息。",
-      unlockHint: "先为该聊天关联 AI 对话即可启用。",
-    }),
-  ];
-}
-
-function buildDiscordPlatformCapabilities(
-  isBound: boolean,
-  chatKind: WorldChatKind,
-): WorldScopeCapabilityItem[] {
-  return [
-    makeBoundPlatformCapability({
-      key: "discord.defer",
-      label: "Discord 交互延迟确认 (Defer)",
-      isBound,
-      allowedReason: "AI 思考超过 3 秒时会自动发送延迟确认，避免按钮交互超时报错。",
-      lockedReason: "关联对话后自动启用 Discord 3 秒延迟确认保护。",
-      unlockHint: "先为该频道关联 AI 对话即可启用。",
-      ttlMs: 3_000,
-    }),
-    makeBoundPlatformCapability({
-      key: "reaction.add",
-      label: "Discord 表情回应",
-      isBound,
-      allowedReason: "支持对频道消息贴表情回应，直观提示处理进度。",
-      lockedReason: "关联对话后可启用频道表情回应。",
-      unlockHint: "先为该频道关联 AI 对话即可启用。",
-      ttlMs: 60_000,
-    }),
-    makeBoundPlatformCapability({
-      key: "discord.channel.info",
-      label: "查询 Discord 频道与子区信息",
-      isBound,
-      allowedReason: "可实时查询当前频道或子线程的名称、父频道、慢速模式与归档状态。",
-      lockedReason: "关联对话后可随时查询频道实时状态。",
-      unlockHint: "先为该频道关联 AI 对话即可启用。",
-    }),
-    makeCapabilityItem({
-      key: "discord.thread.create",
-      label: "主动创建 Discord 子线程 (Thread)",
-      category: "platform",
-      status: chatKind !== "group" ? "unsupported" : isBound ? "allowed" : "locked",
-      reason:
-        chatKind !== "group"
-          ? "仅 Discord 服务器频道支持创建子线程（Thread）。"
-          : isBound
-            ? "可在频道或指定消息下主动新建独立子帖，并返回三层空间路径。"
-            : "关联对话后可启用主动创建子线程能力。",
-      ...(chatKind === "group" && !isBound
-        ? { unlockHint: "先为该频道关联 AI 对话并确认机器人有建帖权限。" }
-        : {}),
-    }),
-    makeBoundPlatformCapability({
-      key: "discord.message.edit",
-      label: "编辑已发消息",
-      isBound,
-      allowedReason: "支持原地修改机器人发出的频道消息内容。",
-      lockedReason: "关联对话后可编辑机器人发出的消息。",
-      unlockHint: "先为该频道关联 AI 对话即可启用。",
-    }),
-    makeBoundPlatformCapability({
-      key: "discord.message.delete",
-      label: "撤回频道消息",
-      isBound,
-      allowedReason: "支持撤回机器人发出的指定消息。",
-      lockedReason: "关联对话后可撤回机器人发出的消息。",
-      unlockHint: "先为该频道关联 AI 对话即可启用。",
-    }),
-    makeBoundPlatformCapability({
-      key: "discord.commands.sync",
-      label: "同步 Discord 原生斜杠命令",
-      isBound,
-      allowedReason: "可将机器人支持的斜杠命令（Slash Commands）同步注册到服务器或全局，成员输入 / 即可呼出提示。",
-      lockedReason: "关联对话后可同步注册 Discord 原生斜杠命令。",
-      unlockHint: "确认机器人具备 applications.commands 权限并关联 AI 对话。",
-    }),
-  ];
-}
-
-function buildWechatPlatformCapabilities(isBound: boolean): WorldScopeCapabilityItem[] {
-  return [
-    makeBoundPlatformCapability({
-      key: "wechat.window",
-      label: "微信互动窗口保护",
-      isBound,
-      allowedReason: "自动监测微信互动窗口，仅在有效窗口内原处回复，防止触发风控拦截。",
-      lockedReason: "关联对话后自动启用微信互动窗口保护机制。",
-      unlockHint: "完成微信扫码登录并为该聊天关联 AI 对话。",
-      ttlMs: 10 * 60_000,
-    }),
-  ];
-}
-
-function buildGithubPlatformCapabilities(isBound: boolean): WorldScopeCapabilityItem[] {
-  return [
-    makeBoundPlatformCapability({
-      key: "github.issue.info",
-      label: "查询 GitHub Issue / PR 详情",
-      isBound,
-      allowedReason: "可实时查询当前 Issue / PR 的标题、状态、标签、负责人与评论统计。",
-      lockedReason: "关联对话后可随时查询 Issue / PR 实时状态。",
-      unlockHint: "先为该 Issue / PR 关联 AI 对话即可启用。",
-    }),
-    makeBoundPlatformCapability({
-      key: "github.pr.files",
-      label: "读取 PR 代码改动与 Diff 补丁",
-      isBound,
-      allowedReason: "可只读拉取 PR 改动文件清单、增删统计与安全截断后的 Diff 补丁，辅助代码审查。",
-      lockedReason: "关联对话后可拉取 PR 改动文件与 Diff 补丁。",
-      unlockHint: "确认 GitHub App 具备 Pull requests: Read 权限并关联 AI 对话。",
-    }),
-    makeBoundPlatformCapability({
-      key: "github.pr.checks",
-      label: "查看 PR CI 检查与状态汇总",
-      isBound,
-      allowedReason: "可汇总 PR 最新提交的 Check Runs 与 Commit Status，快速定位失败或等待中的检查。",
-      lockedReason: "关联对话后可实时查看 PR 的 CI 检查结果。",
-      unlockHint: "确认 GitHub App 具备 Checks: Read 权限并关联 AI 对话。",
-    }),
-    makeBoundPlatformCapability({
-      key: "github.issue.create",
-      label: "创建仓库新 Issue",
-      isBound,
-      allowedReason: "支持在目标仓库直接创建新 Issue（含标题、正文、标签与负责人）并返回新空间路径。",
-      lockedReason: "关联对话后可按指令在仓库中创建新 Issue。",
-      unlockHint: "确认 GitHub App 具备 Issues: Read and write 权限并关联 AI 对话。",
-    }),
-    makeBoundPlatformCapability({
-      key: "github.issue.state",
-      label: "打开或关闭 Issue / PR",
-      isBound,
-      allowedReason: "支持修改当前 Issue / PR 的 open / closed 状态（可选 completed / not_planned / reopened 原因）。",
-      lockedReason: "关联对话后可按指令打开或关闭 Issue / PR。",
-      unlockHint: "确认 GitHub App 具备 Issues / Pull requests: Read and write 权限并关联 AI 对话。",
-    }),
-    makeBoundPlatformCapability({
-      key: "github.label.add",
-      label: "为 Issue / PR 添加标签",
-      isBound,
-      allowedReason: "支持自动或按指令为当前 Issue / PR 添加分类标签（如 world-triaged、bug）。",
-      lockedReason: "关联对话后可调用标签能力辅助自动分诊。",
-      unlockHint: "确认 GitHub App 具备 Issues: Read and write 权限并关联 AI 对话。",
-    }),
-    makeBoundPlatformCapability({
-      key: "github.label.remove",
-      label: "移除 Issue / PR 标签",
-      isBound,
-      allowedReason: "支持单个或批量移除当前 Issue / PR 上已过时的标签。",
-      lockedReason: "关联对话后可按指令移除标签。",
-      unlockHint: "确认 GitHub App 具备 Issues: Read and write 权限并关联 AI 对话。",
-    }),
-    makeBoundPlatformCapability({
-      key: "github.assignees.set",
-      label: "设置或清空 Issue / PR 负责人",
-      isBound,
-      allowedReason: "支持为当前 Issue / PR 指派或清空仓库负责人（assignees）。",
-      lockedReason: "关联对话后可按指令指派负责人。",
-      unlockHint: "确认 GitHub App 具备 Issues: Read and write 权限并关联 AI 对话。",
-    }),
-    makeBoundPlatformCapability({
-      key: "github.pr.review",
-      label: "提交 PR 代码审查评审",
-      isBound,
-      allowedReason: "支持提交 COMMENT / APPROVE / REQUEST_CHANGES 正式 PR 代码评审并附带行级建议。",
-      lockedReason: "关联对话后可提交 PR 代码评审。",
-      unlockHint: "确认 GitHub App 具备 Pull requests: Read and write 权限并关联 AI 对话。",
-    }),
-    makeBoundPlatformCapability({
-      key: "github.pr.reviewers.request",
-      label: "邀请 PR 代码审查人",
-      isBound,
-      allowedReason: "支持为 PR 指派个人或团队代码审查人（reviewers / team_reviewers）。",
-      lockedReason: "关联对话后可按指令邀请 PR 审查人。",
-      unlockHint: "确认 GitHub App 具备 Pull requests: Read and write 权限并关联 AI 对话。",
-    }),
-    makeBoundPlatformCapability({
-      key: "github.pr.merge",
-      label: "合并 Pull Request（需审批 + Contents 写权限）",
-      isBound,
-      allowedReason: "支持 squash / merge / rebase 合并 PR；执行前必须经过本机或 IM 审批确认，且要求 GitHub App 已开通 Contents: Read and write 与 Pull requests: Read and write 权限。",
-      lockedReason: "关联对话并经过本机/IM 审批且开通 Contents: Read and write 权限后方可合并 PR。",
-      unlockHint: "执行合并前需先通过本机审批面板或 IM /confirm 确认，并确保 GitHub App 已开通 Contents: Read and write 与 Pull requests: Read and write 权限。",
-      alwaysShowUnlockHint: true,
-    }),
-    makeBoundPlatformCapability({
-      key: "github.discussion.answer",
-      label: "标记 Discussion 最佳答案",
-      isBound,
-      allowedReason: "支持在 Q&A 类型的 GitHub Discussion 中将指定评论标记为已采纳的最佳答案。",
-      lockedReason: "关联对话后可标记 Discussion 最佳答案。",
-      unlockHint: "确认仓库已开启 Discussions 且 GitHub App 具备 Discussions: Read and write 权限。",
-    }),
-    makeBoundPlatformCapability({
-      key: "reaction.add",
-      label: "GitHub 表情回应",
-      isBound,
-      allowedReason: "支持对普通评论、PR 代码行评或主楼添加 👍(+1)、👀(eyes)、🚀(rocket)、❤️(heart) 等原生表情回应。",
-      lockedReason: "关联对话后可对 Issue / PR 评论添加表情回应。",
-      unlockHint: "先为该 Issue / PR 关联 AI 对话即可启用。",
-    }),
-  ];
-}
-
-/** Category 4: Platform-specific action capabilities. */
-function buildPlatformSpecificCapabilities(ctx: MatrixBuildContext): WorldScopeCapabilityItem[] {
-  const { platform, chatKind } = ctx.input;
-  switch (platform) {
-    case "qq":
-      return buildQqPlatformCapabilities(ctx.isBound);
-    case "feishu":
-      return buildFeishuPlatformCapabilities(ctx.isBound);
-    case "telegram":
-      return buildTelegramPlatformCapabilities(ctx.isBound, chatKind);
-    case "discord":
-      return buildDiscordPlatformCapabilities(ctx.isBound, chatKind);
-    case "wechat":
-      return buildWechatPlatformCapabilities(ctx.isBound);
-    case "github":
-      return buildGithubPlatformCapabilities(ctx.isBound);
-    default:
-      return [];
-  }
-}
-
 /**
  * Computes a live per-scope Capability Discovery matrix showing exactly what this scope
  * can do right now (`allowed` / `locked` / `unsupported`), why, how to unlock it, and any TTL window.
@@ -811,10 +462,10 @@ function buildPlatformSpecificCapabilities(ctx: MatrixBuildContext): WorldScopeC
 export function buildScopeCapabilityMatrix(
   input: BuildScopeCapabilityMatrixInput,
 ): WorldScopeCapabilityItem[] {
-  const { platform, chatKind, capabilities, binding, worldMod } = input;
+  const { platform, chatKind, capabilities, binding } = input;
   const ctx: MatrixBuildContext = {
     input,
-    manifest: getPlatformManifest(platform, worldMod),
+    manifest: getPlatformManifest(platform),
     isBound: Boolean(binding && binding.enabled),
     isGroup: chatKind === "group",
     observeAll: capabilities.observeAll || binding?.on === "all" || binding?.observe === true,
@@ -826,14 +477,14 @@ export function buildScopeCapabilityMatrix(
     ...buildCoreMessagingCapabilities(ctx),
     ...buildHistoryAndMediaCapabilities(ctx),
     ...buildInteractiveAndTopicCapabilities(ctx),
-    ...buildPlatformSpecificCapabilities(ctx),
+    ...buildPlatformSpecificCapabilities(platform, chatKind, ctx.isBound),
   ];
 }
 
 /**
  * Computes explicit context isolation state for a scope:
  * - `"unbound"`: no active enabled binding
- * - `"independent"`: bound to its own session(s), sharing with ZERO other scopes
+ * - `"independent"`: bound to its own session(s), sharing with zero other scopes
  * - `"shared"`: shares at least one sessionId with one or more peer enabled scopes
  */
 export function computeScopeIsolation(

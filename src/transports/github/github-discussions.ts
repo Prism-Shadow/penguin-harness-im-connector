@@ -155,6 +155,174 @@ export async function seedDiscussionsBaseline(
   }
 }
 
+const POLL_REPO_DISCUSSIONS_QUERY = `query PollRepoDiscussions($owner: String!, $repo: String!) {
+  repository(owner: $owner, name: $repo) {
+    hasDiscussionsEnabled
+    discussions(first: 15, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      nodes {
+        id
+        number
+        title
+        body
+        url
+        createdAt
+        updatedAt
+        author {
+          login
+          __typename
+        }
+        comments(last: 20) {
+          nodes {
+            id
+            body
+            url
+            createdAt
+            author {
+              login
+              __typename
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+async function dispatchDiscussionComments(
+  ctx: GitHubDiscussionsContext,
+  params: {
+    owner: string;
+    repo: string;
+    num: number;
+    dId: string;
+    title: string;
+    scopeKey: string;
+    selfSlug?: string;
+    comments: readonly unknown[];
+    signal: AbortSignal;
+  },
+): Promise<void> {
+  const { owner, repo, num, dId, title, scopeKey, selfSlug, comments, signal } = params;
+  for (const c of comments) {
+    if (ctx.isStopped() || signal.aborted) break;
+    if (!isRecord(c) || typeof c.id !== "string" || !c.id) continue;
+    const cId = c.id;
+    if (ctx.seenDiscussionCommentIds.has(cId)) continue;
+    ctx.seenDiscussionCommentIds.add(cId);
+    pruneSet(ctx.seenDiscussionCommentIds);
+
+    if (ctx.auth.isBotOrSelfUser(c.author)) continue;
+    const author = isRecord(c.author) ? c.author : {};
+    const authorLogin = typeof author.login === "string" ? author.login : "unknown";
+    const bodyText = typeof c.body === "string" ? c.body : "";
+    const mentioned = detectGitHubMention(bodyText, selfSlug);
+
+    await ctx.onInbound({
+      platform: "github",
+      botId: ctx.botId,
+      scopeKey,
+      chatLabel: `${owner}/${repo}`,
+      frame: {
+        owner,
+        repo,
+        number: num,
+        discussionNumber: num,
+        discussionId: dId,
+        discussionCommentId: cId,
+        resourceKind: "discussion",
+        isPullRequest: false,
+        isDiscussion: true,
+        issueTitle: title,
+        title,
+        commentId: cId,
+        authorLogin,
+        authorId: authorLogin,
+        body: bodyText,
+        text: bodyText,
+        mentioned,
+        url: typeof c.url === "string" ? c.url : "",
+        createdAt: typeof c.createdAt === "string" ? c.createdAt : new Date().toISOString(),
+      },
+    });
+  }
+}
+
+async function processDiscussionNode(
+  ctx: GitHubDiscussionsContext,
+  d: Record<string, unknown>,
+  owner: string,
+  repo: string,
+  selfSlug: string | undefined,
+  signal: AbortSignal,
+): Promise<void> {
+  const dId = typeof d.id === "string" ? d.id : "";
+  const num = parseIssueNumber(d.number);
+  if (!dId || !num) return;
+  ctx.discussionNodeIdCache.set(`${owner}/${repo}#${num}`, dId);
+
+  const title = typeof d.title === "string" ? d.title : "";
+  const scopeKey = buildGitHubScopeKey({
+    botId: ctx.botId,
+    owner,
+    repo,
+    resourceKind: "discussion",
+    number: num,
+  });
+
+  if (!ctx.seenDiscussionIds.has(dId)) {
+    ctx.seenDiscussionIds.add(dId);
+    pruneSet(ctx.seenDiscussionIds);
+    if (!ctx.auth.isBotOrSelfUser(d.author)) {
+      const author = isRecord(d.author) ? d.author : {};
+      const authorLogin = typeof author.login === "string" ? author.login : "unknown";
+      const rawBody = typeof d.body === "string" ? d.body : "";
+      const combinedBody = rawBody || title;
+      const mentioned = detectGitHubMention(`${title}\n${rawBody}`, selfSlug);
+      await ctx.onInbound({
+        platform: "github",
+        botId: ctx.botId,
+        scopeKey,
+        chatLabel: `${owner}/${repo}`,
+        frame: {
+          owner,
+          repo,
+          number: num,
+          discussionNumber: num,
+          discussionId: dId,
+          resourceKind: "discussion",
+          isPullRequest: false,
+          isDiscussion: true,
+          issueTitle: title,
+          title,
+          commentId: dId,
+          authorLogin,
+          authorId: authorLogin,
+          body: combinedBody,
+          text: combinedBody,
+          mentioned,
+          url: typeof d.url === "string" ? d.url : "",
+          createdAt: typeof d.createdAt === "string" ? d.createdAt : new Date().toISOString(),
+        },
+      });
+    }
+  }
+
+  const commentsObj = isRecord(d.comments) ? d.comments : null;
+  const cNodes = Array.isArray(commentsObj?.nodes) ? commentsObj.nodes : [];
+  await dispatchDiscussionComments(ctx, {
+    owner,
+    repo,
+    num,
+    dId,
+    title,
+    scopeKey,
+    selfSlug,
+    comments: cNodes,
+    signal,
+  });
+}
+
+/** Polls recently updated repository GitHub Discussions & comments via GraphQL. */
 export async function pollRepoDiscussions(
   ctx: GitHubDiscussionsContext,
   owner: string,
@@ -171,42 +339,7 @@ export async function pollRepoDiscussions(
           nodes?: Array<Record<string, unknown>>;
         };
       };
-    }>(
-      `query PollRepoDiscussions($owner: String!, $repo: String!) {
-        repository(owner: $owner, name: $repo) {
-          hasDiscussionsEnabled
-          discussions(first: 15, orderBy: { field: UPDATED_AT, direction: DESC }) {
-            nodes {
-              id
-              number
-              title
-              body
-              url
-              createdAt
-              updatedAt
-              author {
-                login
-                __typename
-              }
-              comments(last: 20) {
-                nodes {
-                  id
-                  body
-                  url
-                  createdAt
-                  author {
-                    login
-                    __typename
-                  }
-                }
-              }
-            }
-          }
-        }
-      }`,
-      { owner, repo },
-      signal,
-    );
+    }>(POLL_REPO_DISCUSSIONS_QUERY, { owner, repo }, signal);
 
     if (!gql.ok) {
       if (isDiscussionsUnavailableError(gql)) {
@@ -231,108 +364,12 @@ export async function pollRepoDiscussions(
 
     const selfSlug = ctx.auth.getSelfSlug() ?? undefined;
     const discussions = Array.isArray(repoData.discussions?.nodes)
-      ? [...repoData.discussions!.nodes!].reverse()
+      ? [...repoData.discussions.nodes].reverse()
       : [];
     for (const d of discussions) {
       if (ctx.isStopped() || signal.aborted) break;
       if (!isRecord(d)) continue;
-      const dId = typeof d.id === "string" ? d.id : "";
-      const num = parseIssueNumber(d.number);
-      if (!dId || !num) continue;
-      ctx.discussionNodeIdCache.set(`${owner}/${repo}#${num}`, dId);
-
-      const title = typeof d.title === "string" ? d.title : "";
-      const scopeKey = buildGitHubScopeKey({
-        botId: ctx.botId,
-        owner,
-        repo,
-        resourceKind: "discussion",
-        number: num,
-      });
-
-      if (!ctx.seenDiscussionIds.has(dId)) {
-        ctx.seenDiscussionIds.add(dId);
-        pruneSet(ctx.seenDiscussionIds);
-        if (!ctx.auth.isBotOrSelfUser(d.author)) {
-          const author = isRecord(d.author) ? d.author : {};
-          const authorLogin = typeof author.login === "string" ? author.login : "unknown";
-          const rawBody = typeof d.body === "string" ? d.body : "";
-          const combinedBody = rawBody || title;
-          const mentioned = detectGitHubMention(`${title}\n${rawBody}`, selfSlug);
-          await ctx.onInbound({
-            platform: "github",
-            botId: ctx.botId,
-            scopeKey,
-            chatLabel: `${owner}/${repo}`,
-            frame: {
-              owner,
-              repo,
-              number: num,
-              discussionNumber: num,
-              discussionId: dId,
-              resourceKind: "discussion",
-              isPullRequest: false,
-              isDiscussion: true,
-              issueTitle: title,
-              title,
-              commentId: dId,
-              authorLogin,
-              authorId: authorLogin,
-              body: combinedBody,
-              text: combinedBody,
-              mentioned,
-              url: typeof d.url === "string" ? d.url : "",
-              createdAt:
-                typeof d.createdAt === "string" ? d.createdAt : new Date().toISOString(),
-            },
-          });
-        }
-      }
-
-      const commentsObj = isRecord(d.comments) ? d.comments : null;
-      const cNodes = Array.isArray(commentsObj?.nodes) ? commentsObj!.nodes : [];
-      for (const c of cNodes) {
-        if (ctx.isStopped() || signal.aborted) break;
-        if (!isRecord(c) || typeof c.id !== "string" || !c.id) continue;
-        const cId = c.id;
-        if (ctx.seenDiscussionCommentIds.has(cId)) continue;
-        ctx.seenDiscussionCommentIds.add(cId);
-        pruneSet(ctx.seenDiscussionCommentIds);
-
-        if (ctx.auth.isBotOrSelfUser(c.author)) continue;
-        const author = isRecord(c.author) ? c.author : {};
-        const authorLogin = typeof author.login === "string" ? author.login : "unknown";
-        const bodyText = typeof c.body === "string" ? c.body : "";
-        const mentioned = detectGitHubMention(bodyText, selfSlug);
-
-        await ctx.onInbound({
-          platform: "github",
-          botId: ctx.botId,
-          scopeKey,
-          chatLabel: `${owner}/${repo}`,
-          frame: {
-            owner,
-            repo,
-            number: num,
-            discussionNumber: num,
-            discussionId: dId,
-            discussionCommentId: cId,
-            resourceKind: "discussion",
-            isPullRequest: false,
-            isDiscussion: true,
-            issueTitle: title,
-            title,
-            commentId: cId,
-            authorLogin,
-            authorId: authorLogin,
-            body: bodyText,
-            text: bodyText,
-            mentioned,
-            url: typeof c.url === "string" ? c.url : "",
-            createdAt: typeof c.createdAt === "string" ? c.createdAt : new Date().toISOString(),
-          },
-        });
-      }
+      await processDiscussionNode(ctx, d, owner, repo, selfSlug, signal);
     }
   } catch {
     // Non-fatal: Discussions GraphQL failure must NEVER interrupt Issue/PR polling

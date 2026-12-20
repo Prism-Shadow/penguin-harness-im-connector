@@ -267,257 +267,314 @@ export async function sendTelegramMessage(
   }
 }
 
+interface TelegramActionRequest {
+  scopeKey: string;
+  chatId: string;
+  chatKind: WorldChatKind;
+  threadId?: string;
+  action: string;
+  args?: Record<string, unknown>;
+  eventId?: string;
+}
+
+async function handleTelegramChatInfo(
+  host: TelegramActionsHost,
+  req: TelegramActionRequest,
+): Promise<WorldTransportActionResult> {
+  const chatIdWire = wireChatId(req.chatId);
+  const chatRes = await host.callMethod<Record<string, unknown>>("getChat", {
+    chat_id: chatIdWire,
+  });
+  if (!chatRes.ok || !chatRes.result) {
+    return tgActionFail(
+      req.action,
+      `telegram_chat_info_${chatRes.errorCode ?? chatRes.status}`,
+      chatRes.description ?? `查询 Telegram 聊天信息失败 (HTTP ${chatRes.status})`,
+      host.secrets,
+    );
+  }
+  let botMember: Record<string, unknown> | undefined;
+  let selfIdNum = parseOptionalInt(host.getSelfId() ?? undefined);
+  if (selfIdNum === undefined) {
+    const me = await host
+      .callMethod<{ id?: number; username?: string }>("getMe", undefined, { httpMethod: "GET" })
+      .catch(() => null);
+    if (me?.ok && me.result?.id !== undefined) {
+      host.setSelfIdentity(
+        String(me.result.id),
+        typeof me.result.username === "string" ? me.result.username : undefined,
+      );
+      selfIdNum = me.result.id;
+    }
+  }
+  if (selfIdNum !== undefined) {
+    const memRes = await host
+      .callMethod<Record<string, unknown>>("getChatMember", {
+        chat_id: chatIdWire,
+        user_id: selfIdNum,
+      })
+      .catch(() => null);
+    if (memRes?.ok && memRes.result) {
+      botMember = memRes.result;
+    }
+  }
+  const chatObj = chatRes.result;
+  return {
+    ok: true,
+    action: req.action,
+    result: {
+      chatId: String(chatObj.id ?? req.chatId),
+      type: typeof chatObj.type === "string" ? chatObj.type : req.chatKind,
+      ...(typeof chatObj.title === "string" ? { title: chatObj.title } : {}),
+      ...(typeof chatObj.username === "string" ? { username: chatObj.username } : {}),
+      isForum: Boolean(chatObj.is_forum),
+      ...(botMember
+        ? {
+            botStatus: typeof botMember.status === "string" ? botMember.status : undefined,
+            canManageTopics: Boolean(botMember.can_manage_topics),
+            canDeleteMessages: Boolean(botMember.can_delete_messages),
+            canManageChat: Boolean(botMember.can_manage_chat),
+            canPinMessages: Boolean(botMember.can_pin_messages),
+          }
+        : {}),
+      scopeKey: req.scopeKey,
+    },
+  };
+}
+
+async function handleTelegramTopicCreate(
+  host: TelegramActionsHost,
+  req: TelegramActionRequest,
+): Promise<WorldTransportActionResult> {
+  const name = String(req.args?.name ?? req.args?.title ?? "新话题").trim() || "新话题";
+  const res = await host.callMethod<Record<string, unknown>>("createForumTopic", {
+    chat_id: wireChatId(req.chatId),
+    name: name.slice(0, 128),
+  });
+  if (!res.ok) {
+    return tgActionFail(
+      req.action,
+      `telegram_topic_${res.errorCode ?? res.status}`,
+      res.description ?? `创建 Telegram Forum 话题失败 (HTTP ${res.status})`,
+      host.secrets,
+    );
+  }
+  const createdThreadId =
+    res.result?.message_thread_id !== undefined && res.result?.message_thread_id !== null
+      ? String(res.result.message_thread_id)
+      : undefined;
+  const resolvedName = typeof res.result?.name === "string" ? res.result.name : name;
+  if (createdThreadId) {
+    host.topicNameCache.set(`${req.chatId}:${createdThreadId}`, resolvedName);
+  }
+  return {
+    ok: true,
+    action: req.action,
+    result: {
+      ...(res.result ?? { name: resolvedName }),
+      ...(createdThreadId
+        ? {
+            threadId: createdThreadId,
+            scopeKey: `telegram/${host.botId}/group/${req.chatId}/topic/${createdThreadId}`,
+          }
+        : {}),
+    },
+  };
+}
+
+async function handleTelegramCallbackAnswer(
+  host: TelegramActionsHost,
+  req: TelegramActionRequest,
+): Promise<WorldTransportActionResult> {
+  const callbackQueryId = String(
+    req.args?.callbackQueryId ?? req.args?.callback_query_id ?? req.eventId ?? "",
+  ).trim();
+  if (!callbackQueryId) {
+    return tgActionFail(
+      req.action,
+      "missing_callback_query_id",
+      "缺少 callbackQueryId，无法应答 Telegram 内联按钮回调。",
+      host.secrets,
+    );
+  }
+  const text = typeof req.args?.text === "string" ? req.args.text.trim() : undefined;
+  const showAlert = req.args?.showAlert === true || req.args?.show_alert === true;
+  const res = await host.callMethod<unknown>("answerCallbackQuery", {
+    callback_query_id: callbackQueryId,
+    ...(text ? { text: text.slice(0, 200) } : {}),
+    ...(showAlert ? { show_alert: true } : {}),
+  });
+  if (!res.ok) {
+    return tgActionFail(
+      req.action,
+      `telegram_callback_${res.errorCode ?? res.status}`,
+      res.description ?? `应答 Telegram 回调失败 (HTTP ${res.status})`,
+      host.secrets,
+    );
+  }
+  return {
+    ok: true,
+    action: req.action,
+    result: { callbackQueryId, answered: true },
+  };
+}
+
+async function handleTelegramMessageEdit(
+  host: TelegramActionsHost,
+  req: TelegramActionRequest,
+): Promise<WorldTransportActionResult> {
+  const messageId = parseOptionalInt(String(req.args?.messageId ?? req.eventId ?? ""));
+  const text = String(req.args?.text ?? req.args?.content ?? "").trim();
+  if (messageId === undefined) {
+    return tgActionFail(
+      req.action,
+      "missing_message_id",
+      "缺少有效的 Telegram 数字消息 ID，无法编辑消息。",
+      host.secrets,
+    );
+  }
+  if (!text) {
+    return tgActionFail(
+      req.action,
+      "missing_content",
+      "缺少修改后的消息内容（text / content）。",
+      host.secrets,
+    );
+  }
+  const chatIdWire = wireChatId(req.chatId);
+  const editExtra: Record<string, unknown> =
+    req.args?.clearButtons === true ? { reply_markup: { inline_keyboard: [] } } : {};
+  let htmlText = "";
+  try {
+    htmlText = telegramHtmlOf(text);
+  } catch {
+    htmlText = "";
+  }
+  let res = htmlText
+    ? await host.callMethod<Record<string, unknown>>("editMessageText", {
+        chat_id: chatIdWire,
+        message_id: messageId,
+        text: htmlText.slice(0, TELEGRAM_MAX_TEXT_CHARS),
+        parse_mode: "HTML",
+        ...editExtra,
+      })
+    : null;
+  if (!res || (!res.ok && (res.status === 400 || res.errorCode === 400))) {
+    res = await host.callMethod<Record<string, unknown>>("editMessageText", {
+      chat_id: chatIdWire,
+      message_id: messageId,
+      text: text.slice(0, TELEGRAM_MAX_TEXT_CHARS),
+      ...editExtra,
+    });
+  }
+  if (!res.ok) {
+    return tgActionFail(
+      req.action,
+      `telegram_edit_${res.errorCode ?? res.status}`,
+      res.description ?? `编辑 Telegram 消息失败 (HTTP ${res.status})`,
+      host.secrets,
+    );
+  }
+  return {
+    ok: true,
+    action: req.action,
+    result: { chatId: req.chatId, messageId, edited: true, text },
+  };
+}
+
+async function handleTelegramMessageDelete(
+  host: TelegramActionsHost,
+  req: TelegramActionRequest,
+): Promise<WorldTransportActionResult> {
+  const messageId = parseOptionalInt(String(req.args?.messageId ?? req.eventId ?? ""));
+  if (messageId === undefined) {
+    return tgActionFail(
+      req.action,
+      "missing_message_id",
+      "缺少有效的 Telegram 数字消息 ID，无法撤回消息。",
+      host.secrets,
+    );
+  }
+  const res = await host.callMethod<unknown>("deleteMessage", {
+    chat_id: wireChatId(req.chatId),
+    message_id: messageId,
+  });
+  if (!res.ok) {
+    return tgActionFail(
+      req.action,
+      `telegram_delete_${res.errorCode ?? res.status}`,
+      res.description ?? `撤回 Telegram 消息失败 (HTTP ${res.status})`,
+      host.secrets,
+    );
+  }
+  return {
+    ok: true,
+    action: req.action,
+    result: { chatId: req.chatId, messageId, deleted: true },
+  };
+}
+
+async function handleTelegramReactionAdd(
+  host: TelegramActionsHost,
+  req: TelegramActionRequest,
+): Promise<WorldTransportActionResult> {
+  const messageId = parseOptionalInt(String(req.args?.messageId ?? req.eventId ?? ""));
+  const emoji = String(req.args?.emoji ?? "👍").trim();
+  if (messageId === undefined) {
+    return tgActionFail(
+      req.action,
+      "missing_message_id",
+      "缺少有效的 Telegram 数字消息 ID，无法添加表情回应。",
+      host.secrets,
+    );
+  }
+  const res = await host.callMethod<unknown>("setMessageReaction", {
+    chat_id: wireChatId(req.chatId),
+    message_id: messageId,
+    reaction: [{ type: "emoji", emoji }],
+  });
+  if (!res.ok) {
+    return tgActionFail(
+      req.action,
+      `telegram_reaction_${res.errorCode ?? res.status}`,
+      res.description ?? `Telegram 表情回应失败 (HTTP ${res.status})`,
+      host.secrets,
+    );
+  }
+  return {
+    ok: true,
+    action: req.action,
+    result: { messageId, emoji, ok: true },
+  };
+}
+
+/** Dispatches a Telegram platform-specific action to its focused handler. */
 export async function callTelegramAction(
   host: TelegramActionsHost,
-  req: {
-    scopeKey: string;
-    chatId: string;
-    chatKind: WorldChatKind;
-    threadId?: string;
-    action: string;
-    args?: Record<string, unknown>;
-    eventId?: string;
-  },
+  req: TelegramActionRequest,
 ): Promise<WorldTransportActionResult> {
   try {
-    if (req.action === "telegram.chat.info") {
-      const chatIdWire = wireChatId(req.chatId);
-      const chatRes = await host.callMethod<Record<string, unknown>>("getChat", {
-        chat_id: chatIdWire,
-      });
-      if (!chatRes.ok || !chatRes.result) {
-        return tgActionFail(
-          req.action,
-          `telegram_chat_info_${chatRes.errorCode ?? chatRes.status}`,
-          chatRes.description ?? `查询 Telegram 聊天信息失败 (HTTP ${chatRes.status})`,
-          host.secrets,
-        );
-      }
-      let botMember: Record<string, unknown> | undefined;
-      let selfIdNum = parseOptionalInt(host.getSelfId() ?? undefined);
-      if (selfIdNum === undefined) {
-        const me = await host
-          .callMethod<{ id?: number; username?: string }>("getMe", undefined, {
-            httpMethod: "GET",
-          })
-          .catch(() => null);
-        if (me?.ok && me.result?.id !== undefined) {
-          host.setSelfIdentity(
-            String(me.result.id),
-            typeof me.result.username === "string" ? me.result.username : undefined,
-          );
-          selfIdNum = me.result.id;
-        }
-      }
-      if (selfIdNum !== undefined) {
-        const memRes = await host
-          .callMethod<Record<string, unknown>>("getChatMember", {
-            chat_id: chatIdWire,
-            user_id: selfIdNum,
-          })
-          .catch(() => null);
-        if (memRes?.ok && memRes.result) {
-          botMember = memRes.result;
-        }
-      }
-      const chatObj = chatRes.result;
-      return {
-        ok: true,
-        action: req.action,
-        result: {
-          chatId: String(chatObj.id ?? req.chatId),
-          type: typeof chatObj.type === "string" ? chatObj.type : req.chatKind,
-          ...(typeof chatObj.title === "string" ? { title: chatObj.title } : {}),
-          ...(typeof chatObj.username === "string" ? { username: chatObj.username } : {}),
-          isForum: Boolean(chatObj.is_forum),
-          ...(botMember
-            ? {
-                botStatus: typeof botMember.status === "string" ? botMember.status : undefined,
-                canManageTopics: Boolean(botMember.can_manage_topics),
-                canDeleteMessages: Boolean(botMember.can_delete_messages),
-                canManageChat: Boolean(botMember.can_manage_chat),
-                canPinMessages: Boolean(botMember.can_pin_messages),
-              }
-            : {}),
-          scopeKey: req.scopeKey,
-        },
-      };
+    switch (req.action) {
+      case "telegram.chat.info":
+        return await handleTelegramChatInfo(host, req);
+      case "telegram.topic.create":
+        return await handleTelegramTopicCreate(host, req);
+      case "telegram.callback.answer":
+        return await handleTelegramCallbackAnswer(host, req);
+      case "telegram.message.edit":
+        return await handleTelegramMessageEdit(host, req);
+      case "telegram.message.delete":
+        return await handleTelegramMessageDelete(host, req);
+      case "reaction.add":
+        return await handleTelegramReactionAdd(host, req);
+      default:
+        return {
+          ok: false,
+          action: req.action,
+          errorCode: "unsupported_action",
+          errorMessage: `Telegram 平台暂不支持动作 ${req.action}`,
+        };
     }
-
-    if (req.action === "telegram.topic.create") {
-      const name = String(req.args?.name ?? req.args?.title ?? "新话题").trim() || "新话题";
-      const res = await host.callMethod<Record<string, unknown>>("createForumTopic", {
-        chat_id: wireChatId(req.chatId),
-        name: name.slice(0, 128),
-      });
-      if (!res.ok) {
-        return tgActionFail(
-          req.action,
-          `telegram_topic_${res.errorCode ?? res.status}`,
-          res.description ?? `创建 Telegram Forum 话题失败 (HTTP ${res.status})`,
-          host.secrets,
-        );
-      }
-      const createdThreadId =
-        res.result?.message_thread_id !== undefined && res.result?.message_thread_id !== null
-          ? String(res.result.message_thread_id)
-          : undefined;
-      const resolvedName = typeof res.result?.name === "string" ? res.result.name : name;
-      if (createdThreadId) {
-        host.topicNameCache.set(`${req.chatId}:${createdThreadId}`, resolvedName);
-      }
-      return {
-        ok: true,
-        action: req.action,
-        result: {
-          ...(res.result ?? { name: resolvedName }),
-          ...(createdThreadId
-            ? {
-                threadId: createdThreadId,
-                scopeKey: `telegram/${host.botId}/group/${req.chatId}/topic/${createdThreadId}`,
-              }
-            : {}),
-        },
-      };
-    }
-
-    if (req.action === "telegram.callback.answer") {
-      const callbackQueryId = String(
-        req.args?.callbackQueryId ?? req.args?.callback_query_id ?? req.eventId ?? "",
-      ).trim();
-      if (!callbackQueryId) {
-        return tgActionFail(req.action, "missing_callback_query_id", "缺少 callbackQueryId，无法应答 Telegram 内联按钮回调。", host.secrets);
-      }
-      const text = typeof req.args?.text === "string" ? req.args.text.trim() : undefined;
-      const showAlert = req.args?.showAlert === true || req.args?.show_alert === true;
-      const res = await host.callMethod<unknown>("answerCallbackQuery", {
-        callback_query_id: callbackQueryId,
-        ...(text ? { text: text.slice(0, 200) } : {}),
-        ...(showAlert ? { show_alert: true } : {}),
-      });
-      if (!res.ok) {
-        return tgActionFail(
-          req.action,
-          `telegram_callback_${res.errorCode ?? res.status}`,
-          res.description ?? `应答 Telegram 回调失败 (HTTP ${res.status})`,
-          host.secrets,
-        );
-      }
-      return {
-        ok: true,
-        action: req.action,
-        result: { callbackQueryId, answered: true },
-      };
-    }
-
-    if (req.action === "telegram.message.edit") {
-      const messageId = parseOptionalInt(String(req.args?.messageId ?? req.eventId ?? ""));
-      const text = String(req.args?.text ?? req.args?.content ?? "").trim();
-      if (messageId === undefined) {
-        return tgActionFail(req.action, "missing_message_id", "缺少有效的 Telegram 数字消息 ID，无法编辑消息。", host.secrets);
-      }
-      if (!text) {
-        return tgActionFail(req.action, "missing_content", "缺少修改后的消息内容（text / content）。", host.secrets);
-      }
-      const chatIdWire = wireChatId(req.chatId);
-      const clearButtons = req.args?.clearButtons === true;
-      const editExtra: Record<string, unknown> = clearButtons
-        ? { reply_markup: { inline_keyboard: [] } }
-        : {};
-      let htmlText = "";
-      try {
-        htmlText = telegramHtmlOf(text);
-      } catch {
-        htmlText = "";
-      }
-      let res = htmlText
-        ? await host.callMethod<Record<string, unknown>>("editMessageText", {
-            chat_id: chatIdWire,
-            message_id: messageId,
-            text: htmlText.slice(0, TELEGRAM_MAX_TEXT_CHARS),
-            parse_mode: "HTML",
-            ...editExtra,
-          })
-        : null;
-      if (!res || (!res.ok && (res.status === 400 || res.errorCode === 400))) {
-        res = await host.callMethod<Record<string, unknown>>("editMessageText", {
-          chat_id: chatIdWire,
-          message_id: messageId,
-          text: text.slice(0, TELEGRAM_MAX_TEXT_CHARS),
-          ...editExtra,
-        });
-      }
-      if (!res.ok) {
-        return tgActionFail(
-          req.action,
-          `telegram_edit_${res.errorCode ?? res.status}`,
-          res.description ?? `编辑 Telegram 消息失败 (HTTP ${res.status})`,
-          host.secrets,
-        );
-      }
-      return {
-        ok: true,
-        action: req.action,
-        result: { chatId: req.chatId, messageId, edited: true, text },
-      };
-    }
-
-    if (req.action === "telegram.message.delete") {
-      const messageId = parseOptionalInt(String(req.args?.messageId ?? req.eventId ?? ""));
-      if (messageId === undefined) {
-        return tgActionFail(req.action, "missing_message_id", "缺少有效的 Telegram 数字消息 ID，无法撤回消息。", host.secrets);
-      }
-      const res = await host.callMethod<unknown>("deleteMessage", {
-        chat_id: wireChatId(req.chatId),
-        message_id: messageId,
-      });
-      if (!res.ok) {
-        return tgActionFail(
-          req.action,
-          `telegram_delete_${res.errorCode ?? res.status}`,
-          res.description ?? `撤回 Telegram 消息失败 (HTTP ${res.status})`,
-          host.secrets,
-        );
-      }
-      return {
-        ok: true,
-        action: req.action,
-        result: { chatId: req.chatId, messageId, deleted: true },
-      };
-    }
-
-    if (req.action === "reaction.add") {
-      const messageId = parseOptionalInt(String(req.args?.messageId ?? req.eventId ?? ""));
-      const emoji = String(req.args?.emoji ?? "👍").trim();
-      if (messageId === undefined) {
-        return tgActionFail(req.action, "missing_message_id", "缺少有效的 Telegram 数字消息 ID，无法添加表情回应。", host.secrets);
-      }
-      const res = await host.callMethod<unknown>("setMessageReaction", {
-        chat_id: wireChatId(req.chatId),
-        message_id: messageId,
-        reaction: [{ type: "emoji", emoji }],
-      });
-      if (!res.ok) {
-        return tgActionFail(
-          req.action,
-          `telegram_reaction_${res.errorCode ?? res.status}`,
-          res.description ?? `Telegram 表情回应失败 (HTTP ${res.status})`,
-          host.secrets,
-        );
-      }
-      return {
-        ok: true,
-        action: req.action,
-        result: { messageId, emoji, ok: true },
-      };
-    }
-
-    return {
-      ok: false,
-      action: req.action,
-      errorCode: "unsupported_action",
-      errorMessage: `Telegram 平台暂不支持动作 ${req.action}`,
-    };
   } catch (err) {
     return {
       ok: false,

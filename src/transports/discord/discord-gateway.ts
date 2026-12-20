@@ -75,6 +75,10 @@ export interface DiscordGatewayHost {
   }): Promise<WorldHistoryAttachment | null>;
 }
 
+/**
+ * Manages the Discord Gateway v10 WebSocket session, heartbeat loop, channel/role caches,
+ * and inbound event dispatch for a single bot account.
+ */
 export class DiscordGatewayClient {
   readonly channelCache = new Map<string, DiscordChannelMeta>();
   readonly guildRolesCache = new Map<string, Map<string, bigint>>();
@@ -95,6 +99,7 @@ export class DiscordGatewayClient {
 
   constructor(private readonly host: DiscordGatewayHost) {}
 
+  /** Opens the Gateway WebSocket connection if the client is currently stopped. */
   async start(): Promise<void> {
     if (!this.stopped) return;
     this.stopped = false;
@@ -102,6 +107,7 @@ export class DiscordGatewayClient {
     await this.connectSocket();
   }
 
+  /** Gracefully stops heartbeats, cancels pending reconnects, and closes the active socket. */
   async stop(): Promise<void> {
     this.stopped = true;
     this.clearTimers();
@@ -111,11 +117,13 @@ export class DiscordGatewayClient {
     this.host.setStatus({ state: "disconnected" });
   }
 
+  /** Stops both the heartbeat interval and reconnect backoff timer. */
   private clearTimers(): void {
     if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null; }
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
   }
 
+  /** Resolves the WebSocket URL via `/gateway/bot`, falling back to the official v10 endpoint. */
   private async resolveGatewayUrl(): Promise<string> {
     if (this.host.configuredGatewayUrl) return this.host.configuredGatewayUrl;
     if (this.resolvedGatewayUrl) return this.resolvedGatewayUrl;
@@ -143,6 +151,7 @@ export class DiscordGatewayClient {
     return OFFICIAL_DISCORD_GATEWAY_URL;
   }
 
+  /** Opens a new WebSocket instance and binds message, error, and close handlers. */
   private async connectSocket(): Promise<void> {
     if (this.stopped) return;
     this.clearTimers();
@@ -183,6 +192,7 @@ export class DiscordGatewayClient {
     });
   }
 
+  /** Starts periodic OP 1 heartbeats and forces reconnect if a previous ACK was missed. */
   private startHeartbeat(socket: WebSocket, intervalMs: number): void {
     if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null; }
     const effectiveMs = Math.max(50, this.host.heartbeatOverrideMs ?? intervalMs);
@@ -202,6 +212,7 @@ export class DiscordGatewayClient {
     }, effectiveMs);
   }
 
+  /** Records disconnect diagnostics and schedules an exponential-backoff reconnect. */
   private handleDisconnect(code: number, reason: string): void {
     this.clearTimers();
     if (this.stopped) return;
@@ -225,6 +236,7 @@ export class DiscordGatewayClient {
     }, delayMs);
   }
 
+  /** Merges channel or thread metadata (name, type, parent, guild, overwrites) into the local cache. */
   cacheChannelRecord(raw: unknown, fallbackGuildId?: string, forceThreadType?: boolean): void {
     if (!isRecord(raw)) return;
     const id = raw.id !== undefined && raw.id !== null ? String(raw.id).trim() : "";
@@ -460,110 +472,111 @@ export class DiscordGatewayClient {
     }
   }
 
+  private handleGuildCreate(d: Record<string, unknown>): void {
+    const guildId = d.id !== undefined && d.id !== null ? String(d.id) : undefined;
+    if (guildId && Array.isArray(d.roles)) {
+      const rolesMap = new Map<string, bigint>();
+      for (const role of d.roles) {
+        if (!isRecord(role) || role.id === undefined || role.id === null) continue;
+        rolesMap.set(String(role.id), parsePermissionBits(role.permissions));
+      }
+      this.guildRolesCache.set(guildId, rolesMap);
+    }
+    if (guildId && Array.isArray(d.members)) {
+      const selfIds = new Set(
+        [this.host.getSelfId(), this.host.getApplicationId(), this.host.botId].filter(Boolean),
+      );
+      for (const mem of d.members) {
+        if (!isRecord(mem)) continue;
+        const u = isRecord(mem.user) ? mem.user : null;
+        const uid = u?.id !== undefined && u?.id !== null ? String(u.id) : "";
+        if (uid && selfIds.has(uid) && Array.isArray(mem.roles)) {
+          this.guildBotRolesCache.set(
+            guildId,
+            mem.roles.map((r) => String(r)).filter(Boolean),
+          );
+        }
+      }
+    }
+    if (Array.isArray(d.channels)) {
+      for (const ch of d.channels) this.cacheChannelRecord(ch, guildId);
+    }
+    if (Array.isArray(d.threads)) {
+      for (const th of d.threads) this.cacheChannelRecord(th, guildId, true);
+    }
+  }
+
+  /** Handles `READY` dispatch: persists session ID, bot identity, and marks transport connected. */
+  private handleReadyEvent(d: Record<string, unknown>): void {
+    if (typeof d.session_id === "string") this.sessionId = d.session_id;
+    const user = isRecord(d.user) ? d.user : {};
+    if (typeof user.id === "string") this.host.setSelfId(user.id);
+    const appObj = isRecord(d.application) ? d.application : {};
+    if (typeof appObj.id === "string" && appObj.id.trim()) {
+      this.host.setApplicationId(appObj.id.trim());
+    } else if (!this.host.getApplicationId() && this.host.getSelfId()) {
+      this.host.setApplicationId(this.host.getSelfId()!);
+    }
+    const username = typeof user.username === "string" ? user.username.trim() : "";
+    const selfId = this.host.getSelfId();
+    this.host.setStatus({
+      state: "connected",
+      reconnectAttempts: 0,
+      lastConnectedAt: new Date().toISOString(),
+      lastError: undefined,
+      identityLabel: username
+        ? `${username}${selfId ? ` (${selfId})` : ""}`
+        : `Discord Bot (${selfId ?? this.host.botId})`,
+    });
+  }
+
+  /** Routes Gateway OP 0 dispatch events to lifecycle, cache, interaction, or message handlers. */
   private async handleDispatchEvent(payload: Record<string, unknown>): Promise<void> {
     const t = typeof payload.t === "string" ? payload.t : "";
     const d = isRecord(payload.d) ? payload.d : {};
 
-    if (t === "READY") {
-      if (typeof d.session_id === "string") this.sessionId = d.session_id;
-      const user = isRecord(d.user) ? d.user : {};
-      if (typeof user.id === "string") this.host.setSelfId(user.id);
-      const appObj = isRecord(d.application) ? d.application : {};
-      if (typeof appObj.id === "string" && appObj.id.trim()) {
-        this.host.setApplicationId(appObj.id.trim());
-      } else if (!this.host.getApplicationId() && this.host.getSelfId()) {
-        this.host.setApplicationId(this.host.getSelfId()!);
-      }
-      const username = typeof user.username === "string" ? user.username.trim() : "";
-      const selfId = this.host.getSelfId();
-      this.host.setStatus({
-        state: "connected",
-        reconnectAttempts: 0,
-        lastConnectedAt: new Date().toISOString(),
-        lastError: undefined,
-        identityLabel: username
-          ? `${username}${selfId ? ` (${selfId})` : ""}`
-          : `Discord Bot (${selfId ?? this.host.botId})`,
-      });
-      return;
-    }
-
-    if (t === "RESUMED") {
-      this.host.setStatus({
-        state: "connected",
-        reconnectAttempts: 0,
-        lastConnectedAt: new Date().toISOString(),
-        lastError: undefined,
-      });
-      return;
-    }
-
-    if (t === "GUILD_CREATE") {
-      const guildId = d.id !== undefined && d.id !== null ? String(d.id) : undefined;
-      if (guildId) {
-        if (Array.isArray(d.roles)) {
-          const rolesMap = new Map<string, bigint>();
-          for (const role of d.roles) {
-            if (!isRecord(role) || role.id === undefined || role.id === null) continue;
-            rolesMap.set(String(role.id), parsePermissionBits(role.permissions));
-          }
-          this.guildRolesCache.set(guildId, rolesMap);
+    switch (t) {
+      case "READY":
+        this.handleReadyEvent(d);
+        return;
+      case "RESUMED":
+        this.host.setStatus({
+          state: "connected",
+          reconnectAttempts: 0,
+          lastConnectedAt: new Date().toISOString(),
+          lastError: undefined,
+        });
+        return;
+      case "GUILD_CREATE":
+        this.handleGuildCreate(d);
+        return;
+      case "CHANNEL_CREATE":
+      case "CHANNEL_UPDATE":
+        this.cacheChannelRecord(d);
+        return;
+      case "THREAD_CREATE":
+      case "THREAD_UPDATE":
+        this.cacheChannelRecord(d, undefined, true);
+        return;
+      case "THREAD_LIST_SYNC": {
+        const guildId = d.guild_id != null ? String(d.guild_id) : undefined;
+        if (Array.isArray(d.threads)) {
+          for (const th of d.threads) this.cacheChannelRecord(th, guildId, true);
         }
-        if (Array.isArray(d.members)) {
-          const selfIds = new Set(
-            [this.host.getSelfId(), this.host.getApplicationId(), this.host.botId].filter(Boolean),
-          );
-          for (const mem of d.members) {
-            if (!isRecord(mem)) continue;
-            const u = isRecord(mem.user) ? mem.user : null;
-            const uid = u?.id !== undefined && u?.id !== null ? String(u.id) : "";
-            if (uid && selfIds.has(uid) && Array.isArray(mem.roles)) {
-              this.guildBotRolesCache.set(
-                guildId,
-                mem.roles.map((r) => String(r)).filter(Boolean),
-              );
-            }
-          }
-        }
+        return;
       }
-      if (Array.isArray(d.channels)) {
-        for (const ch of d.channels) this.cacheChannelRecord(ch, guildId);
-      }
-      if (Array.isArray(d.threads)) {
-        for (const th of d.threads) this.cacheChannelRecord(th, guildId, true);
-      }
-      return;
-    }
-
-    if (t === "CHANNEL_CREATE" || t === "CHANNEL_UPDATE") {
-      this.cacheChannelRecord(d);
-      return;
-    }
-
-    if (t === "THREAD_CREATE" || t === "THREAD_UPDATE") {
-      this.cacheChannelRecord(d, undefined, true);
-      return;
-    }
-
-    if (t === "THREAD_LIST_SYNC") {
-      const guildId =
-        d.guild_id !== undefined && d.guild_id !== null ? String(d.guild_id) : undefined;
-      if (Array.isArray(d.threads)) {
-        for (const th of d.threads) this.cacheChannelRecord(th, guildId, true);
-      }
-      return;
-    }
-
-    if (t === "INTERACTION_CREATE") {
-      await this.handleInteractionCreate(payload, d);
-      return;
-    }
-
-    if (t === "MESSAGE_CREATE") {
-      await this.handleMessageCreate(payload, d);
+      case "INTERACTION_CREATE":
+        await this.handleInteractionCreate(payload, d);
+        return;
+      case "MESSAGE_CREATE":
+        await this.handleMessageCreate(payload, d);
+        return;
+      default:
+        return;
     }
   }
 
+  /** Resolves canonical scope key, channel/thread IDs, and display names for an inbound event. */
   private async resolveInboundScope(d: Record<string, unknown>): Promise<{
     isGroup: boolean;
     guildId?: string;
@@ -575,10 +588,8 @@ export class DiscordGatewayClient {
   }> {
     const isGroup = d.guild_id !== undefined && d.guild_id !== null;
     const guildId = isGroup ? String(d.guild_id) : undefined;
-    const rawChannelId =
-      d.channel_id !== undefined && d.channel_id !== null ? String(d.channel_id) : "dc_channel";
-    const explicitThreadId =
-      d.thread_id !== undefined && d.thread_id !== null ? String(d.thread_id) : undefined;
+    const rawChannelId = d.channel_id != null ? String(d.channel_id) : "dc_channel";
+    const explicitThreadId = d.thread_id != null ? String(d.thread_id) : undefined;
     const resolved = await this.resolveChannelContext({
       rawChannelId,
       ...(guildId ? { guildId } : {}),
@@ -592,48 +603,58 @@ export class DiscordGatewayClient {
     return { isGroup, ...(guildId ? { guildId } : {}), ...resolved, scopeKey };
   }
 
+  /** Extracts application slash-command metadata from a Discord `INTERACTION_CREATE` payload. */
+  private extractSlashCommandFrameExtras(
+    d: Record<string, unknown>,
+    interactionToken: string,
+    interactionAppId: string,
+    chatId: string,
+    guildId?: string,
+  ): Record<string, unknown> {
+    if (d.type !== 2) return {};
+    const dataObj = isRecord(d.data) ? d.data : {};
+    const commandName = typeof dataObj.name === "string" ? dataObj.name.trim().toLowerCase() : "";
+    if (!commandName) return {};
+
+    const commandOptions: Record<string, unknown> = {};
+    if (Array.isArray(dataObj.options)) {
+      for (const opt of dataObj.options) {
+        if (isRecord(opt) && typeof opt.name === "string") commandOptions[opt.name] = opt.value;
+      }
+    }
+    const actor = isRecord(d.member) && isRecord(d.member.user) ? d.member.user : isRecord(d.user) ? d.user : {};
+    const senderId = actor.id != null ? String(actor.id) : undefined;
+    return {
+      commandName,
+      options: commandOptions,
+      interactionToken,
+      applicationId: interactionAppId,
+      ...(senderId ? { senderId } : {}),
+      channelId: chatId,
+      ...(guildId ? { guildId } : {}),
+    };
+  }
+
+  /** Defers Discord interaction ACK within the 3s window and forwards the enriched event inbound. */
   private async handleInteractionCreate(
     payload: Record<string, unknown>,
     d: Record<string, unknown>,
   ): Promise<void> {
-    const interactionId = d.id !== undefined && d.id !== null ? String(d.id) : "";
+    const interactionId = d.id != null ? String(d.id) : "";
     const interactionToken = typeof d.token === "string" ? d.token : "";
-    const interactionAppId =
-      typeof d.application_id === "string" && d.application_id.trim()
-        ? d.application_id.trim()
-        : (this.host.getApplicationId() ?? this.host.getSelfId() ?? this.host.botId);
-    if (typeof d.application_id === "string" && d.application_id.trim()) {
-      this.host.setApplicationId(d.application_id.trim());
-    }
+    const rawAppId = typeof d.application_id === "string" ? d.application_id.trim() : "";
+    const interactionAppId = rawAppId || (this.host.getApplicationId() ?? this.host.getSelfId() ?? this.host.botId);
+    if (rawAppId) this.host.setApplicationId(rawAppId);
     if (interactionId && interactionToken) {
       await this.deferInteractionImmediate(interactionId, interactionToken);
     }
-    const guildIdHint = d.guild_id !== undefined && d.guild_id !== null ? String(d.guild_id) : undefined;
+
+    const guildIdHint = d.guild_id != null ? String(d.guild_id) : undefined;
     if (isRecord(d.channel)) this.cacheChannelRecord(d.channel, guildIdHint);
     const resolved = await this.resolveInboundScope(d);
-    const { guildId, scopeKey } = resolved;
-
-    const dataObj = isRecord(d.data) ? d.data : {};
-    const isApplicationCommand = d.type === 2;
-    const commandName =
-      isApplicationCommand && typeof dataObj.name === "string"
-        ? dataObj.name.trim().toLowerCase()
-        : undefined;
-    const commandOptions: Record<string, unknown> = {};
-    if (isApplicationCommand && Array.isArray(dataObj.options)) {
-      for (const opt of dataObj.options) {
-        if (!isRecord(opt) || typeof opt.name !== "string") continue;
-        commandOptions[opt.name] = opt.value;
-      }
-    }
-    const actor =
-      isRecord(d.member) && isRecord(d.member.user)
-        ? d.member.user
-        : isRecord(d.user)
-          ? d.user
-          : {};
-    const senderId = actor.id !== undefined && actor.id !== null ? String(actor.id) : undefined;
-
+    const slashExtras = this.extractSlashCommandFrameExtras(
+      d, interactionToken, interactionAppId, resolved.chatId, resolved.guildId,
+    );
     const enrichedD: Record<string, unknown> = {
       ...d,
       application_id: interactionAppId,
@@ -646,50 +667,26 @@ export class DiscordGatewayClient {
     await this.host.callbacks.onInbound({
       platform: "discord",
       botId: this.host.botId,
-      scopeKey,
+      scopeKey: resolved.scopeKey,
       ...(interactionId ? { interactionId } : {}),
       frame: {
         t: "INTERACTION_CREATE",
         d: enrichedD,
         ...(payload.s !== undefined ? { s: payload.s } : {}),
-        ...(commandName
-          ? {
-              commandName,
-              options: commandOptions,
-              interactionToken,
-              applicationId: interactionAppId,
-              ...(senderId ? { senderId } : {}),
-              channelId: resolved.chatId,
-              ...(guildId ? { guildId } : {}),
-            }
-          : {}),
+        ...slashExtras,
       },
     });
   }
 
-  private async handleMessageCreate(
-    payload: Record<string, unknown>,
-    d: Record<string, unknown>,
-  ): Promise<void> {
-    const author = isRecord(d.author) ? d.author : {};
-    const authorId = author.id !== undefined && author.id !== null ? String(author.id) : "";
-    const selfId = this.host.getSelfId();
-    if (
-      author.bot === true ||
-      author.system === true ||
-      (selfId !== null && authorId === selfId) ||
-      (authorId !== "" && authorId === this.host.botId)
-    ) {
-      return;
-    }
-
-    const resolved = await this.resolveInboundScope(d);
-    const { scopeKey } = resolved;
-
+  /** Downloads and stages inbound Discord message attachments under the scope's media policy. */
+  private async collectMessageAttachments(
+    scopeKey: string,
+    rawAttachments: unknown,
+  ): Promise<WorldHistoryAttachment[]> {
+    if (!Array.isArray(rawAttachments) || rawAttachments.length === 0) return [];
     const attachments: WorldHistoryAttachment[] = [];
-    const rawAtts = Array.isArray(d.attachments) ? d.attachments : [];
     const retain = this.host.mediaStager?.shouldRetainScopeMedia(scopeKey) ?? true;
-    for (const item of rawAtts) {
+    for (const item of rawAttachments) {
       if (!isRecord(item)) continue;
       const url = typeof item.url === "string" ? item.url.trim() : "";
       if (!url) continue;
@@ -711,7 +708,28 @@ export class DiscordGatewayClient {
         .catch(() => null);
       if (staged) attachments.push(staged);
     }
+    return attachments;
+  }
 
+  /** Filters bot/self echoes, resolves channel context & attachments, and dispatches `MESSAGE_CREATE`. */
+  private async handleMessageCreate(
+    payload: Record<string, unknown>,
+    d: Record<string, unknown>,
+  ): Promise<void> {
+    const author = isRecord(d.author) ? d.author : {};
+    const authorId = author.id != null ? String(author.id) : "";
+    const selfId = this.host.getSelfId();
+    if (
+      author.bot === true ||
+      author.system === true ||
+      (selfId !== null && authorId === selfId) ||
+      (authorId !== "" && authorId === this.host.botId)
+    ) {
+      return;
+    }
+
+    const resolved = await this.resolveInboundScope(d);
+    const attachments = await this.collectMessageAttachments(resolved.scopeKey, d.attachments);
     const quotedMessage = extractDiscordQuotedMessage(d);
     const enrichedD: Record<string, unknown> = {
       ...d,
@@ -724,7 +742,7 @@ export class DiscordGatewayClient {
     await this.host.callbacks.onInbound({
       platform: "discord",
       botId: this.host.botId,
-      scopeKey,
+      scopeKey: resolved.scopeKey,
       frame: {
         t: "MESSAGE_CREATE",
         d: enrichedD,

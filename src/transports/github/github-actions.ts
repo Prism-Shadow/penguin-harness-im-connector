@@ -95,6 +95,61 @@ export function parseGitHubRepoTarget(input: {
   return { owner, repo };
 }
 
+interface MutableGitHubTarget {
+  owner: string;
+  repo: string;
+  issueNumber: number | null;
+  resourceKind: WorldGitHubResourceKind | null;
+}
+
+function applyScopeKeyTarget(target: MutableGitHubTarget, scopeKey: string): void {
+  const parsedScope = parseGitHubScopePath(scopeKey);
+  if (parsedScope) {
+    if (!target.owner) target.owner = parsedScope.owner;
+    if (!target.repo) target.repo = parsedScope.repo;
+    if (!target.issueNumber) target.issueNumber = parsedScope.number;
+    if (!target.resourceKind) target.resourceKind = parsedScope.resourceKind;
+    return;
+  }
+  const scopeMatch = /\/repo\/([^/]+)\/([^/]+)\/(issue|pr|discussion)\/(\d+)(?:\/|$)/i.exec(
+    scopeKey,
+  );
+  if (!scopeMatch) return;
+  if (!target.owner) target.owner = scopeMatch[1]!;
+  if (!target.repo) target.repo = scopeMatch[2]!;
+  if (!target.issueNumber) target.issueNumber = parseIssueNumber(scopeMatch[4]);
+  if (!target.resourceKind) target.resourceKind = normalizeGitHubResourceKind(scopeMatch[3]);
+}
+
+function applyChatIdTarget(target: MutableGitHubTarget, chatId: string): void {
+  const trimmed = chatId.trim();
+  const pathMatch = /^([^/]+)\/([^/]+)\/(issue|pr|discussion)\/(\d+)$/i.exec(trimmed);
+  if (pathMatch) {
+    if (!target.owner) target.owner = pathMatch[1]!;
+    if (!target.repo) target.repo = pathMatch[2]!;
+    if (!target.issueNumber) target.issueNumber = parseIssueNumber(pathMatch[4]);
+    if (!target.resourceKind) target.resourceKind = normalizeGitHubResourceKind(pathMatch[3]);
+    return;
+  }
+  const hashMatch = /^([^/#]+\/[^/#]+)#(\d+)$/.exec(trimmed);
+  if (hashMatch) {
+    const parsed = parseRepoSlug(hashMatch[1]!);
+    if (parsed && (!target.owner || !target.repo)) {
+      target.owner = parsed.owner;
+      target.repo = parsed.repo;
+    }
+    if (!target.issueNumber) target.issueNumber = parseIssueNumber(hashMatch[2]);
+    return;
+  }
+  if (!target.owner || !target.repo) {
+    const parsed = parseRepoSlug(trimmed);
+    if (parsed) {
+      target.owner = parsed.owner;
+      target.repo = parsed.repo;
+    }
+  }
+}
+
 /** Parses `{ owner, repo, issueNumber, number, resourceKind }` from `args`, `chatId`/`threadId`, or `scopeKey`. */
 export function parseGitHubTarget(input: {
   scopeKey?: string;
@@ -102,81 +157,43 @@ export function parseGitHubTarget(input: {
   threadId?: string;
   args?: Record<string, unknown>;
 }): ParsedGitHubTarget | null {
-  let owner = typeof input.args?.owner === "string" ? input.args.owner.trim() : "";
-  let repo = typeof input.args?.repo === "string" ? input.args.repo.trim() : "";
-  let resourceKind: WorldGitHubResourceKind | null = normalizeGitHubResourceKind(
-    input.args?.resourceKind,
-  );
   const prArgNum = parseIssueNumber(input.args?.prNumber);
   const discArgNum = parseIssueNumber(input.args?.discussionNumber);
-  let issueNumber =
-    parseIssueNumber(input.args?.issueNumber) ??
-    prArgNum ??
-    discArgNum ??
-    parseIssueNumber(input.args?.number) ??
-    parseIssueNumber(input.threadId);
+  const target: MutableGitHubTarget = {
+    owner: typeof input.args?.owner === "string" ? input.args.owner.trim() : "",
+    repo: typeof input.args?.repo === "string" ? input.args.repo.trim() : "",
+    resourceKind: normalizeGitHubResourceKind(input.args?.resourceKind),
+    issueNumber:
+      parseIssueNumber(input.args?.issueNumber) ??
+      prArgNum ??
+      discArgNum ??
+      parseIssueNumber(input.args?.number) ??
+      parseIssueNumber(input.threadId),
+  };
 
-  if (!resourceKind && prArgNum) resourceKind = "pr";
-  if (!resourceKind && discArgNum) resourceKind = "discussion";
+  if (!target.resourceKind && prArgNum) target.resourceKind = "pr";
+  if (!target.resourceKind && discArgNum) target.resourceKind = "discussion";
 
-  if ((!owner || !repo) && typeof input.args?.repository === "string") {
+  if ((!target.owner || !target.repo) && typeof input.args?.repository === "string") {
     const parsed = parseRepoSlug(input.args.repository);
     if (parsed) {
-      owner = parsed.owner;
-      repo = parsed.repo;
+      target.owner = parsed.owner;
+      target.repo = parsed.repo;
     }
   }
 
-  if (input.scopeKey) {
-    const parsedScope = parseGitHubScopePath(input.scopeKey);
-    if (parsedScope) {
-      if (!owner) owner = parsedScope.owner;
-      if (!repo) repo = parsedScope.repo;
-      if (!issueNumber) issueNumber = parsedScope.number;
-      if (!resourceKind) resourceKind = parsedScope.resourceKind;
-    } else {
-      const scopeMatch = /\/repo\/([^/]+)\/([^/]+)\/(issue|pr|discussion)\/(\d+)(?:\/|$)/i.exec(
-        input.scopeKey,
-      );
-      if (scopeMatch) {
-        if (!owner) owner = scopeMatch[1]!;
-        if (!repo) repo = scopeMatch[2]!;
-        if (!issueNumber) issueNumber = parseIssueNumber(scopeMatch[4]);
-        if (!resourceKind) resourceKind = normalizeGitHubResourceKind(scopeMatch[3]);
-      }
-    }
-  }
+  if (input.scopeKey) applyScopeKeyTarget(target, input.scopeKey);
+  if (input.chatId) applyChatIdTarget(target, input.chatId);
 
-  if (input.chatId) {
-    const trimmed = input.chatId.trim();
-    const pathMatch = /^([^/]+)\/([^/]+)\/(issue|pr|discussion)\/(\d+)$/i.exec(trimmed);
-    if (pathMatch) {
-      if (!owner) owner = pathMatch[1]!;
-      if (!repo) repo = pathMatch[2]!;
-      if (!issueNumber) issueNumber = parseIssueNumber(pathMatch[4]);
-      if (!resourceKind) resourceKind = normalizeGitHubResourceKind(pathMatch[3]);
-    } else {
-      const hashMatch = /^([^/#]+\/[^/#]+)#(\d+)$/.exec(trimmed);
-      if (hashMatch) {
-        const parsed = parseRepoSlug(hashMatch[1]!);
-        if (parsed && (!owner || !repo)) {
-          owner = parsed.owner;
-          repo = parsed.repo;
-        }
-        if (!issueNumber) issueNumber = parseIssueNumber(hashMatch[2]);
-      } else if (!owner || !repo) {
-        const parsed = parseRepoSlug(trimmed);
-        if (parsed) {
-          owner = parsed.owner;
-          repo = parsed.repo;
-        }
-      }
-    }
-  }
-
-  if (!owner || !repo || !issueNumber) return null;
-  const finalKind: WorldGitHubResourceKind = resourceKind ?? "issue";
-  return { owner, repo, issueNumber, number: issueNumber, resourceKind: finalKind };
+  if (!target.owner || !target.repo || !target.issueNumber) return null;
+  const finalKind: WorldGitHubResourceKind = target.resourceKind ?? "issue";
+  return {
+    owner: target.owner,
+    repo: target.repo,
+    issueNumber: target.issueNumber,
+    number: target.issueNumber,
+    resourceKind: finalKind,
+  };
 }
 
 export async function executeGitHubRestAction(

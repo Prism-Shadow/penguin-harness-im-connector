@@ -123,6 +123,197 @@ function makeStep(
   };
 }
 
+function verifyQqCredentials(appId: string, appSecret: string, saved: boolean): WorldDiagnosticStep {
+  if (!appId) {
+    return makeStep(
+      "credential.verify",
+      "failed",
+      "还没有填写 QQ 机器人的 App ID。",
+      "请到 QQ 开放平台复制 App ID 并填入机器人编号输入框。",
+    );
+  }
+  if (!appSecret && !saved) {
+    return makeStep(
+      "credential.verify",
+      "failed",
+      "还没有填写 QQ 机器人的 App Secret，暂时无法通过密钥校验。",
+      "请到 QQ 开放平台复制 App Secret 填入上方输入框，再点一次「测试连接」。",
+    );
+  }
+  if (appSecret && (appSecret.length < 6 || /\s/.test(appSecret))) {
+    return makeStep(
+      "credential.verify",
+      "failed",
+      "QQ App Secret 格式看起来不完整（长度过短或包含空格）。",
+      "请重新复制完整的 App Secret，确保前后没有多余空格。",
+    );
+  }
+  return makeStep(
+    "credential.verify",
+    "passed",
+    appSecret
+      ? "QQ App ID 与 App Secret 格式校验通过（密钥已安全脱敏）。"
+      : "已检测到已保存的 QQ 机器人密钥。",
+  );
+}
+
+function verifyFeishuCredentials(
+  appId: string,
+  appSecret: string,
+  saved: boolean,
+): WorldDiagnosticStep {
+  if (!appId) {
+    return makeStep(
+      "credential.verify",
+      "failed",
+      "还没有填写飞书应用的 App ID。",
+      "请在飞书开放平台复制 cli_ 开头的 App ID。",
+    );
+  }
+  if (!appSecret && !saved) {
+    return makeStep(
+      "credential.verify",
+      "failed",
+      "还没有填写飞书应用的 App Secret，暂时无法验证凭据。",
+      "请在飞书开放平台 → 凭证与基础信息 中复制 App Secret 填入后重试。",
+    );
+  }
+  if (appSecret && (appSecret.length < 6 || /\s/.test(appSecret))) {
+    return makeStep(
+      "credential.verify",
+      "failed",
+      "飞书 App Secret 格式不完整（长度过短或包含空格）。",
+      "请重新复制完整的 App Secret 并去掉多余空格。",
+    );
+  }
+  return makeStep(
+    "credential.verify",
+    "passed",
+    appSecret
+      ? "飞书 App ID 与 App Secret 格式校验通过（密钥已安全脱敏）。"
+      : "已检测到已保存的飞书应用密钥。",
+  );
+}
+
+function verifyTelegramCredentials(rawToken: string, saved: boolean): WorldDiagnosticStep {
+  if (!rawToken && !saved) {
+    return makeStep(
+      "credential.verify",
+      "failed",
+      "还没有填写 Telegram Bot Token，无法验证机器人身份。",
+      "请向 @BotFather 发送 /mybots 复制完整的 Bot Token（格式如 123456789:AAH...）。",
+    );
+  }
+  if (rawToken && !/^\d{5,}:[A-Za-z0-9_-]{15,}$/.test(rawToken)) {
+    return makeStep(
+      "credential.verify",
+      "failed",
+      "Telegram Bot Token 格式不正确，标准格式应为「数字ID:字母数字串」。",
+      "请确认已完整复制 @BotFather 给出的 Token（包含中间的英文冒号，且前后无空格）。",
+    );
+  }
+  return makeStep(
+    "credential.verify",
+    "passed",
+    rawToken
+      ? "Telegram Bot Token 格式校验通过（密钥已安全脱敏）。"
+      : "已检测到已保存的 Telegram Bot Token。",
+  );
+}
+
+function verifyDiscordCredentials(rawToken: string, saved: boolean): WorldDiagnosticStep {
+  if (!rawToken && !saved) {
+    return makeStep(
+      "credential.verify",
+      "failed",
+      "还没有填写 Discord Bot Token，无法验证机器人身份。",
+      "请到 Discord 开发者后台 → Bot 页面复制 Bot Token 填入后再试。",
+    );
+  }
+  if (rawToken && (rawToken.length < 16 || /\s/.test(rawToken))) {
+    return makeStep(
+      "credential.verify",
+      "failed",
+      "Discord Bot Token 格式不完整（长度过短或包含空格）。",
+      "请到 Discord 开发者后台重新复制完整的 Bot Token，不要包含前后空格。",
+    );
+  }
+  return makeStep(
+    "credential.verify",
+    "passed",
+    rawToken
+      ? "Discord Bot Token 格式校验通过（密钥已安全脱敏）。"
+      : "已检测到已保存的 Discord Bot Token。",
+  );
+}
+
+function verifyGitHubCredentials(
+  req: WorldAccountTestRequest,
+  rawToken: string,
+  saved: boolean,
+): WorldDiagnosticStep {
+  const creds = req.credentials ?? {};
+  const ghAppId = creds.appId?.trim() || (/^\d+$/.test(req.botId.trim()) ? req.botId.trim() : "");
+  const ghInstallationId = creds.installationId?.trim() || "";
+  const ghPrivateKeyPath = creds.privateKeyPath?.trim() || "";
+  const ghPrivateKeyPem = creds.privateKeyPem?.trim() || "";
+  const hasKeyOrToken = Boolean(ghPrivateKeyPath || ghPrivateKeyPem || rawToken);
+
+  if (saved && !ghAppId && !ghInstallationId && !hasKeyOrToken) {
+    return makeStep(
+      "credential.verify",
+      "passed",
+      "已检测到已保存的 GitHub App 凭据（私钥与令牌已安全隔离）。",
+    );
+  }
+  if (rawToken && !ghAppId && !ghInstallationId && !ghPrivateKeyPath && !ghPrivateKeyPem) {
+    return makeStep(
+      "credential.verify",
+      "passed",
+      "已检测到 GitHub 访问令牌（PAT 兼容模式，密钥已安全脱敏）。",
+    );
+  }
+  if (!ghAppId) {
+    return makeStep(
+      "credential.verify",
+      "failed",
+      "还没有填写 GitHub App ID，无法签发应用身份令牌。",
+      "请在 GitHub App 设置页顶部复制 App ID 后填入。",
+    );
+  }
+  if (!ghInstallationId && !saved) {
+    return makeStep(
+      "credential.verify",
+      "failed",
+      "还没有填写 GitHub App 的 Installation ID。",
+      "请打开已安装的 GitHub App 页面，从网址 .../installations/<数字ID> 复制 Installation ID。",
+    );
+  }
+  if (!hasKeyOrToken && !saved) {
+    return makeStep(
+      "credential.verify",
+      "failed",
+      "还没有填写 GitHub App 的 .pem 私钥路径、PEM 私钥内容或访问令牌（Token）。",
+      "请填写本机 .pem 私钥文件绝对路径，或粘贴 PEM 私钥内容后再试。",
+    );
+  }
+  if (ghPrivateKeyPem && !ghPrivateKeyPem.includes("PRIVATE KEY")) {
+    return makeStep(
+      "credential.verify",
+      "failed",
+      "GitHub App PEM 私钥内容格式不完整（缺少 PRIVATE KEY 标记）。",
+      "请确认已完整复制包含 BEGIN/END PRIVATE KEY 的私钥内容，或直接填写 .pem 文件路径。",
+    );
+  }
+  return makeStep(
+    "credential.verify",
+    "passed",
+    hasKeyOrToken
+      ? "GitHub App ID、Installation ID 与私钥/令牌格式校验通过（敏感凭据已脱敏）。"
+      : "已检测到已保存的 GitHub App 凭据。",
+  );
+}
+
 function evaluateCredentialStage(
   req: WorldAccountTestRequest,
   saved: boolean,
@@ -133,198 +324,28 @@ function evaluateCredentialStage(
   const appSecret = creds.appSecret?.trim() || "";
   const rawToken = creds.botToken?.trim() || creds.token?.trim() || "";
 
-  if (req.platform === "qq") {
-    if (!appId) {
+  switch (req.platform) {
+    case "qq":
+      return verifyQqCredentials(appId, appSecret, saved);
+    case "feishu":
+      return verifyFeishuCredentials(appId, appSecret, saved);
+    case "telegram":
+      return verifyTelegramCredentials(rawToken, saved);
+    case "discord":
+      return verifyDiscordCredentials(rawToken, saved);
+    case "github":
+      return verifyGitHubCredentials(req, rawToken, saved);
+    default:
+      if (rawToken || saved || receiverReady) {
+        return makeStep("credential.verify", "passed", "已检测到微信机器人凭证或就绪状态。");
+      }
       return makeStep(
         "credential.verify",
-        "failed",
-        "还没有填写 QQ 机器人的 App ID。",
-        "请到 QQ 开放平台复制 App ID 并填入机器人编号输入框。",
+        "warning",
+        "尚未检测到微信登录凭证，微信通道建议先通过扫码完成登录。",
+        "可切换到「旧版单会话通道」扫描微信二维码，或填入已有凭证。",
       );
-    }
-    if (!appSecret && !saved) {
-      return makeStep(
-        "credential.verify",
-        "failed",
-        "还没有填写 QQ 机器人的 App Secret，暂时无法通过密钥校验。",
-        "请到 QQ 开放平台复制 App Secret 填入上方输入框，再点一次「测试连接」。",
-      );
-    }
-    if (appSecret && (appSecret.length < 6 || /\s/.test(appSecret))) {
-      return makeStep(
-        "credential.verify",
-        "failed",
-        "QQ App Secret 格式看起来不完整（长度过短或包含空格）。",
-        "请重新复制完整的 App Secret，确保前后没有多余空格。",
-      );
-    }
-    return makeStep(
-      "credential.verify",
-      "passed",
-      appSecret
-        ? "QQ App ID 与 App Secret 格式校验通过（密钥已安全脱敏）。"
-        : "已检测到已保存的 QQ 机器人密钥。",
-    );
   }
-
-  if (req.platform === "feishu") {
-    if (!appId) {
-      return makeStep(
-        "credential.verify",
-        "failed",
-        "还没有填写飞书应用的 App ID。",
-        "请在飞书开放平台复制 cli_ 开头的 App ID。",
-      );
-    }
-    if (!appSecret && !saved) {
-      return makeStep(
-        "credential.verify",
-        "failed",
-        "还没有填写飞书应用的 App Secret，暂时无法验证凭据。",
-        "请在飞书开放平台 → 凭证与基础信息 中复制 App Secret 填入后重试。",
-      );
-    }
-    if (appSecret && (appSecret.length < 6 || /\s/.test(appSecret))) {
-      return makeStep(
-        "credential.verify",
-        "failed",
-        "飞书 App Secret 格式不完整（长度过短或包含空格）。",
-        "请重新复制完整的 App Secret 并去掉多余空格。",
-      );
-    }
-    return makeStep(
-      "credential.verify",
-      "passed",
-      appSecret
-        ? "飞书 App ID 与 App Secret 格式校验通过（密钥已安全脱敏）。"
-        : "已检测到已保存的飞书应用密钥。",
-    );
-  }
-
-  if (req.platform === "telegram") {
-    if (!rawToken && !saved) {
-      return makeStep(
-        "credential.verify",
-        "failed",
-        "还没有填写 Telegram Bot Token，无法验证机器人身份。",
-        "请向 @BotFather 发送 /mybots 复制完整的 Bot Token（格式如 123456789:AAH...）。",
-      );
-    }
-    if (rawToken && !/^\d{5,}:[A-Za-z0-9_-]{15,}$/.test(rawToken)) {
-      return makeStep(
-        "credential.verify",
-        "failed",
-        "Telegram Bot Token 格式不正确，标准格式应为「数字ID:字母数字串」。",
-        "请确认已完整复制 @BotFather 给出的 Token（包含中间的英文冒号，且前后无空格）。",
-      );
-    }
-    return makeStep(
-      "credential.verify",
-      "passed",
-      rawToken
-        ? "Telegram Bot Token 格式校验通过（密钥已安全脱敏）。"
-        : "已检测到已保存的 Telegram Bot Token。",
-    );
-  }
-
-  if (req.platform === "discord") {
-    if (!rawToken && !saved) {
-      return makeStep(
-        "credential.verify",
-        "failed",
-        "还没有填写 Discord Bot Token，无法验证机器人身份。",
-        "请到 Discord 开发者后台 → Bot 页面复制 Bot Token 填入后再试。",
-      );
-    }
-    if (rawToken && (rawToken.length < 16 || /\s/.test(rawToken))) {
-      return makeStep(
-        "credential.verify",
-        "failed",
-        "Discord Bot Token 格式不完整（长度过短或包含空格）。",
-        "请到 Discord 开发者后台重新复制完整的 Bot Token，不要包含前后空格。",
-      );
-    }
-    return makeStep(
-      "credential.verify",
-      "passed",
-      rawToken
-        ? "Discord Bot Token 格式校验通过（密钥已安全脱敏）。"
-        : "已检测到已保存的 Discord Bot Token。",
-    );
-  }
-
-  if (req.platform === "github") {
-    const ghAppId = creds.appId?.trim() || (/^\d+$/.test(req.botId.trim()) ? req.botId.trim() : "");
-    const ghInstallationId = creds.installationId?.trim() || "";
-    const ghPrivateKeyPath = creds.privateKeyPath?.trim() || "";
-    const ghPrivateKeyPem = creds.privateKeyPem?.trim() || "";
-    const hasKeyOrToken = Boolean(ghPrivateKeyPath || ghPrivateKeyPem || rawToken);
-
-    if (saved && !ghAppId && !ghInstallationId && !hasKeyOrToken) {
-      return makeStep(
-        "credential.verify",
-        "passed",
-        "已检测到已保存的 GitHub App 凭据（私钥与令牌已安全隔离）。",
-      );
-    }
-    if (rawToken && !ghAppId && !ghInstallationId && !ghPrivateKeyPath && !ghPrivateKeyPem) {
-      return makeStep(
-        "credential.verify",
-        "passed",
-        "已检测到 GitHub 访问令牌（PAT 兼容模式，密钥已安全脱敏）。",
-      );
-    }
-    if (!ghAppId) {
-      return makeStep(
-        "credential.verify",
-        "failed",
-        "还没有填写 GitHub App ID，无法签发应用身份令牌。",
-        "请在 GitHub App 设置页顶部复制 App ID 后填入。",
-      );
-    }
-    if (!ghInstallationId && !saved) {
-      return makeStep(
-        "credential.verify",
-        "failed",
-        "还没有填写 GitHub App 的 Installation ID。",
-        "请打开已安装的 GitHub App 页面，从网址 .../installations/<数字ID> 复制 Installation ID。",
-      );
-    }
-    if (!hasKeyOrToken && !saved) {
-      return makeStep(
-        "credential.verify",
-        "failed",
-        "还没有填写 GitHub App 的 .pem 私钥路径、PEM 私钥内容或访问令牌（Token）。",
-        "请填写本机 .pem 私钥文件绝对路径，或粘贴 PEM 私钥内容后再试。",
-      );
-    }
-    if (ghPrivateKeyPem && !ghPrivateKeyPem.includes("PRIVATE KEY")) {
-      return makeStep(
-        "credential.verify",
-        "failed",
-        "GitHub App PEM 私钥内容格式不完整（缺少 PRIVATE KEY 标记）。",
-        "请确认已完整复制包含 BEGIN/END PRIVATE KEY 的私钥内容，或直接填写 .pem 文件路径。",
-      );
-    }
-    return makeStep(
-      "credential.verify",
-      "passed",
-      hasKeyOrToken
-        ? "GitHub App ID、Installation ID 与私钥/令牌格式校验通过（敏感凭据已脱敏）。"
-        : "已检测到已保存的 GitHub App 凭据。",
-    );
-  }
-
-  // wechat
-  if (rawToken || saved || receiverReady) {
-    return makeStep("credential.verify", "passed", "已检测到微信机器人凭证或就绪状态。");
-  }
-  return makeStep(
-    "credential.verify",
-    "warning",
-    "尚未检测到微信登录凭证，微信通道建议先通过扫码完成登录。",
-    "可切换到「旧版单会话通道」扫描微信二维码，或填入已有凭证。",
-  );
 }
 
 function evaluatePermissionStage(platform: WorldPlatform, credFailed: boolean): WorldDiagnosticStep {

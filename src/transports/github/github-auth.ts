@@ -506,122 +506,115 @@ export class GitHubAuthClient {
   }
 }
 
-/** Secret-free live credential & repo access probe for GitHub App or PAT mode. */
-export async function probeGitHubCredentials(
+async function probeGitHubAppCredentials(
   auth: GitHubAuthClient,
   opts: { botId: string; configuredRepos: readonly string[] },
 ): Promise<WorldTransportProbeResult> {
-  if (!auth.isAppAuthMode() && !auth.directToken) {
+  if (!auth.appId) {
     return {
       ok: false,
       stage: "credential.verify",
-      detail: "缺少 GitHub App 私钥（privateKeyPath / privateKeyPem）或访问令牌（token）。",
-      fixHint: "请填写 GitHub App ID、Installation ID 和 .pem 私钥路径（或直接粘贴 PEM 私钥内容）。",
+      detail: "缺少 GitHub App ID，无法签发 RS256 App JWT。",
+      fixHint: "请在 GitHub App 设置页顶部复制 App ID 后填入。",
+    };
+  }
+  if (!auth.installationId) {
+    return {
+      ok: false,
+      stage: "credential.verify",
+      detail: "缺少 GitHub App Installation ID，无法换取仓库访问令牌。",
+      fixHint: "请打开已安装应用的 URL（.../installations/<数字ID>）复制 Installation ID。",
     };
   }
 
-  if (auth.isAppAuthMode()) {
-    if (!auth.appId) {
-      return {
-        ok: false,
-        stage: "credential.verify",
-        detail: "缺少 GitHub App ID，无法签发 RS256 App JWT。",
-        fixHint: "请在 GitHub App 设置页顶部复制 App ID 后填入。",
-      };
-    }
-    if (!auth.installationId) {
-      return {
-        ok: false,
-        stage: "credential.verify",
-        detail: "缺少 GitHub App Installation ID，无法换取仓库访问令牌。",
-        fixHint: "请打开已安装应用的 URL（.../installations/<数字ID>）复制 Installation ID。",
-      };
-    }
-
-    let jwt: string;
-    try {
-      jwt = await auth.createAppJwt();
-    } catch (err) {
-      return {
-        ok: false,
-        stage: "credential.verify",
-        detail: `GitHub App 私钥读取或 RS256 签名失败：${auth.sanitizeError(err)}`,
-        fixHint: "请检查 .pem 私钥文件路径是否存在、可读，且为有效的 GitHub App RSA 私钥。",
-      };
-    }
-
-    try {
-      const appInfo = await auth.fetchAppIdentity(jwt);
-      if (!appInfo.ok) {
-        return {
-          ok: false,
-          stage: "credential.verify",
-          detail: `GitHub App 身份校验失败（GET /app -> HTTP ${appInfo.status}）：${appInfo.errorMessage ?? "认证被拒绝"}`,
-          fixHint: "请核对 App ID 与 .pem 私钥是否属于同一个 GitHub App，并检查本机系统时间是否准确。",
-          httpStatus: appInfo.status,
-        };
-      }
-
-      const tokenRes = await auth.exchangeInstallationToken(jwt);
-      if (!tokenRes.ok || !tokenRes.token) {
-        return {
-          ok: false,
-          stage: "credential.verify",
-          detail: `GitHub Installation Token 换取失败（HTTP ${tokenRes.status}）：${tokenRes.errorMessage ?? "安装授权失败"}`,
-          fixHint: "请确认 Installation ID 正确，且该 GitHub App 已安装到对应账号或组织。",
-          httpStatus: tokenRes.status,
-        };
-      }
-
-      const verifiedRepos: string[] = [];
-      for (const repoFull of opts.configuredRepos) {
-        const parsed = parseRepoSlug(repoFull);
-        if (!parsed) continue;
-        const repoRes = await fetch(
-          `${auth.apiBaseUrl}/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}`,
-          {
-            method: "GET",
-            headers: buildGitHubHeaders(tokenRes.token),
-            signal: AbortSignal.timeout(GITHUB_CALL_TIMEOUT_MS),
-          },
-        );
-        if (!repoRes.ok) {
-          const errBody = (await repoRes.json().catch(() => null)) as Record<string, unknown> | null;
-          const msg = typeof errBody?.message === "string" ? errBody.message : `HTTP ${repoRes.status}`;
-          return {
-            ok: false,
-            stage: "permission.check",
-            detail: `仓库 ${parsed.fullName} 访问失败（HTTP ${repoRes.status}）：${auth.redact(msg)}`,
-            fixHint: "请确认仓库名 owner/repo 拼写正确，并在 GitHub App Installation 设置中勾选该仓库的访问权限。",
-            httpStatus: repoRes.status,
-          };
-        }
-        verifiedRepos.push(parsed.fullName);
-      }
-
-      const slug = appInfo.slug || auth.getSelfSlug() || opts.botId;
-      const identityLabel = `${slug}[bot] (${auth.appId})`;
-      return {
-        ok: true,
-        stage: "connection.start",
-        identityLabel,
-        detail:
-          verifiedRepos.length > 0
-            ? `GitHub App 认证通过：${identityLabel}，已验证监听仓库 ${verifiedRepos.join(", ")}。`
-            : `GitHub App 认证通过：${identityLabel}。`,
-        httpStatus: 200,
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        stage: "connection.start",
-        detail: `无法连接到 GitHub API：${auth.sanitizeError(err)}`,
-        fixHint: "请检查本机网络与 GitHub API 地址是否可达。",
-      };
-    }
+  let jwt: string;
+  try {
+    jwt = await auth.createAppJwt();
+  } catch (err) {
+    return {
+      ok: false,
+      stage: "credential.verify",
+      detail: `GitHub App 私钥读取或 RS256 签名失败：${auth.sanitizeError(err)}`,
+      fixHint: "请检查 .pem 私钥文件路径是否存在、可读，且为有效的 GitHub App RSA 私钥。",
+    };
   }
 
-  // Optional PAT fallback probe
+  try {
+    const appInfo = await auth.fetchAppIdentity(jwt);
+    if (!appInfo.ok) {
+      return {
+        ok: false,
+        stage: "credential.verify",
+        detail: `GitHub App 身份校验失败（GET /app -> HTTP ${appInfo.status}）：${appInfo.errorMessage ?? "认证被拒绝"}`,
+        fixHint: "请核对 App ID 与 .pem 私钥是否属于同一个 GitHub App，并检查本机系统时间是否准确。",
+        httpStatus: appInfo.status,
+      };
+    }
+
+    const tokenRes = await auth.exchangeInstallationToken(jwt);
+    if (!tokenRes.ok || !tokenRes.token) {
+      return {
+        ok: false,
+        stage: "credential.verify",
+        detail: `GitHub Installation Token 换取失败（HTTP ${tokenRes.status}）：${tokenRes.errorMessage ?? "安装授权失败"}`,
+        fixHint: "请确认 Installation ID 正确，且该 GitHub App 已安装到对应账号或组织。",
+        httpStatus: tokenRes.status,
+      };
+    }
+
+    const verifiedRepos: string[] = [];
+    for (const repoFull of opts.configuredRepos) {
+      const parsed = parseRepoSlug(repoFull);
+      if (!parsed) continue;
+      const repoRes = await fetch(
+        `${auth.apiBaseUrl}/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}`,
+        {
+          method: "GET",
+          headers: buildGitHubHeaders(tokenRes.token),
+          signal: AbortSignal.timeout(GITHUB_CALL_TIMEOUT_MS),
+        },
+      );
+      if (!repoRes.ok) {
+        const errBody = (await repoRes.json().catch(() => null)) as Record<string, unknown> | null;
+        const msg =
+          typeof errBody?.message === "string" ? errBody.message : `HTTP ${repoRes.status}`;
+        return {
+          ok: false,
+          stage: "permission.check",
+          detail: `仓库 ${parsed.fullName} 访问失败（HTTP ${repoRes.status}）：${auth.redact(msg)}`,
+          fixHint: "请确认仓库名 owner/repo 拼写正确，并在 GitHub App Installation 设置中勾选该仓库的访问权限。",
+          httpStatus: repoRes.status,
+        };
+      }
+      verifiedRepos.push(parsed.fullName);
+    }
+
+    const slug = appInfo.slug || auth.getSelfSlug() || opts.botId;
+    const identityLabel = `${slug}[bot] (${auth.appId})`;
+    return {
+      ok: true,
+      stage: "connection.start",
+      identityLabel,
+      detail:
+        verifiedRepos.length > 0
+          ? `GitHub App 认证通过：${identityLabel}，已验证监听仓库 ${verifiedRepos.join(", ")}。`
+          : `GitHub App 认证通过：${identityLabel}。`,
+      httpStatus: 200,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      stage: "connection.start",
+      detail: `无法连接到 GitHub API：${auth.sanitizeError(err)}`,
+      fixHint: "请检查本机网络与 GitHub API 地址是否可达。",
+    };
+  }
+}
+
+async function probeGitHubPatCredentials(
+  auth: GitHubAuthClient,
+  opts: { botId: string; configuredRepos: readonly string[] },
+): Promise<WorldTransportProbeResult> {
   try {
     const userRes = await fetch(`${auth.apiBaseUrl}/user`, {
       method: "GET",
@@ -630,7 +623,8 @@ export async function probeGitHubCredentials(
     });
     const userBody = (await userRes.json().catch(() => null)) as Record<string, unknown> | null;
     if (!userRes.ok || !userBody) {
-      const msg = typeof userBody?.message === "string" ? userBody.message : `HTTP ${userRes.status}`;
+      const msg =
+        typeof userBody?.message === "string" ? userBody.message : `HTTP ${userRes.status}`;
       return {
         ok: false,
         stage: "credential.verify",
@@ -683,4 +677,23 @@ export async function probeGitHubCredentials(
       fixHint: "请检查本机网络与 GitHub API 地址是否可达。",
     };
   }
+}
+
+/** Secret-free live credential & repo access probe for GitHub App or PAT mode. */
+export async function probeGitHubCredentials(
+  auth: GitHubAuthClient,
+  opts: { botId: string; configuredRepos: readonly string[] },
+): Promise<WorldTransportProbeResult> {
+  if (!auth.isAppAuthMode() && !auth.directToken) {
+    return {
+      ok: false,
+      stage: "credential.verify",
+      detail: "缺少 GitHub App 私钥（privateKeyPath / privateKeyPem）或访问令牌（token）。",
+      fixHint: "请填写 GitHub App ID、Installation ID 和 .pem 私钥路径（或直接粘贴 PEM 私钥内容）。",
+    };
+  }
+  if (auth.isAppAuthMode()) {
+    return probeGitHubAppCredentials(auth, opts);
+  }
+  return probeGitHubPatCredentials(auth, opts);
 }

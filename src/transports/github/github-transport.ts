@@ -1,19 +1,15 @@
 /**
  * GitHub App Live Transport (`GitHubWorldTransport`):
- * - Lifecycle, multi-repo ETag incremental polling (`If-None-Match` -> 304 Not Modified),
- *   baseline seeding, outbound Issue/PR/Discussion delivery, and remote history fetch.
- * - Cohesively delegates to 4 zero-circular submodules under `./github/`:
+ * - Lifecycle, outbound Issue/PR/Discussion delivery, remote history fetch, and actions.
+ * - Cohesively delegates to 5 zero-circular submodules under `./github/`:
  *   - `github-auth.ts`: RS256 App JWT, Installation Access Token caching, `probeGitHubCredentials`
+ *   - `github-poller.ts`: Multi-repo startup baseline seeding & ETag (`304`) incremental polling
  *   - `github-actions.ts`: PR diff budget, checks, review, reviewers, 405/409 merge conflict, issues/labels/reactions
  *   - `github-discussions.ts`: GraphQL Discussions polling, history, reply & Q&A answer marking
  *   - `github-webhook.ts`: HMAC-SHA256 signature verification, bounded delivery cache & event normalizer
  */
-import {
-  buildGitHubScopeKey,
-  type WorldChatKind,
-  type WorldGitHubResourceKind,
-  type WorldTransportStatusInfo,
-} from "../../shared/vocabulary.js";
+
+import type { WorldChatKind, WorldTransportStatusInfo } from "../../shared/vocabulary.js";
 import {
   OFFICIAL_API_BASE_URLS,
   TRANSPORT_STATE_LABELS,
@@ -31,12 +27,7 @@ import {
   type WorldTransportProbeResult,
 } from "../types.js";
 import {
-  detectGitHubMention,
-  extractIssueNumberFromUrl,
-  formatPrReviewCommentBody,
-  GITHUB_MAX_DIFF_HUNK_CHARS,
   GitHubAuthClient,
-  parseIssueNumber,
   parseRepoSlug,
   probeGitHubCredentials,
   pruneSet,
@@ -50,11 +41,14 @@ import {
 import {
   fetchDiscussionHistory,
   markDiscussionCommentAsAnswer,
-  pollRepoDiscussions,
-  seedDiscussionsBaseline,
   sendDiscussionComment,
   type GitHubDiscussionsContext,
 } from "./github-discussions.js";
+import {
+  pollRepoOnce,
+  seedBaselineForRepo,
+  type GitHubPollerContext,
+} from "./github-poller.js";
 
 // Re-export public helpers from submodules (zero circular imports)
 export {
@@ -110,6 +104,7 @@ function extractReviewCommentReplyId(req: WorldTransportOutboundRequest): string
   return null;
 }
 
+/** Live GitHub App / PAT transport supporting Issues, PRs, PR inline reviews, and Discussions. */
 export class GitHubWorldTransport implements WorldPlatformTransport {
   readonly platform = "github" as const;
   readonly botId: string;
@@ -194,6 +189,25 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
     };
   }
 
+  private getPollerContext(): GitHubPollerContext {
+    return {
+      botId: this.botId,
+      apiBaseUrl: this.apiBaseUrl,
+      auth: this.auth,
+      seenCommentIds: this.seenCommentIds,
+      seenIssueIds: this.seenIssueIds,
+      seenReviewCommentIds: this.seenReviewCommentIds,
+      commentEtagByRepo: this.commentEtagByRepo,
+      issueEtagByRepo: this.issueEtagByRepo,
+      reviewCommentEtagByRepo: this.reviewCommentEtagByRepo,
+      lastPollSinceByRepo: this.lastPollSinceByRepo,
+      issueMetaCache: this.issueMetaCache,
+      isStopped: () => this.stopped,
+      onInbound: (payload) => this.opts.callbacks.onInbound(payload),
+      getDiscussionsContext: () => this.getDiscussionsContext(),
+    };
+  }
+
   private setStatus(patch: Partial<WorldTransportStatusInfo>): void {
     const nextState = patch.state ?? this.status.state;
     const nextError =
@@ -243,148 +257,6 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
     }
   }
 
-  private async seedBaselineForRepo(repoFullName: string, signal?: AbortSignal): Promise<void> {
-    const parsed = parseRepoSlug(repoFullName);
-    if (!parsed) return;
-    const { owner, repo } = parsed;
-    const repoBase = `${this.apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-    const baseSince = new Date(Date.now() - 2_000).toISOString();
-    this.lastPollSinceByRepo.set(repoFullName, baseSince);
-
-    // 1. Seed existing comments so startup NEVER replays historical comments
-    try {
-      const histRes = await this.auth.fetchWithAuth(
-        `${repoBase}/issues/comments?sort=updated&direction=desc&per_page=50`,
-        { signal },
-      );
-      if (histRes.ok) {
-        const items = (await histRes.json().catch(() => null)) as unknown;
-        if (Array.isArray(items)) {
-          for (const item of items) {
-            if (!isRecord(item) || item.id === undefined || item.id === null) continue;
-            this.seenCommentIds.add(`${repoFullName}:${String(item.id)}`);
-          }
-          pruneSet(this.seenCommentIds);
-        }
-      }
-    } catch {
-      // Best-effort baseline comment scan
-    }
-
-    // Prime incremental ETag on the exact polling URL for this repo
-    try {
-      const primeRes = await this.auth.fetchWithAuth(
-        `${repoBase}/issues/comments?since=${encodeURIComponent(baseSince)}&sort=updated&direction=asc&per_page=30`,
-        { signal },
-      );
-      if (primeRes.ok) {
-        const etag = primeRes.headers.get("etag");
-        if (etag) this.commentEtagByRepo.set(repoFullName, etag);
-        const items = (await primeRes.json().catch(() => null)) as unknown;
-        if (Array.isArray(items)) {
-          for (const item of items) {
-            if (!isRecord(item) || item.id === undefined || item.id === null) continue;
-            this.seenCommentIds.add(`${repoFullName}:${String(item.id)}`);
-          }
-          pruneSet(this.seenCommentIds);
-        }
-      }
-    } catch {
-      // Will retry in poll loop
-    }
-
-    // 2. Seed open issues metadata cache & seenIssueIds
-    try {
-      const issuesRes = await this.auth.fetchWithAuth(
-        `${repoBase}/issues?state=open&sort=updated&direction=desc&per_page=30`,
-        { signal },
-      );
-      if (issuesRes.ok) {
-        const etag = issuesRes.headers.get("etag");
-        if (etag) this.issueEtagByRepo.set(repoFullName, etag);
-        const items = (await issuesRes.json().catch(() => null)) as unknown;
-        if (Array.isArray(items)) {
-          for (const item of items) {
-            if (!isRecord(item)) continue;
-            if (item.id !== undefined && item.id !== null) {
-              this.seenIssueIds.add(`${repoFullName}:${String(item.id)}`);
-            }
-            const num = parseIssueNumber(item.number);
-            if (num) {
-              this.issueMetaCache.set(`${repoFullName}#${num}`, {
-                title: typeof item.title === "string" ? item.title : "",
-                isPullRequest: Boolean(item.pull_request),
-                ...(typeof item.html_url === "string" ? { htmlUrl: item.html_url } : {}),
-              });
-            }
-          }
-          pruneSet(this.seenIssueIds);
-        }
-      }
-    } catch {
-      // Best-effort baseline issue scan
-    }
-
-    // 3. Seed PR inline code review comments
-    try {
-      const reviewRes = await this.auth.fetchWithAuth(
-        `${repoBase}/pulls/comments?sort=updated&direction=desc&per_page=30`,
-        { signal },
-      );
-      if (reviewRes.ok) {
-        const etag = reviewRes.headers.get("etag");
-        if (etag) this.reviewCommentEtagByRepo.set(repoFullName, etag);
-        const items = (await reviewRes.json().catch(() => null)) as unknown;
-        if (Array.isArray(items)) {
-          for (const item of items) {
-            if (!isRecord(item) || item.id === undefined || item.id === null) continue;
-            this.seenReviewCommentIds.add(`${repoFullName}:${String(item.id)}`);
-          }
-          pruneSet(this.seenReviewCommentIds);
-        }
-      }
-    } catch {
-      // Best-effort baseline PR review comment scan
-    }
-
-    // 4. Seed GitHub Discussions via GraphQL
-    await seedDiscussionsBaseline(this.getDiscussionsContext(), owner, repo, repoFullName, signal);
-  }
-
-  private async getOrFetchIssueMeta(
-    owner: string,
-    repo: string,
-    issueNumber: number,
-    signal?: AbortSignal,
-  ): Promise<CachedGitHubIssueMeta> {
-    const cacheKey = `${owner}/${repo}#${issueNumber}`;
-    const cached = this.issueMetaCache.get(cacheKey);
-    if (cached) return cached;
-
-    try {
-      const res = await this.auth.fetchWithAuth(
-        `${this.apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${issueNumber}`,
-        { signal },
-      );
-      if (res.ok) {
-        const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-        if (body) {
-          const meta: CachedGitHubIssueMeta = {
-            title: typeof body.title === "string" ? body.title : "",
-            isPullRequest: Boolean(body.pull_request),
-            ...(typeof body.html_url === "string" ? { htmlUrl: body.html_url } : {}),
-          };
-          this.issueMetaCache.set(cacheKey, meta);
-          return meta;
-        }
-      }
-    } catch {
-      // Fall back cleanly
-    }
-
-    return { title: "", isPullRequest: false };
-  }
-
   async start(): Promise<void> {
     if (!this.stopped) return;
     this.stopped = false;
@@ -405,10 +277,11 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
         identityLabel = `GitHub Bot (${this.botId})`;
       }
 
+      const pollerCtx = this.getPollerContext();
       this.watchedRepos = await this.discoverWatchedRepos(signal);
       for (const repoFull of this.watchedRepos) {
         if (this.stopped || signal.aborted) return;
-        await this.seedBaselineForRepo(repoFull, signal);
+        await seedBaselineForRepo(pollerCtx, repoFull, signal);
       }
 
       this.setStatus({
@@ -442,285 +315,28 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
     this.setStatus({ state: "disconnected" });
   }
 
-  private async pollRepoOnce(repoFullName: string, signal: AbortSignal): Promise<void> {
-    const parsed = parseRepoSlug(repoFullName);
-    if (!parsed) return;
-    const { owner, repo } = parsed;
-    const repoBase = `${this.apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-    const sinceIso =
-      this.lastPollSinceByRepo.get(repoFullName) ?? new Date(Date.now() - 2_000).toISOString();
-    const selfSlug = this.auth.getSelfSlug() ?? undefined;
-
-    // 1. Incremental Issue/PR comments poll with per-repo ETag (`If-None-Match` -> 304)
-    const commentHeaders: Record<string, string> = {};
-    const prevCommentEtag = this.commentEtagByRepo.get(repoFullName);
-    if (prevCommentEtag) commentHeaders["If-None-Match"] = prevCommentEtag;
-
-    const commentsRes = await this.auth.fetchWithAuth(
-      `${repoBase}/issues/comments?since=${encodeURIComponent(sinceIso)}&sort=updated&direction=asc&per_page=30`,
-      { headers: commentHeaders, signal },
-    );
-
-    if (commentsRes.status === 304) {
-      // Zero quota cost
-    } else if (!commentsRes.ok) {
-      const body = (await commentsRes.json().catch(() => null)) as Record<string, unknown> | null;
-      const msg = typeof body?.message === "string" ? body.message : `HTTP ${commentsRes.status}`;
-      throw new Error(`GitHub comments poll failed for ${repoFullName}: ${msg}`);
-    } else {
-      const nextEtag = commentsRes.headers.get("etag");
-      if (nextEtag) this.commentEtagByRepo.set(repoFullName, nextEtag);
-      const rawComments = (await commentsRes.json().catch(() => null)) as unknown;
-      if (Array.isArray(rawComments)) {
-        for (const comment of rawComments) {
-          if (this.stopped || signal.aborted) break;
-          if (!isRecord(comment) || comment.id === undefined || comment.id === null) continue;
-          const commentId = String(comment.id);
-          const seenKey = `${repoFullName}:${commentId}`;
-          if (this.seenCommentIds.has(seenKey)) continue;
-          this.seenCommentIds.add(seenKey);
-          pruneSet(this.seenCommentIds);
-
-          if (this.auth.isBotOrSelfUser(comment.user)) continue;
-
-          const issueNumber = extractIssueNumberFromUrl(comment.issue_url);
-          if (!issueNumber) continue;
-
-          const meta = await this.getOrFetchIssueMeta(owner, repo, issueNumber, signal);
-          const user = isRecord(comment.user) ? comment.user : {};
-          const authorLogin = typeof user.login === "string" ? user.login : "unknown";
-          const authorId =
-            user.id !== undefined && user.id !== null ? String(user.id) : authorLogin;
-          const bodyText = typeof comment.body === "string" ? comment.body : "";
-          const resourceKind: WorldGitHubResourceKind = meta.isPullRequest ? "pr" : "issue";
-          const scopeKey = buildGitHubScopeKey({
-            botId: this.botId,
-            owner,
-            repo,
-            resourceKind,
-            number: issueNumber,
-          });
-
-          await this.opts.callbacks.onInbound({
-            platform: "github",
-            botId: this.botId,
-            scopeKey,
-            chatLabel: `${owner}/${repo}`,
-            frame: {
-              owner,
-              repo,
-              number: issueNumber,
-              resourceKind,
-              isPullRequest: meta.isPullRequest,
-              issueTitle: meta.title,
-              commentId,
-              authorLogin,
-              authorId,
-              body: bodyText,
-              mentioned: detectGitHubMention(bodyText, selfSlug),
-              url: typeof comment.html_url === "string" ? comment.html_url : "",
-              createdAt:
-                typeof comment.created_at === "string"
-                  ? comment.created_at
-                  : new Date().toISOString(),
-            },
-          });
-        }
+  private async pollWatchedReposTick(signal: AbortSignal): Promise<void> {
+    const pollerCtx = this.getPollerContext();
+    if (this.watchedRepos.length === 0) {
+      this.watchedRepos = await this.discoverWatchedRepos(signal);
+      for (const repoFull of this.watchedRepos) {
+        if (this.stopped || signal.aborted) return;
+        await seedBaselineForRepo(pollerCtx, repoFull, signal);
       }
     }
 
-    // 2. Incremental open issues poll with per-repo ETag
-    const issueHeaders: Record<string, string> = {};
-    const prevIssueEtag = this.issueEtagByRepo.get(repoFullName);
-    if (prevIssueEtag) issueHeaders["If-None-Match"] = prevIssueEtag;
-    try {
-      const issuesRes = await this.auth.fetchWithAuth(
-        `${repoBase}/issues?state=open&since=${encodeURIComponent(sinceIso)}&sort=updated&direction=asc&per_page=20`,
-        { headers: issueHeaders, signal },
-      );
-      if (issuesRes.status === 200) {
-        const nextEtag = issuesRes.headers.get("etag");
-        if (nextEtag) this.issueEtagByRepo.set(repoFullName, nextEtag);
-        const rawIssues = (await issuesRes.json().catch(() => null)) as unknown;
-        if (Array.isArray(rawIssues)) {
-          for (const issue of rawIssues) {
-            if (this.stopped || signal.aborted) break;
-            if (!isRecord(issue)) continue;
-            const num = parseIssueNumber(issue.number);
-            if (!num) continue;
-            const title = typeof issue.title === "string" ? issue.title : "";
-            const isPullRequest = Boolean(issue.pull_request);
-            this.issueMetaCache.set(`${repoFullName}#${num}`, {
-              title,
-              isPullRequest,
-              ...(typeof issue.html_url === "string" ? { htmlUrl: issue.html_url } : {}),
-            });
-
-            const issueId =
-              issue.id !== undefined && issue.id !== null ? String(issue.id) : `num_${num}`;
-            const seenKey = `${repoFullName}:${issueId}`;
-            if (this.seenIssueIds.has(seenKey)) continue;
-            this.seenIssueIds.add(seenKey);
-            pruneSet(this.seenIssueIds);
-
-            if (this.auth.isBotOrSelfUser(issue.user)) continue;
-
-            const user = isRecord(issue.user) ? issue.user : {};
-            const authorLogin = typeof user.login === "string" ? user.login : "unknown";
-            const authorId =
-              user.id !== undefined && user.id !== null ? String(user.id) : authorLogin;
-            const rawBody = typeof issue.body === "string" ? issue.body : "";
-            const combinedBody = rawBody || title;
-            const resourceKind: WorldGitHubResourceKind = isPullRequest ? "pr" : "issue";
-            const scopeKey = buildGitHubScopeKey({
-              botId: this.botId,
-              owner,
-              repo,
-              resourceKind,
-              number: num,
-            });
-
-            await this.opts.callbacks.onInbound({
-              platform: "github",
-              botId: this.botId,
-              scopeKey,
-              chatLabel: `${owner}/${repo}`,
-              frame: {
-                owner,
-                repo,
-                number: num,
-                resourceKind,
-                isPullRequest,
-                issueTitle: title,
-                commentId: `issue_${issueId}`,
-                authorLogin,
-                authorId,
-                body: combinedBody,
-                mentioned: detectGitHubMention(`${title}\n${rawBody}`, selfSlug),
-                url: typeof issue.html_url === "string" ? issue.html_url : "",
-                createdAt:
-                  typeof issue.created_at === "string"
-                    ? issue.created_at
-                    : new Date().toISOString(),
-              },
-            });
-          }
-        }
-      }
-    } catch {
-      // Non-fatal
+    for (const repoFull of this.watchedRepos) {
+      if (this.stopped || signal.aborted) return;
+      await pollRepoOnce(pollerCtx, repoFull, signal);
     }
 
-    // 3. Incremental PR Inline Code Review Comments poll with per-repo ETag
-    await this.pollPrReviewCommentsOnce(owner, repo, repoFullName, signal);
-
-    // 4. Incremental GitHub Discussions poll via GraphQL
-    await pollRepoDiscussions(this.getDiscussionsContext(), owner, repo, repoFullName, signal);
-  }
-
-  private async pollPrReviewCommentsOnce(
-    owner: string,
-    repo: string,
-    repoFullName: string,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const headers: Record<string, string> = {};
-    const prevEtag = this.reviewCommentEtagByRepo.get(repoFullName);
-    if (prevEtag) headers["If-None-Match"] = prevEtag;
-    const url = `${this.apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/comments?sort=updated&direction=desc&per_page=30`;
-    try {
-      const res = await this.auth.fetchWithAuth(url, { headers, signal });
-      if (res.status === 304 || !res.ok) return;
-      const nextEtag = res.headers.get("etag");
-      if (nextEtag) this.reviewCommentEtagByRepo.set(repoFullName, nextEtag);
-      const rawComments = (await res.json().catch(() => null)) as unknown;
-      if (!Array.isArray(rawComments)) return;
-
-      const selfSlug = this.auth.getSelfSlug() ?? undefined;
-      const ordered = [...rawComments].reverse();
-      for (const comment of ordered) {
-        if (this.stopped || signal.aborted) break;
-        if (!isRecord(comment) || comment.id === undefined || comment.id === null) continue;
-        const reviewCommentId = String(comment.id);
-        const seenKey = `${repoFullName}:${reviewCommentId}`;
-        if (this.seenReviewCommentIds.has(seenKey)) continue;
-        this.seenReviewCommentIds.add(seenKey);
-        pruneSet(this.seenReviewCommentIds);
-
-        if (this.auth.isBotOrSelfUser(comment.user)) continue;
-
-        const prNumber =
-          extractIssueNumberFromUrl(comment.pull_request_url) ??
-          extractIssueNumberFromUrl(comment.html_url);
-        if (!prNumber) continue;
-
-        const meta = await this.getOrFetchIssueMeta(owner, repo, prNumber, signal);
-        const user = isRecord(comment.user) ? comment.user : {};
-        const authorLogin = typeof user.login === "string" ? user.login : "unknown";
-        const authorId = user.id !== undefined && user.id !== null ? String(user.id) : authorLogin;
-        const filePath = typeof comment.path === "string" ? comment.path : "";
-        const line =
-          typeof comment.line === "number"
-            ? comment.line
-            : typeof comment.original_line === "number"
-              ? comment.original_line
-              : undefined;
-        const rawDiffHunk = typeof comment.diff_hunk === "string" ? comment.diff_hunk : "";
-        const diffHunk =
-          rawDiffHunk.length > GITHUB_MAX_DIFF_HUNK_CHARS
-            ? `${rawDiffHunk.slice(0, GITHUB_MAX_DIFF_HUNK_CHARS)}…`
-            : rawDiffHunk;
-        const rawBody = typeof comment.body === "string" ? comment.body : "";
-        const formattedText = formatPrReviewCommentBody({
-          ...(filePath ? { path: filePath } : {}),
-          ...(line !== undefined ? { line } : {}),
-          ...(diffHunk ? { diffHunk } : {}),
-          body: rawBody,
-          prNumber,
-        });
-        const scopeKey = buildGitHubScopeKey({
-          botId: this.botId,
-          owner,
-          repo,
-          resourceKind: "pr",
-          number: prNumber,
-        });
-
-        await this.opts.callbacks.onInbound({
-          platform: "github",
-          botId: this.botId,
-          scopeKey,
-          chatLabel: `${owner}/${repo}`,
-          frame: {
-            owner,
-            repo,
-            number: prNumber,
-            prNumber,
-            resourceKind: "pr",
-            isPullRequest: true,
-            isReviewComment: true,
-            issueTitle: meta.title,
-            commentId: `pr_review_comment:${reviewCommentId}`,
-            reviewCommentId,
-            path: filePath,
-            ...(line !== undefined ? { line } : {}),
-            ...(diffHunk ? { diffHunk } : {}),
-            authorLogin,
-            authorId,
-            body: formattedText,
-            text: formattedText,
-            rawBody,
-            mentioned: detectGitHubMention(rawBody, selfSlug),
-            url: typeof comment.html_url === "string" ? comment.html_url : "",
-            createdAt:
-              typeof comment.created_at === "string"
-                ? comment.created_at
-                : new Date().toISOString(),
-          },
-        });
-      }
-    } catch {
-      // Non-fatal
+    if (this.status.state !== "connected" || this.status.reconnectAttempts > 0) {
+      this.setStatus({
+        state: "connected",
+        reconnectAttempts: 0,
+        lastConnectedAt: new Date().toISOString(),
+        lastError: undefined,
+      });
     }
   }
 
@@ -733,27 +349,7 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
       if (this.stopped || signal.aborted) break;
 
       try {
-        if (this.watchedRepos.length === 0) {
-          this.watchedRepos = await this.discoverWatchedRepos(signal);
-          for (const repoFull of this.watchedRepos) {
-            if (this.stopped || signal.aborted) break;
-            await this.seedBaselineForRepo(repoFull, signal);
-          }
-        }
-
-        for (const repoFull of this.watchedRepos) {
-          if (this.stopped || signal.aborted) break;
-          await this.pollRepoOnce(repoFull, signal);
-        }
-
-        if (this.status.state !== "connected" || this.status.reconnectAttempts > 0) {
-          this.setStatus({
-            state: "connected",
-            reconnectAttempts: 0,
-            lastConnectedAt: new Date().toISOString(),
-            lastError: undefined,
-          });
-        }
+        await this.pollWatchedReposTick(signal);
       } catch (err) {
         if (this.stopped || signal.aborted) break;
         const attempts = this.status.reconnectAttempts + 1;

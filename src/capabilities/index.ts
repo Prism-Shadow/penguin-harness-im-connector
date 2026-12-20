@@ -1,6 +1,11 @@
+/**
+ * Built-in platform capability manifests, setup guides, live per-scope
+ * capability matrix, compatibility/explain engine, and 5-stage diagnostics.
+ */
+
 export {
-  type WorldImCapabilitiesHooks,
   WORLD_PLATFORMS,
+  PLATFORM_DISPLAY_LABELS,
   DELIVERY_STATE_LABELS,
   PLATFORM_SETUP_GUIDES,
   BUILTIN_PLATFORM_MANIFESTS,

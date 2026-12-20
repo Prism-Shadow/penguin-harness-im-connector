@@ -68,50 +68,100 @@ function renderInlineMarkdown(raw: string): string {
   return out;
 }
 
+function formatMarkdownListLine(rawLine: string): string | null {
+  const indentLen = rawLine.length - rawLine.trimStart().length;
+  const indent = "  ".repeat(Math.floor(indentLen / 2));
+  const unordered = /^\s*[-*+]\s+(.*)$/.exec(rawLine);
+  if (unordered) {
+    let rest = unordered[1]!;
+    let box = "";
+    if (/^\[x\]\s+/i.test(rest)) {
+      box = "☑ ";
+      rest = rest.replace(/^\[x\]\s+/i, "");
+    } else if (/^\[\s\]\s+/.test(rest)) {
+      box = "☐ ";
+      rest = rest.replace(/^\[\s\]\s+/, "");
+    }
+    return `${indent}• ${box}${renderInlineMarkdown(rest)}`;
+  }
+  const ordered = /^\s*(\d+\.)\s+(.*)$/.exec(rawLine);
+  return ordered ? `${indent}${ordered[1]!} ${renderInlineMarkdown(ordered[2]!)}` : null;
+}
+
+function consumeFencedCodeBlock(
+  lines: readonly string[],
+  startIndex: number,
+  lang: string | undefined,
+): { html: string; nextIndex: number } {
+  const codeLines: string[] = [];
+  let i = startIndex + 1;
+  while (i < lines.length && !/^\s*```\s*$/.test(lines[i]!)) {
+    codeLines.push(lines[i]!);
+    i++;
+  }
+  if (i < lines.length) i++;
+  const cls = languageClass(lang);
+  const body = escHtml(codeLines.join("\n"));
+  const html = cls ? `<pre><code${cls}>${body}</code></pre>` : `<pre>${body}</pre>`;
+  return { html, nextIndex: i };
+}
+
+function consumeListBlock(
+  lines: readonly string[],
+  startIndex: number,
+): { html: string; nextIndex: number } {
+  const listLines: string[] = [];
+  let i = startIndex;
+  while (i < lines.length && /^\s*(?:[-*+]|\d+\.)\s+/.test(lines[i]!)) {
+    const formatted = formatMarkdownListLine(lines[i]!);
+    if (formatted) listLines.push(formatted);
+    i++;
+  }
+  return { html: listLines.join("\n"), nextIndex: i };
+}
+
+function isPlainParagraphLine(line: string): boolean {
+  return (
+    line.trim() !== "" &&
+    !/^\s*```/.test(line) &&
+    !/^\s*#{1,6}\s+/.test(line) &&
+    !/^\s*>\s?/.test(line) &&
+    !/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line) &&
+    !/^\s*(?:[-*+]|\d+\.)\s+/.test(line)
+  );
+}
+
 /**
  * Converts Markdown into Telegram Bot API `parse_mode: "HTML"`.
  * Pure & zero-dependency; falls back safely on edge-case inputs.
  */
 export function telegramHtmlOf(markdown: string): string {
-  const normalized = markdown.replace(/\r\n/g, "\n");
-  const lines = normalized.split("\n");
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const blocks: string[] = [];
 
   let i = 0;
   while (i < lines.length) {
     const line = lines[i]!;
 
-    // Fenced code block
     const fenceMatch = /^\s*```([A-Za-z0-9+#._-]*)\s*$/.exec(line);
     if (fenceMatch) {
-      const lang = fenceMatch[1] || undefined;
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length && !/^\s*```\s*$/.test(lines[i]!)) {
-        codeLines.push(lines[i]!);
-        i++;
-      }
-      if (i < lines.length) i++; // consume closing fence
-      const cls = languageClass(lang);
-      const body = escHtml(codeLines.join("\n"));
-      blocks.push(cls ? `<pre><code${cls}>${body}</code></pre>` : `<pre>${body}</pre>`);
+      const res = consumeFencedCodeBlock(lines, i, fenceMatch[1] || undefined);
+      blocks.push(res.html);
+      i = res.nextIndex;
       continue;
     }
 
-    // Blank line
     if (line.trim() === "") {
       i++;
       continue;
     }
 
-    // Horizontal rule
     if (/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(line)) {
       blocks.push("———");
       i++;
       continue;
     }
 
-    // Heading (`# ...`) -> bold line
     const headingMatch = /^\s*#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
     if (headingMatch) {
       blocks.push(`<b>${renderInlineMarkdown(headingMatch[1]!)}</b>`);
@@ -119,18 +169,18 @@ export function telegramHtmlOf(markdown: string): string {
       continue;
     }
 
-    // Blockquote (`> ...`)
     if (/^\s*>\s?/.test(line)) {
       const quoteLines: string[] = [];
       while (i < lines.length && /^\s*>\s?/.test(lines[i]!)) {
         quoteLines.push(lines[i]!.replace(/^\s*>\s?/, ""));
         i++;
       }
-      blocks.push(`<blockquote>${quoteLines.map((l) => renderInlineMarkdown(l)).join("\n")}</blockquote>`);
+      blocks.push(
+        `<blockquote>${quoteLines.map((l) => renderInlineMarkdown(l)).join("\n")}</blockquote>`,
+      );
       continue;
     }
 
-    // Pipe table -> `<pre>` block so columns stay aligned
     if (
       line.includes("|") &&
       i + 1 < lines.length &&
@@ -145,48 +195,15 @@ export function telegramHtmlOf(markdown: string): string {
       continue;
     }
 
-    // Unordered or ordered list block
     if (/^\s*(?:[-*+]|\d+\.)\s+/.test(line)) {
-      const listLines: string[] = [];
-      while (i < lines.length && /^\s*(?:[-*+]|\d+\.)\s+/.test(lines[i]!)) {
-        const rawLine = lines[i]!;
-        const indentLen = rawLine.length - rawLine.trimStart().length;
-        const indent = "  ".repeat(Math.floor(indentLen / 2));
-        const unordered = /^\s*[-*+]\s+(.*)$/.exec(rawLine);
-        if (unordered) {
-          let rest = unordered[1]!;
-          let box = "";
-          if (/^\[x\]\s+/i.test(rest)) {
-            box = "☑ ";
-            rest = rest.replace(/^\[x\]\s+/i, "");
-          } else if (/^\[\s\]\s+/.test(rest)) {
-            box = "☐ ";
-            rest = rest.replace(/^\[\s\]\s+/, "");
-          }
-          listLines.push(`${indent}• ${box}${renderInlineMarkdown(rest)}`);
-        } else {
-          const ordered = /^\s*(\d+\.)\s+(.*)$/.exec(rawLine);
-          if (ordered) {
-            listLines.push(`${indent}${ordered[1]!} ${renderInlineMarkdown(ordered[2]!)}`);
-          }
-        }
-        i++;
-      }
-      blocks.push(listLines.join("\n"));
+      const res = consumeListBlock(lines, i);
+      blocks.push(res.html);
+      i = res.nextIndex;
       continue;
     }
 
-    // Paragraph (consecutive non-special lines)
     const paraLines: string[] = [];
-    while (
-      i < lines.length &&
-      lines[i]!.trim() !== "" &&
-      !/^\s*```/.test(lines[i]!) &&
-      !/^\s*#{1,6}\s+/.test(lines[i]!) &&
-      !/^\s*>\s?/.test(lines[i]!) &&
-      !/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(lines[i]!) &&
-      !/^\s*(?:[-*+]|\d+\.)\s+/.test(lines[i]!)
-    ) {
+    while (i < lines.length && isPlainParagraphLine(lines[i]!)) {
       paraLines.push(renderInlineMarkdown(lines[i]!));
       i++;
     }

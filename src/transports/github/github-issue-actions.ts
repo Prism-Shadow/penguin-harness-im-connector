@@ -116,287 +116,411 @@ export async function executeGitHubIssueCreate(
   };
 }
 
+async function handleGitHubIssueInfo(
+  ctx: GitHubActionsContext,
+  req: GitHubActionRequest,
+  target: ParsedGitHubTarget,
+  repoBase: string,
+): Promise<GitHubActionResult> {
+  const { owner, repo, issueNumber } = target;
+  const res = await ctx.auth.fetchWithAuth(`${repoBase}/issues/${issueNumber}`);
+  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok || !body) {
+    return ghIssueFail(
+      req.action,
+      `github_issue_info_${res.status}`,
+      ctx.auth.redact(ghRespMsg(body, res.status)),
+    );
+  }
+
+  const title = typeof body.title === "string" ? body.title : "";
+  const isPullRequest = Boolean(body.pull_request);
+  const htmlUrl = typeof body.html_url === "string" ? body.html_url : "";
+  ctx.issueMetaCache.set(`${owner}/${repo}#${issueNumber}`, {
+    title,
+    isPullRequest,
+    ...(htmlUrl ? { htmlUrl } : {}),
+  });
+
+  const labels = Array.isArray(body.labels)
+    ? body.labels
+        .map((l) =>
+          isRecord(l) && typeof l.name === "string" ? l.name : typeof l === "string" ? l : "",
+        )
+        .filter(Boolean)
+    : [];
+  const assignees = Array.isArray(body.assignees)
+    ? body.assignees
+        .map((a) =>
+          isRecord(a) && typeof a.login === "string" ? a.login : typeof a === "string" ? a : "",
+        )
+        .filter(Boolean)
+    : [];
+  const author = isRecord(body.user) && typeof body.user.login === "string" ? body.user.login : "";
+  const commentsCount = typeof body.comments === "number" ? body.comments : 0;
+
+  return {
+    ok: true,
+    action: req.action,
+    result: {
+      owner,
+      repo,
+      number: issueNumber,
+      title,
+      state: typeof body.state === "string" ? body.state : "open",
+      isPullRequest,
+      labels,
+      assignees,
+      author,
+      commentsCount,
+      htmlUrl,
+      scopeKey: buildGitHubScopeKey({
+        botId: ctx.botId,
+        owner,
+        repo,
+        resourceKind: isPullRequest ? "pr" : "issue",
+        number: issueNumber,
+      }),
+    },
+  };
+}
+
+async function handleGitHubIssueState(
+  ctx: GitHubActionsContext,
+  req: GitHubActionRequest,
+  target: ParsedGitHubTarget,
+  repoBase: string,
+): Promise<GitHubActionResult> {
+  const { owner, repo, issueNumber } = target;
+  const rawState = typeof req.args?.state === "string" ? req.args.state.trim().toLowerCase() : "";
+  if (rawState !== "open" && rawState !== "closed") {
+    return ghIssueFail(req.action, "invalid_args", 'state 参数必须为 "open" 或 "closed"。');
+  }
+  const rawReason = req.args?.state_reason ?? req.args?.stateReason;
+  let stateReason: string | undefined;
+  if (rawReason !== undefined && rawReason !== null && String(rawReason).trim() !== "") {
+    const normalizedReason = String(rawReason).trim().toLowerCase();
+    if (!VALID_ISSUE_STATE_REASONS.has(normalizedReason)) {
+      return ghIssueFail(
+        req.action,
+        "invalid_args",
+        'state_reason 必须为 "completed"、"not_planned" 或 "reopened"。',
+      );
+    }
+    stateReason = normalizedReason;
+  }
+  const res = await ctx.auth.fetchWithAuth(`${repoBase}/issues/${issueNumber}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ state: rawState, ...(stateReason ? { state_reason: stateReason } : {}) }),
+  });
+  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok || !body) {
+    return ghIssueFail(
+      req.action,
+      `github_issue_state_${res.status}`,
+      ctx.auth.redact(ghRespMsg(body, res.status)),
+    );
+  }
+  return {
+    ok: true,
+    action: req.action,
+    result: {
+      owner,
+      repo,
+      number: issueNumber,
+      state: typeof body.state === "string" ? body.state : rawState,
+      ...(typeof body.state_reason === "string"
+        ? { stateReason: body.state_reason }
+        : stateReason
+          ? { stateReason }
+          : {}),
+      htmlUrl: typeof body.html_url === "string" ? body.html_url : "",
+    },
+  };
+}
+
+async function handleGitHubLabelAdd(
+  ctx: GitHubActionsContext,
+  req: GitHubActionRequest,
+  target: ParsedGitHubTarget,
+  repoBase: string,
+): Promise<GitHubActionResult> {
+  const { owner, repo, issueNumber } = target;
+  const requestedLabels = Array.isArray(req.args?.labels)
+    ? req.args.labels.map((l) => String(l).trim()).filter(Boolean)
+    : [String(req.args?.label ?? "world-triaged").trim()].filter(Boolean);
+  const labels = requestedLabels.length > 0 ? requestedLabels : ["world-triaged"];
+
+  const res = await ctx.auth.fetchWithAuth(`${repoBase}/issues/${issueNumber}/labels`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ labels }),
+  });
+  const body = (await res.json().catch(() => null)) as unknown;
+  if (!res.ok) {
+    return ghIssueFail(
+      req.action,
+      `github_label_add_${res.status}`,
+      ctx.auth.redact(ghRespMsg(body, res.status)),
+    );
+  }
+  const returnedLabels = Array.isArray(body)
+    ? body
+        .map((l) =>
+          isRecord(l) && typeof l.name === "string" ? l.name : typeof l === "string" ? l : "",
+        )
+        .filter(Boolean)
+    : labels;
+  return {
+    ok: true,
+    action: req.action,
+    result: { owner, repo, number: issueNumber, labels: returnedLabels },
+  };
+}
+
+async function handleGitHubLabelRemove(
+  ctx: GitHubActionsContext,
+  req: GitHubActionRequest,
+  target: ParsedGitHubTarget,
+  repoBase: string,
+): Promise<GitHubActionResult> {
+  const { owner, repo, issueNumber } = target;
+  const labelsToRemove = Array.isArray(req.args?.labels)
+    ? req.args.labels.map((l) => String(l).trim()).filter(Boolean)
+    : typeof req.args?.label === "string" && req.args.label.trim()
+      ? [req.args.label.trim()]
+      : [];
+  if (labelsToRemove.length === 0) {
+    return ghIssueFail(req.action, "invalid_args", "请提供要移除的标签名称（label 或 labels）。");
+  }
+  const removed: string[] = [];
+  const notFound: string[] = [];
+  let remainingLabels: string[] | undefined;
+
+  for (const labelName of labelsToRemove) {
+    const res = await ctx.auth.fetchWithAuth(
+      `${repoBase}/issues/${issueNumber}/labels/${encodeURIComponent(labelName)}`,
+      { method: "DELETE" },
+    );
+    if (res.status === 404) {
+      notFound.push(labelName);
+      continue;
+    }
+    const body = (await res.json().catch(() => null)) as unknown;
+    if (!res.ok) {
+      return ghIssueFail(
+        req.action,
+        `github_label_remove_${res.status}`,
+        ctx.auth.redact(ghRespMsg(body, res.status)),
+      );
+    }
+    removed.push(labelName);
+    if (Array.isArray(body)) {
+      remainingLabels = body
+        .map((l) =>
+          isRecord(l) && typeof l.name === "string" ? l.name : typeof l === "string" ? l : "",
+        )
+        .filter(Boolean);
+    }
+  }
+  return {
+    ok: true,
+    action: req.action,
+    result: {
+      owner,
+      repo,
+      number: issueNumber,
+      removed,
+      notFound,
+      ...(remainingLabels !== undefined ? { labels: remainingLabels } : {}),
+    },
+  };
+}
+
+async function handleGitHubAssigneesSet(
+  ctx: GitHubActionsContext,
+  req: GitHubActionRequest,
+  target: ParsedGitHubTarget,
+  repoBase: string,
+): Promise<GitHubActionResult> {
+  const { owner, repo, issueNumber } = target;
+  let assignees: string[];
+  if (Array.isArray(req.args?.assignees)) {
+    assignees = req.args.assignees.map((a) => String(a).trim()).filter(Boolean);
+  } else if (typeof req.args?.assignee === "string") {
+    const single = req.args.assignee.trim();
+    assignees = single ? [single] : [];
+  } else {
+    return ghIssueFail(
+      req.action,
+      "invalid_args",
+      "请提供 assignees 数组（传空数组 [] 可清空负责人）。",
+    );
+  }
+  const res = await ctx.auth.fetchWithAuth(`${repoBase}/issues/${issueNumber}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ assignees }),
+  });
+  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok || !body) {
+    return ghIssueFail(
+      req.action,
+      `github_assignees_set_${res.status}`,
+      ctx.auth.redact(ghRespMsg(body, res.status)),
+    );
+  }
+  const returnedAssignees = Array.isArray(body.assignees)
+    ? body.assignees
+        .map((a) =>
+          isRecord(a) && typeof a.login === "string" ? a.login : typeof a === "string" ? a : "",
+        )
+        .filter(Boolean)
+    : assignees;
+  return {
+    ok: true,
+    action: req.action,
+    result: { owner, repo, number: issueNumber, assignees: returnedAssignees },
+  };
+}
+
+async function handleGitHubReactionAdd(
+  ctx: GitHubActionsContext,
+  req: GitHubActionRequest,
+  target: ParsedGitHubTarget,
+  repoBase: string,
+): Promise<GitHubActionResult> {
+  const { owner, repo, issueNumber } = target;
+  const rawReaction = String(
+    req.args?.content ?? req.args?.reaction ?? req.args?.emoji ?? "👍",
+  );
+  const content = normalizeGitHubReaction(rawReaction);
+  const explicitReviewId =
+    req.args?.reviewCommentId !== undefined && req.args?.reviewCommentId !== null
+      ? String(req.args.reviewCommentId).trim().replace(/^pr_review_comment:/i, "")
+      : "";
+  const rawCommentId = String(
+    req.args?.commentId ?? req.args?.messageId ?? req.eventId ?? "",
+  ).trim();
+  const prReviewMatch = /^pr_review_comment:(\d+)$/i.exec(rawCommentId);
+  const prReviewCommentId =
+    prReviewMatch?.[1] ?? (/^\d+$/.test(explicitReviewId) ? explicitReviewId : "");
+  const issueCommentPrefixed = /^(?:issue_comment|comment):(\d+)$/i.exec(rawCommentId);
+  const issueCommentId = prReviewCommentId
+    ? ""
+    : issueCommentPrefixed
+      ? issueCommentPrefixed[1]!
+      : /^\d+$/.test(rawCommentId)
+        ? rawCommentId
+        : "";
+
+  const endpoint = prReviewCommentId
+    ? `${repoBase}/pulls/comments/${encodeURIComponent(prReviewCommentId)}/reactions`
+    : issueCommentId
+      ? `${repoBase}/issues/comments/${encodeURIComponent(issueCommentId)}/reactions`
+      : `${repoBase}/issues/${issueNumber}/reactions`;
+
+  const res = await ctx.auth.fetchWithAuth(endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ content }),
+  });
+  const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok) {
+    return ghIssueFail(
+      req.action,
+      `github_reaction_${res.status}`,
+      ctx.auth.redact(ghRespMsg(body, res.status)),
+    );
+  }
+  return {
+    ok: true,
+    action: req.action,
+    result: {
+      owner,
+      repo,
+      number: issueNumber,
+      ...(prReviewCommentId
+        ? { reviewCommentId: prReviewCommentId }
+        : issueCommentId
+          ? { commentId: issueCommentId }
+          : {}),
+      content,
+    },
+  };
+}
+
+/** Dispatches a GitHub Issue/Label/Assignee/Reaction REST action to its focused handler. */
 export async function executeGitHubIssueAction(
   ctx: GitHubActionsContext,
   req: GitHubActionRequest,
   target: ParsedGitHubTarget,
 ): Promise<GitHubActionResult> {
-  const { owner, repo, issueNumber } = target;
-  const repoBase = `${ctx.apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-
-  if (req.action === "github.issue.info") {
-    const res = await ctx.auth.fetchWithAuth(`${repoBase}/issues/${issueNumber}`);
-    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!res.ok || !body) {
-      return ghIssueFail(req.action, `github_issue_info_${res.status}`, ctx.auth.redact(ghRespMsg(body, res.status)));
-    }
-
-    const title = typeof body.title === "string" ? body.title : "";
-    const isPullRequest = Boolean(body.pull_request);
-    const htmlUrl = typeof body.html_url === "string" ? body.html_url : "";
-    ctx.issueMetaCache.set(`${owner}/${repo}#${issueNumber}`, {
-      title,
-      isPullRequest,
-      ...(htmlUrl ? { htmlUrl } : {}),
-    });
-
-    const labels = Array.isArray(body.labels)
-      ? body.labels
-          .map((l) =>
-            isRecord(l) && typeof l.name === "string" ? l.name : typeof l === "string" ? l : "",
-          )
-          .filter(Boolean)
-      : [];
-    const assignees = Array.isArray(body.assignees)
-      ? body.assignees
-          .map((a) =>
-            isRecord(a) && typeof a.login === "string" ? a.login : typeof a === "string" ? a : "",
-          )
-          .filter(Boolean)
-      : [];
-    const author = isRecord(body.user) && typeof body.user.login === "string" ? body.user.login : "";
-    const commentsCount = typeof body.comments === "number" ? body.comments : 0;
-
-    return {
-      ok: true,
-      action: req.action,
-      result: {
-        owner,
-        repo,
-        number: issueNumber,
-        title,
-        state: typeof body.state === "string" ? body.state : "open",
-        isPullRequest,
-        labels,
-        assignees,
-        author,
-        commentsCount,
-        htmlUrl,
-        scopeKey: buildGitHubScopeKey({
-          botId: ctx.botId,
-          owner,
-          repo,
-          resourceKind: isPullRequest ? "pr" : "issue",
-          number: issueNumber,
-        }),
-      },
-    };
+  const repoBase = `${ctx.apiBaseUrl}/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}`;
+  switch (req.action) {
+    case "github.issue.info":
+      return handleGitHubIssueInfo(ctx, req, target, repoBase);
+    case "github.issue.state":
+      return handleGitHubIssueState(ctx, req, target, repoBase);
+    case "github.label.add":
+      return handleGitHubLabelAdd(ctx, req, target, repoBase);
+    case "github.label.remove":
+      return handleGitHubLabelRemove(ctx, req, target, repoBase);
+    case "github.assignees.set":
+      return handleGitHubAssigneesSet(ctx, req, target, repoBase);
+    case "reaction.add":
+      return handleGitHubReactionAdd(ctx, req, target, repoBase);
+    default:
+      return {
+        ok: false,
+        action: req.action,
+        errorCode: "unsupported_action",
+        errorMessage: `GitHub 平台暂不支持动作 ${req.action}`,
+      };
   }
+}
 
-  if (req.action === "github.issue.state") {
-    const rawState = typeof req.args?.state === "string" ? req.args.state.trim().toLowerCase() : "";
-    if (rawState !== "open" && rawState !== "closed") {
-      return ghIssueFail(req.action, "invalid_args", 'state 参数必须为 "open" 或 "closed"。');
-    }
-    const rawReason = req.args?.state_reason ?? req.args?.stateReason;
-    let stateReason: string | undefined;
-    if (rawReason !== undefined && rawReason !== null && String(rawReason).trim() !== "") {
-      const normalizedReason = String(rawReason).trim().toLowerCase();
-      if (!VALID_ISSUE_STATE_REASONS.has(normalizedReason)) {
-        return ghIssueFail(req.action, "invalid_args", 'state_reason 必须为 "completed"、"not_planned" 或 "reopened"。');
-      }
-      stateReason = normalizedReason;
-    }
-    const res = await ctx.auth.fetchWithAuth(`${repoBase}/issues/${issueNumber}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ state: rawState, ...(stateReason ? { state_reason: stateReason } : {}) }),
-    });
-    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!res.ok || !body) {
-      return ghIssueFail(req.action, `github_issue_state_${res.status}`, ctx.auth.redact(ghRespMsg(body, res.status)));
-    }
-    return {
-      ok: true,
-      action: req.action,
-      result: {
-        owner,
-        repo,
-        number: issueNumber,
-        state: typeof body.state === "string" ? body.state : rawState,
-        ...(typeof body.state_reason === "string"
-          ? { stateReason: body.state_reason }
-          : stateReason
-            ? { stateReason }
-            : {}),
-        htmlUrl: typeof body.html_url === "string" ? body.html_url : "",
-      },
-    };
-  }
-
-  if (req.action === "github.label.add") {
-    const requestedLabels = Array.isArray(req.args?.labels)
-      ? req.args.labels.map((l) => String(l).trim()).filter(Boolean)
-      : [String(req.args?.label ?? "world-triaged").trim()].filter(Boolean);
-    const labels = requestedLabels.length > 0 ? requestedLabels : ["world-triaged"];
-
-    const res = await ctx.auth.fetchWithAuth(`${repoBase}/issues/${issueNumber}/labels`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ labels }),
-    });
-    const body = (await res.json().catch(() => null)) as unknown;
-    if (!res.ok) {
-      return ghIssueFail(req.action, `github_label_add_${res.status}`, ctx.auth.redact(ghRespMsg(body, res.status)));
-    }
-    const returnedLabels = Array.isArray(body)
-      ? body
-          .map((l) =>
-            isRecord(l) && typeof l.name === "string" ? l.name : typeof l === "string" ? l : "",
-          )
-          .filter(Boolean)
-      : labels;
-    return {
-      ok: true,
-      action: req.action,
-      result: { owner, repo, number: issueNumber, labels: returnedLabels },
-    };
-  }
-
-  if (req.action === "github.label.remove") {
-    const labelsToRemove = Array.isArray(req.args?.labels)
-      ? req.args.labels.map((l) => String(l).trim()).filter(Boolean)
-      : typeof req.args?.label === "string" && req.args.label.trim()
-        ? [req.args.label.trim()]
-        : [];
-    if (labelsToRemove.length === 0) {
-      return ghIssueFail(req.action, "invalid_args", "请提供要移除的标签名称（label 或 labels）。");
-    }
-    const removed: string[] = [];
-    const notFound: string[] = [];
-    let remainingLabels: string[] | undefined;
-
-    for (const labelName of labelsToRemove) {
-      const res = await ctx.auth.fetchWithAuth(
-        `${repoBase}/issues/${issueNumber}/labels/${encodeURIComponent(labelName)}`,
-        { method: "DELETE" },
-      );
-      if (res.status === 404) {
-        notFound.push(labelName);
-        continue;
-      }
-      const body = (await res.json().catch(() => null)) as unknown;
-      if (!res.ok) {
-        return ghIssueFail(req.action, `github_label_remove_${res.status}`, ctx.auth.redact(ghRespMsg(body, res.status)));
-      }
-      removed.push(labelName);
-      if (Array.isArray(body)) {
-        remainingLabels = body
-          .map((l) =>
-            isRecord(l) && typeof l.name === "string" ? l.name : typeof l === "string" ? l : "",
-          )
-          .filter(Boolean);
-      }
-    }
-    return {
-      ok: true,
-      action: req.action,
-      result: {
-        owner,
-        repo,
-        number: issueNumber,
-        removed,
-        notFound,
-        ...(remainingLabels !== undefined ? { labels: remainingLabels } : {}),
-      },
-    };
-  }
-
-  if (req.action === "github.assignees.set") {
-    let assignees: string[];
-    if (Array.isArray(req.args?.assignees)) {
-      assignees = req.args.assignees.map((a) => String(a).trim()).filter(Boolean);
-    } else if (typeof req.args?.assignee === "string") {
-      const single = req.args.assignee.trim();
-      assignees = single ? [single] : [];
-    } else {
-      return ghIssueFail(req.action, "invalid_args", "请提供 assignees 数组（传空数组 [] 可清空负责人）。");
-    }
-    const res = await ctx.auth.fetchWithAuth(`${repoBase}/issues/${issueNumber}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ assignees }),
-    });
-    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!res.ok || !body) {
-      return ghIssueFail(req.action, `github_assignees_set_${res.status}`, ctx.auth.redact(ghRespMsg(body, res.status)));
-    }
-    const returnedAssignees = Array.isArray(body.assignees)
-      ? body.assignees
-          .map((a) =>
-            isRecord(a) && typeof a.login === "string" ? a.login : typeof a === "string" ? a : "",
-          )
-          .filter(Boolean)
-      : assignees;
-    return {
-      ok: true,
-      action: req.action,
-      result: { owner, repo, number: issueNumber, assignees: returnedAssignees },
-    };
-  }
-
-  if (req.action === "reaction.add") {
-    const rawReaction = String(
-      req.args?.content ?? req.args?.reaction ?? req.args?.emoji ?? "👍",
+async function appendPrReviewCommentsToHistory(params: {
+  auth: GitHubAuthClient;
+  repoBase: string;
+  issueNumber: number;
+  safeLimit: number;
+  pushEntry: (userObj: unknown, eventId: string, body: string, createdAtRaw: unknown) => void;
+  nextSeqId: () => number;
+}): Promise<void> {
+  const { auth, repoBase, issueNumber, safeLimit, pushEntry, nextSeqId } = params;
+  try {
+    const reviewRes = await auth.fetchWithAuth(
+      `${repoBase}/pulls/${issueNumber}/comments?per_page=${safeLimit}`,
     );
-    const content = normalizeGitHubReaction(rawReaction);
-    const explicitReviewId =
-      req.args?.reviewCommentId !== undefined && req.args?.reviewCommentId !== null
-        ? String(req.args.reviewCommentId).trim().replace(/^pr_review_comment:/i, "")
-        : "";
-    const rawCommentId = String(
-      req.args?.commentId ?? req.args?.messageId ?? req.eventId ?? "",
-    ).trim();
-    const prReviewMatch = /^pr_review_comment:(\d+)$/i.exec(rawCommentId);
-    const prReviewCommentId =
-      prReviewMatch?.[1] ?? (/^\d+$/.test(explicitReviewId) ? explicitReviewId : "");
-    const issueCommentPrefixed = /^(?:issue_comment|comment):(\d+)$/i.exec(rawCommentId);
-    const issueCommentId = prReviewCommentId
-      ? ""
-      : issueCommentPrefixed
-        ? issueCommentPrefixed[1]!
-        : /^\d+$/.test(rawCommentId)
-          ? rawCommentId
-          : "";
-
-    const endpoint = prReviewCommentId
-      ? `${repoBase}/pulls/comments/${encodeURIComponent(prReviewCommentId)}/reactions`
-      : issueCommentId
-        ? `${repoBase}/issues/comments/${encodeURIComponent(issueCommentId)}/reactions`
-        : `${repoBase}/issues/${issueNumber}/reactions`;
-
-    const res = await ctx.auth.fetchWithAuth(endpoint, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ content }),
-    });
-    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!res.ok) {
-      return ghIssueFail(req.action, `github_reaction_${res.status}`, ctx.auth.redact(ghRespMsg(body, res.status)));
+    if (!reviewRes.ok) return;
+    const reviewComments = (await reviewRes.json().catch(() => null)) as unknown;
+    if (!Array.isArray(reviewComments)) return;
+    for (const item of reviewComments) {
+      if (!isRecord(item)) continue;
+      const filePath = typeof item.path === "string" ? item.path : "";
+      const line =
+        typeof item.line === "number"
+          ? item.line
+          : typeof item.original_line === "number"
+            ? item.original_line
+            : undefined;
+      const body = formatPrReviewCommentBody({
+        ...(filePath ? { path: filePath } : {}),
+        ...(line !== undefined ? { line } : {}),
+        body: typeof item.body === "string" ? item.body : "",
+        prNumber: issueNumber,
+      });
+      const eid =
+        item.id !== undefined && item.id !== null
+          ? `pr_review_comment:${String(item.id)}`
+          : `gh_pr_rev_${nextSeqId()}`;
+      pushEntry(item.user, eid, body, item.created_at);
     }
-    return {
-      ok: true,
-      action: req.action,
-      result: {
-        owner,
-        repo,
-        number: issueNumber,
-        ...(prReviewCommentId
-          ? { reviewCommentId: prReviewCommentId }
-          : issueCommentId
-            ? { commentId: issueCommentId }
-            : {}),
-        content,
-      },
-    };
+  } catch {
+    // Best-effort PR review comments merge
   }
-
-  return {
-    ok: false,
-    action: req.action,
-    errorCode: "unsupported_action",
-    errorMessage: `GitHub 平台暂不支持动作 ${req.action}`,
-  };
 }
 
 /**
@@ -484,39 +608,14 @@ export async function fetchGitHubIssuePrHistory(input: {
   }
 
   if (isPullRequest) {
-    try {
-      const reviewRes = await auth.fetchWithAuth(
-        `${repoBase}/pulls/${issueNumber}/comments?per_page=${safeLimit}`,
-      );
-      if (reviewRes.ok) {
-        const reviewComments = (await reviewRes.json().catch(() => null)) as unknown;
-        if (Array.isArray(reviewComments)) {
-          for (const item of reviewComments) {
-            if (!isRecord(item)) continue;
-            const filePath = typeof item.path === "string" ? item.path : "";
-            const line =
-              typeof item.line === "number"
-                ? item.line
-                : typeof item.original_line === "number"
-                  ? item.original_line
-                  : undefined;
-            const body = formatPrReviewCommentBody({
-              ...(filePath ? { path: filePath } : {}),
-              ...(line !== undefined ? { line } : {}),
-              body: typeof item.body === "string" ? item.body : "",
-              prNumber: issueNumber,
-            });
-            const eid =
-              item.id !== undefined && item.id !== null
-                ? `pr_review_comment:${String(item.id)}`
-                : `gh_pr_rev_${seqId}`;
-            pushEntry(item.user, eid, body, item.created_at);
-          }
-        }
-      }
-    } catch {
-      // Best-effort PR review comments merge
-    }
+    await appendPrReviewCommentsToHistory({
+      auth,
+      repoBase,
+      issueNumber,
+      safeLimit,
+      pushEntry,
+      nextSeqId: () => seqId,
+    });
   }
 
   mapped.sort((a, b) => a.createdAtMs - b.createdAtMs);

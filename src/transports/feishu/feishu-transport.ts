@@ -4,19 +4,13 @@
  * - Live probe (`tenant_access_token` + `GET /open-apis/bot/v3/info`)
  * - Persistent WebSocket long connection (via configured `gatewayUrl` or `POST /callback/ws/endpoint`)
  *   with heartbeat & half-open drop exponential backoff auto-reconnect
- * - Inbound `im.message.receive_v1` (preserving `chat_id`, `thread_id`/`root_id`, `mentions`, image/file keys)
- *   + attachment download (`GET /open-apis/im/v1/messages/:mid/resources/:key`)
- * - Outbound send (`POST /open-apis/im/v1/messages`) / reply (`POST /open-apis/im/v1/messages/:mid/reply`)
- *   + multipart image/file upload (`/open-apis/im/v1/images` & `/open-apis/im/v1/files`)
- * - Remote history (`GET /open-apis/im/v1/messages?container_id_type=chat|thread&container_id=...`)
- * - Platform actions: `feishu.card.update`, `reaction.add`
+ * - Inbound `im.message.receive_v1` + attachment download
+ * - Delegates outbound send, remote history, and platform actions to `./feishu-api.js`
  */
-import fs from "node:fs/promises";
-import path from "node:path";
+
 import type {
   WorldChatKind,
   WorldHistoryAttachment,
-  WorldHistoryMessage,
   WorldTransportStatusInfo,
 } from "../../shared/vocabulary.js";
 import {
@@ -25,7 +19,6 @@ import {
   collectCredentialSecrets,
   computeReconnectDelayMs,
   guessMimeType,
-  isAbortError,
   isRecord,
   normalizeBaseUrl,
   redactSecrets,
@@ -39,39 +32,19 @@ import {
   type WorldTransportOutboundResult,
   type WorldTransportProbeResult,
 } from "../types.js";
+import {
+  callFeishuAction,
+  fetchFeishuHistory,
+  sendFeishuMessage,
+  type FeishuApiHost,
+  type FeishuApiJsonResponse,
+} from "./feishu-api.js";
 
 const CALL_TIMEOUT_MS = 15_000;
 const TRANSFER_TIMEOUT_MS = 60_000;
 const TOKEN_REFRESH_MARGIN_SEC = 60;
 
-const FEISHU_FILE_TYPE_BY_EXT: Readonly<Record<string, string>> = {
-  opus: "opus",
-  mp4: "mp4",
-  pdf: "pdf",
-  doc: "doc",
-  docx: "doc",
-  xls: "xls",
-  xlsx: "xls",
-  ppt: "ppt",
-  pptx: "ppt",
-};
-
-function feishuFileTypeOf(fileName: string): string {
-  const dot = fileName.lastIndexOf(".");
-  if (dot < 0) return "stream";
-  return FEISHU_FILE_TYPE_BY_EXT[fileName.slice(dot + 1).toLowerCase()] ?? "stream";
-}
-
-function buildFeishuMarkdownCard(markdownText: string): Record<string, unknown> {
-  return {
-    schema: "2.0",
-    config: { wide_screen_mode: true },
-    body: {
-      elements: [{ tag: "markdown", content: markdownText }],
-    },
-  };
-}
-
+/** Live WebSocket + REST transport for a Feishu (Lark) bot account. */
 export class FeishuWorldTransport implements WorldPlatformTransport {
   readonly platform = "feishu" as const;
   readonly botId: string;
@@ -98,6 +71,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
   private awaitingPong = false;
 
   private status: WorldTransportStatusInfo;
+  private readonly apiHost: FeishuApiHost;
 
   constructor(private readonly opts: WorldTransportOptions) {
     this.botId = opts.botId;
@@ -119,6 +93,14 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
       reconnectAttempts: 0,
       apiBaseUrl: this.apiBaseUrl,
       ...(this.configuredGatewayUrl ? { gatewayUrl: this.configuredGatewayUrl } : {}),
+    };
+
+    this.apiHost = {
+      apiBaseUrl: this.apiBaseUrl,
+      secrets: this.secrets,
+      getBotOpenId: () => this.botOpenId,
+      getTenantAccessToken: (forceRefresh) => this.getTenantAccessToken(forceRefresh),
+      apiJson: (method, pathStr, body) => this.apiJson(method, pathStr, body),
     };
   }
 
@@ -189,7 +171,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     pathStr: string,
     body?: Record<string, unknown>,
     retried = false,
-  ): Promise<{ ok: boolean; status: number; code?: number; msg?: string; data?: T; raw?: Record<string, unknown> }> {
+  ): Promise<FeishuApiJsonResponse<T>> {
     const token = await this.getTenantAccessToken(retried);
     const res = await fetch(`${this.apiBaseUrl}${pathStr}`, {
       method,
@@ -229,7 +211,8 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     });
     const parsed = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     const data = isRecord(parsed?.data) ? parsed.data : {};
-    const wsUrl = typeof data.URL === "string" ? data.URL : typeof data.url === "string" ? data.url : "";
+    const wsUrl =
+      typeof data.URL === "string" ? data.URL : typeof data.url === "string" ? data.url : "";
     if (!res.ok || !wsUrl) {
       throw new Error(`获取飞书长连接地址失败 (HTTP ${res.status})`);
     }
@@ -342,13 +325,14 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     let wsUrl: string;
     try {
       await this.getTenantAccessToken();
-      // Best-effort fetch bot open_id
       const info = await this.apiJson("GET", "/open-apis/bot/v3/info").catch(() => null);
       const bot = info && isRecord(info.raw?.bot) ? info.raw.bot : {};
       if (typeof bot.open_id === "string" && bot.open_id) this.botOpenId = bot.open_id;
       const appName = typeof bot.app_name === "string" && bot.app_name ? bot.app_name : undefined;
       if (appName) {
-        this.setStatus({ identityLabel: this.botOpenId ? `${appName} (${this.botOpenId})` : appName });
+        this.setStatus({
+          identityLabel: this.botOpenId ? `${appName} (${this.botOpenId})` : appName,
+        });
       }
       wsUrl = await this.resolveGatewayUrl();
     } catch (err) {
@@ -439,6 +423,46 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     }, delayMs);
   }
 
+  private async resolveInboundAttachment(
+    message: Record<string, unknown>,
+    messageId: string,
+    messageType: string,
+    scopeKey: string,
+  ): Promise<WorldHistoryAttachment | null> {
+    if ((messageType !== "image" && messageType !== "file") || !messageId) return null;
+    let parsedContent: Record<string, unknown> = {};
+    if (typeof message.content === "string") {
+      try {
+        const p: unknown = JSON.parse(message.content);
+        if (isRecord(p)) parsedContent = p;
+      } catch {
+        // ignore
+      }
+    }
+    const key =
+      messageType === "image"
+        ? typeof parsedContent.image_key === "string"
+          ? parsedContent.image_key
+          : ""
+        : typeof parsedContent.file_key === "string"
+          ? parsedContent.file_key
+          : "";
+    if (!key) return null;
+    const retain = this.opts.mediaStager?.shouldRetainScopeMedia(scopeKey) ?? true;
+    return this.downloadAttachment({
+      scopeKey,
+      mediaId: `${messageId}:${key}`,
+      fileName:
+        typeof parsedContent.file_name === "string"
+          ? parsedContent.file_name
+          : messageType === "image"
+            ? `${key}.png`
+            : `${key}.bin`,
+      kind: messageType === "image" ? "image" : "file",
+      retain,
+    }).catch(() => null);
+  }
+
   private async handleWsMessage(socket: WebSocket, rawData: unknown): Promise<void> {
     const text =
       typeof rawData === "string"
@@ -462,7 +486,6 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
       this.awaitingPong = false;
       return;
     }
-
     if (frame.type === "ping") {
       try {
         socket.send(JSON.stringify({ type: "pong", ts: Date.now() }));
@@ -495,49 +518,16 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     const chatType = typeof message.chat_type === "string" ? message.chat_type : "group";
     const chatKind: WorldChatKind = chatType === "p2p" ? "private" : "group";
     const chatId = typeof message.chat_id === "string" ? message.chat_id : "fs_chat";
-    const threadId = typeof message.thread_id === "string" && message.thread_id ? message.thread_id : undefined;
+    const threadId =
+      typeof message.thread_id === "string" && message.thread_id ? message.thread_id : undefined;
     const messageId = typeof message.message_id === "string" ? message.message_id : "";
     const messageType = typeof message.message_type === "string" ? message.message_type : "text";
     const scopeKey = threadId
       ? `feishu/${this.botId}/${chatKind}/${chatId}/thread/${threadId}`
       : `feishu/${this.botId}/${chatKind}/${chatId}`;
 
-    const attachments: WorldHistoryAttachment[] = [];
-    const retain = this.opts.mediaStager?.shouldRetainScopeMedia(scopeKey) ?? true;
-    if ((messageType === "image" || messageType === "file") && messageId) {
-      let parsedContent: Record<string, unknown> = {};
-      if (typeof message.content === "string") {
-        try {
-          const p: unknown = JSON.parse(message.content);
-          if (isRecord(p)) parsedContent = p;
-        } catch {
-          // ignore
-        }
-      }
-      const key =
-        messageType === "image"
-          ? typeof parsedContent.image_key === "string"
-            ? parsedContent.image_key
-            : ""
-          : typeof parsedContent.file_key === "string"
-            ? parsedContent.file_key
-            : "";
-      if (key) {
-        const staged = await this.downloadAttachment({
-          scopeKey,
-          mediaId: `${messageId}:${key}`,
-          fileName:
-            typeof parsedContent.file_name === "string"
-              ? parsedContent.file_name
-              : messageType === "image"
-                ? `${key}.png`
-                : `${key}.bin`,
-          kind: messageType === "image" ? "image" : "file",
-          retain,
-        }).catch(() => null);
-        if (staged) attachments.push(staged);
-      }
-    }
+    const staged = await this.resolveInboundAttachment(message, messageId, messageType, scopeKey);
+    const attachments = staged ? [staged] : [];
 
     await this.opts.callbacks.onInbound({
       platform: "feishu",
@@ -610,156 +600,8 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     };
   }
 
-  private async uploadImage(bytes: Buffer, fileName: string, mimeType: string): Promise<string> {
-    const token = await this.getTenantAccessToken();
-    const form = new FormData();
-    form.append("image_type", "message");
-    form.append("image", new Blob([new Uint8Array(bytes)], { type: mimeType }), fileName);
-    const res = await fetch(`${this.apiBaseUrl}/open-apis/im/v1/images`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}` },
-      body: form,
-      signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
-    });
-    const parsed = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    const data = isRecord(parsed?.data) ? parsed.data : {};
-    const imageKey = typeof data.image_key === "string" ? data.image_key : "";
-    if (!res.ok || !imageKey) {
-      throw new Error(`飞书图片上传失败 (HTTP ${res.status})`);
-    }
-    return imageKey;
-  }
-
-  private async uploadFile(bytes: Buffer, fileName: string, mimeType: string): Promise<string> {
-    const token = await this.getTenantAccessToken();
-    const form = new FormData();
-    form.append("file_type", feishuFileTypeOf(fileName));
-    form.append("file_name", fileName);
-    form.append("file", new Blob([new Uint8Array(bytes)], { type: mimeType }), fileName);
-    const res = await fetch(`${this.apiBaseUrl}/open-apis/im/v1/files`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}` },
-      body: form,
-      signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
-    });
-    const parsed = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    const data = isRecord(parsed?.data) ? parsed.data : {};
-    const fileKey = typeof data.file_key === "string" ? data.file_key : "";
-    if (!res.ok || !fileKey) {
-      throw new Error(`飞书文件上传失败 (HTTP ${res.status})`);
-    }
-    return fileKey;
-  }
-
-  private async sendFeishuPayload(
-    req: WorldTransportOutboundRequest,
-    msgType: "text" | "interactive" | "image" | "file",
-    content: Record<string, unknown>,
-  ): Promise<{ ok: boolean; status: number; messageId?: string; errorMessage?: string }> {
-    const isReply = req.mode === "reply" && Boolean(req.replyToMessageId);
-    const res = isReply
-      ? await this.apiJson<{ message_id?: string }>(
-          "POST",
-          `/open-apis/im/v1/messages/${encodeURIComponent(req.replyToMessageId!)}/reply`,
-          {
-            msg_type: msgType,
-            content: JSON.stringify(content),
-            ...(req.threadId ? { reply_in_thread: true } : {}),
-          },
-        )
-      : await this.apiJson<{ message_id?: string }>(
-          "POST",
-          "/open-apis/im/v1/messages?receive_id_type=chat_id",
-          {
-            receive_id: req.chatId,
-            msg_type: msgType,
-            content: JSON.stringify(content),
-          },
-        );
-    if (!res.ok) {
-      return {
-        ok: false,
-        status: res.status,
-        errorMessage: redactSecrets(res.msg ?? `飞书消息发送失败 (HTTP ${res.status})`, this.secrets),
-      };
-    }
-    return {
-      ok: true,
-      status: res.status,
-      ...(typeof res.data?.message_id === "string" ? { messageId: res.data.message_id } : {}),
-    };
-  }
-
   async sendMessage(req: WorldTransportOutboundRequest): Promise<WorldTransportOutboundResult> {
-    const sentAttachments: WorldHistoryAttachment[] = [];
-    let lastMessageId: string | undefined;
-
-    try {
-      if (req.attachments && req.attachments.length > 0) {
-        for (const att of req.attachments) {
-          const bytes = await fs.readFile(att.filePath);
-          const fileName = sanitizeFileName(att.fileName ?? path.basename(att.filePath), "upload.bin");
-          const mimeType = att.mimeType ?? guessMimeType(fileName, att.kind);
-          if (att.kind === "image") {
-            const imageKey = await this.uploadImage(bytes, fileName, mimeType);
-            const sent = await this.sendFeishuPayload(req, "image", { image_key: imageKey });
-            if (!sent.ok) {
-              return { ok: false, errorCode: `feishu_send_${sent.status}`, errorMessage: sent.errorMessage };
-            }
-            if (sent.messageId) lastMessageId = sent.messageId;
-            sentAttachments.push({
-              kind: "image",
-              label: fileName,
-              fileName,
-              mimeType,
-              sizeBytes: bytes.length,
-              mediaId: imageKey,
-            });
-          } else {
-            const fileKey = await this.uploadFile(bytes, fileName, mimeType);
-            const sent = await this.sendFeishuPayload(req, "file", { file_key: fileKey });
-            if (!sent.ok) {
-              return { ok: false, errorCode: `feishu_send_${sent.status}`, errorMessage: sent.errorMessage };
-            }
-            if (sent.messageId) lastMessageId = sent.messageId;
-            sentAttachments.push({
-              kind: att.kind,
-              label: fileName,
-              fileName,
-              mimeType,
-              sizeBytes: bytes.length,
-              mediaId: fileKey,
-            });
-          }
-        }
-      }
-
-      if (req.text.trim() !== "") {
-        const useCard = req.markdown === true;
-        const sent = await this.sendFeishuPayload(
-          req,
-          useCard ? "interactive" : "text",
-          useCard ? buildFeishuMarkdownCard(req.text) : { text: req.text },
-        );
-        if (!sent.ok) {
-          return { ok: false, errorCode: `feishu_send_${sent.status}`, errorMessage: sent.errorMessage };
-        }
-        if (sent.messageId) lastMessageId = sent.messageId;
-      }
-
-      return {
-        ok: true,
-        ...(lastMessageId ? { remoteMessageId: lastMessageId } : {}),
-        ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}),
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        errorCode: isAbortError(err) ? "transport_timeout" : "transport_error",
-        errorMessage: sanitizeErrorText(err, this.secrets),
-        uncertain: isAbortError(err),
-      };
-    }
+    return sendFeishuMessage(this.apiHost, req);
   }
 
   async fetchHistory(req: {
@@ -769,73 +611,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     threadId?: string;
     limit: number;
   }): Promise<WorldTransportHistoryResult> {
-    const pageSize = Math.max(1, Math.min(50, Math.floor(req.limit || 20)));
-    const containerType = req.threadId ? "thread" : "chat";
-    const containerId = req.threadId ?? req.chatId;
-    try {
-      const res = await this.apiJson<{ items?: unknown[] }>(
-        "GET",
-        `/open-apis/im/v1/messages?container_id_type=${containerType}&container_id=${encodeURIComponent(containerId)}&sort_type=ByCreateTimeDesc&page_size=${pageSize}`,
-      );
-      if (!res.ok) {
-        return {
-          ok: false,
-          supported: true,
-          source: "none",
-          messages: [],
-          errorCode: `feishu_history_${res.code ?? res.status}`,
-          notice: redactSecrets(res.msg ?? `拉取飞书远端历史失败 (HTTP ${res.status})`, this.secrets),
-        };
-      }
-      const rawItems = Array.isArray(res.data?.items) ? res.data.items : [];
-      const mapped: WorldHistoryMessage[] = [];
-      let seqId = 1;
-      for (const item of rawItems) {
-        if (!isRecord(item)) continue;
-        const messageId = typeof item.message_id === "string" ? item.message_id : `fs_hist_${seqId}`;
-        const sender = isRecord(item.sender) ? item.sender : {};
-        const senderId = typeof sender.id === "string" ? sender.id : "fs_user";
-        const senderType = typeof sender.sender_type === "string" ? sender.sender_type : "user";
-        const bodyObj = isRecord(item.body) ? item.body : {};
-        const rawContent = typeof bodyObj.content === "string" ? bodyObj.content : "";
-        let text = rawContent;
-        try {
-          const parsed: unknown = JSON.parse(rawContent);
-          if (isRecord(parsed) && typeof parsed.text === "string") {
-            text = parsed.text;
-          }
-        } catch {
-          // keep raw text
-        }
-        const createTimeMs = Number(item.create_time);
-        mapped.push({
-          id: seqId++,
-          scopeKey: req.scopeKey,
-          eventId: messageId,
-          platform: "feishu",
-          senderId,
-          direction: senderType === "app" || (this.botOpenId !== null && senderId === this.botOpenId) ? "outbound" : "inbound",
-          body: text,
-          createdAtMs: Number.isFinite(createTimeMs) && createTimeMs > 0 ? createTimeMs : Date.now(),
-        });
-      }
-      mapped.sort((a, b) => a.createdAtMs - b.createdAtMs);
-      return {
-        ok: true,
-        supported: true,
-        source: "remote",
-        messages: mapped,
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        supported: true,
-        source: "none",
-        messages: [],
-        errorCode: "transport_error",
-        notice: sanitizeErrorText(err, this.secrets),
-      };
-    }
+    return fetchFeishuHistory(this.apiHost, req);
   }
 
   async callAction(req: {
@@ -847,84 +623,6 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     args?: Record<string, unknown>;
     eventId?: string;
   }): Promise<WorldTransportActionResult> {
-    try {
-      if (req.action === "feishu.card.update") {
-        const messageId = String(req.args?.messageId ?? req.eventId ?? "").trim();
-        if (!messageId) {
-          return {
-            ok: false,
-            action: req.action,
-            errorCode: "missing_message_id",
-            errorMessage: "缺少待更新的飞书卡片消息 ID。",
-          };
-        }
-        const card = isRecord(req.args?.card)
-          ? req.args.card
-          : buildFeishuMarkdownCard(String(req.args?.markdown ?? req.args?.text ?? "已更新"));
-        const res = await this.apiJson<Record<string, unknown>>(
-          "PATCH",
-          `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`,
-          { content: JSON.stringify(card) },
-        );
-        if (!res.ok) {
-          return {
-            ok: false,
-            action: req.action,
-            errorCode: `feishu_card_${res.code ?? res.status}`,
-            errorMessage: redactSecrets(res.msg ?? `飞书卡片更新失败 (HTTP ${res.status})`, this.secrets),
-          };
-        }
-        return {
-          ok: true,
-          action: req.action,
-          result: { messageId, ...(res.data ?? {}) },
-        };
-      }
-
-      if (req.action === "reaction.add") {
-        const messageId = String(req.args?.messageId ?? req.eventId ?? "").trim();
-        const emojiType = String(req.args?.emojiType ?? req.args?.emoji ?? "THUMBSUP").trim();
-        if (!messageId) {
-          return {
-            ok: false,
-            action: req.action,
-            errorCode: "missing_message_id",
-            errorMessage: "缺少目标消息 ID，无法添加飞书表情回应。",
-          };
-        }
-        const res = await this.apiJson<Record<string, unknown>>(
-          "POST",
-          `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions`,
-          { reaction_type: { emoji_type: emojiType } },
-        );
-        if (!res.ok) {
-          return {
-            ok: false,
-            action: req.action,
-            errorCode: `feishu_reaction_${res.code ?? res.status}`,
-            errorMessage: redactSecrets(res.msg ?? `飞书表情回应失败 (HTTP ${res.status})`, this.secrets),
-          };
-        }
-        return {
-          ok: true,
-          action: req.action,
-          result: { messageId, emojiType, ...(res.data ?? {}) },
-        };
-      }
-
-      return {
-        ok: false,
-        action: req.action,
-        errorCode: "unsupported_action",
-        errorMessage: `飞书平台暂不支持动作 ${req.action}`,
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        action: req.action,
-        errorCode: "transport_error",
-        errorMessage: sanitizeErrorText(err, this.secrets),
-      };
-    }
+    return callFeishuAction(this.apiHost, req);
   }
 }

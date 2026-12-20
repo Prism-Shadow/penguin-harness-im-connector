@@ -360,6 +360,63 @@ export class WeChatWorldTransport implements WorldPlatformTransport {
     }
   }
 
+  private async collectInboundItem(
+    item: Record<string, unknown>,
+    scopeKey: string,
+    retain: boolean,
+    textParts: string[],
+    attachments: WorldHistoryAttachment[],
+  ): Promise<void> {
+    if (item.type === ITEM_TEXT && isRecord(item.text_item) && typeof item.text_item.text === "string") {
+      textParts.push(item.text_item.text);
+      return;
+    }
+    if (item.type === ITEM_VOICE && isRecord(item.voice_item) && typeof item.voice_item.text === "string") {
+      textParts.push(item.voice_item.text);
+      return;
+    }
+    if (item.type === ITEM_IMAGE && isRecord(item.image_item)) {
+      const media = isRecord(item.image_item.media) ? item.image_item.media : {};
+      const url = typeof media.full_url === "string" ? media.full_url : undefined;
+      if (!url) return;
+      const aesKey =
+        typeof item.image_item.aeskey === "string"
+          ? item.image_item.aeskey
+          : typeof media.aes_key === "string"
+            ? media.aes_key
+            : undefined;
+      const staged = await this.downloadWeChatMedia({
+        scopeKey,
+        url,
+        aesKey,
+        fileName: "wechat_image.png",
+        kind: "image",
+        retain,
+      }).catch(() => null);
+      if (staged) attachments.push(staged);
+      return;
+    }
+    if (item.type === ITEM_FILE && isRecord(item.file_item)) {
+      const media = isRecord(item.file_item.media) ? item.file_item.media : {};
+      const url = typeof media.full_url === "string" ? media.full_url : undefined;
+      if (!url) return;
+      const aesKey = typeof media.aes_key === "string" ? media.aes_key : undefined;
+      const fileName =
+        typeof item.file_item.file_name === "string" && item.file_item.file_name
+          ? item.file_item.file_name
+          : "wechat_file.bin";
+      const staged = await this.downloadWeChatMedia({
+        scopeKey,
+        url,
+        aesKey,
+        fileName,
+        kind: "file",
+        retain,
+      }).catch(() => null);
+      if (staged) attachments.push(staged);
+    }
+  }
+
   private async dispatchInboundMessage(msg: Record<string, unknown>): Promise<void> {
     if (msg.message_type === MESSAGE_TYPE_BOT) return;
     const fromUserId = typeof msg.from_user_id === "string" ? msg.from_user_id.trim() : "";
@@ -382,50 +439,7 @@ export class WeChatWorldTransport implements WorldPlatformTransport {
 
     for (const item of items) {
       if (!isRecord(item)) continue;
-      if (item.type === ITEM_TEXT && isRecord(item.text_item) && typeof item.text_item.text === "string") {
-        textParts.push(item.text_item.text);
-      } else if (item.type === ITEM_VOICE && isRecord(item.voice_item) && typeof item.voice_item.text === "string") {
-        textParts.push(item.voice_item.text);
-      } else if (item.type === ITEM_IMAGE && isRecord(item.image_item)) {
-        const media = isRecord(item.image_item.media) ? item.image_item.media : {};
-        const url = typeof media.full_url === "string" ? media.full_url : undefined;
-        const aesKey =
-          typeof item.image_item.aeskey === "string"
-            ? item.image_item.aeskey
-            : typeof media.aes_key === "string"
-              ? media.aes_key
-              : undefined;
-        if (url) {
-          const staged = await this.downloadWeChatMedia({
-            scopeKey,
-            url,
-            aesKey,
-            fileName: "wechat_image.png",
-            kind: "image",
-            retain,
-          }).catch(() => null);
-          if (staged) attachments.push(staged);
-        }
-      } else if (item.type === ITEM_FILE && isRecord(item.file_item)) {
-        const media = isRecord(item.file_item.media) ? item.file_item.media : {};
-        const url = typeof media.full_url === "string" ? media.full_url : undefined;
-        const aesKey = typeof media.aes_key === "string" ? media.aes_key : undefined;
-        const fileName =
-          typeof item.file_item.file_name === "string" && item.file_item.file_name
-            ? item.file_item.file_name
-            : "wechat_file.bin";
-        if (url) {
-          const staged = await this.downloadWeChatMedia({
-            scopeKey,
-            url,
-            aesKey,
-            fileName,
-            kind: "file",
-            retain,
-          }).catch(() => null);
-          if (staged) attachments.push(staged);
-        }
-      }
+      await this.collectInboundItem(item, scopeKey, retain, textParts, attachments);
     }
 
     const messageId =

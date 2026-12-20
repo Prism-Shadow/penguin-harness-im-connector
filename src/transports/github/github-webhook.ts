@@ -135,6 +135,386 @@ function extractAuthorInfo(user: unknown): { authorLogin: string; authorId: stri
   return { authorLogin, authorId };
 }
 
+interface WebhookNormalizeContext {
+  eventName: string;
+  action: string;
+  owner: string;
+  repo: string;
+  payload: Record<string, unknown>;
+  botId: string;
+  botLogin?: string;
+  botLoginSlug?: string;
+  deliveryId?: string;
+}
+
+function normalizeIssueCommentWebhook(ctx: WebhookNormalizeContext): GitHubWebhookNormalizeResult {
+  const { eventName, action, owner, repo, payload, botId, botLogin, botLoginSlug, deliveryId } = ctx;
+  if (action && action !== "created") {
+    return { kind: "ignored", reason: `ignored_action:issue_comment:${action}` };
+  }
+  const comment = isRecord(payload.comment) ? payload.comment : null;
+  const issue = isRecord(payload.issue) ? payload.issue : null;
+  const issueNumber = parseIssueNumber(issue?.number);
+  if (!comment || !issue || !issueNumber) {
+    return { kind: "ignored", reason: "invalid_issue_comment_payload" };
+  }
+  const actor = comment.user ?? payload.sender;
+  if (isWebhookBotOrSelfUser(actor, botLogin)) {
+    return { kind: "ignored", reason: "bot_self_event" };
+  }
+  const { authorLogin, authorId } = extractAuthorInfo(actor);
+  const isPullRequest = Boolean(issue.pull_request);
+  const resourceKind: WorldGitHubResourceKind = isPullRequest ? "pr" : "issue";
+  const bodyText = typeof comment.body === "string" ? comment.body : "";
+  const commentId =
+    comment.id !== undefined && comment.id !== null
+      ? String(comment.id)
+      : (deliveryId ?? `wh_ic_${Date.now()}`);
+  return {
+    kind: "inbound",
+    payload: {
+      platform: "github",
+      botId,
+      scopeKey: buildGitHubScopeKey({ botId, owner, repo, resourceKind, number: issueNumber }),
+      chatLabel: `${owner}/${repo}`,
+      frame: {
+        owner,
+        repo,
+        number: issueNumber,
+        resourceKind,
+        isPullRequest,
+        issueTitle: typeof issue.title === "string" ? issue.title : "",
+        commentId,
+        authorLogin,
+        authorId,
+        body: bodyText,
+        mentioned: detectGitHubMention(bodyText, botLoginSlug),
+        url: typeof comment.html_url === "string" ? comment.html_url : "",
+        createdAt:
+          typeof comment.created_at === "string" ? comment.created_at : new Date().toISOString(),
+        webhookEvent: eventName,
+        ...(deliveryId ? { deliveryId } : {}),
+      },
+    },
+  };
+}
+
+function normalizeIssuesWebhook(ctx: WebhookNormalizeContext): GitHubWebhookNormalizeResult {
+  const { eventName, action, owner, repo, payload, botId, botLogin, botLoginSlug, deliveryId } = ctx;
+  if (action && action !== "opened" && action !== "reopened") {
+    return { kind: "ignored", reason: `ignored_action:issues:${action}` };
+  }
+  const issue = isRecord(payload.issue) ? payload.issue : null;
+  const issueNumber = parseIssueNumber(issue?.number);
+  if (!issue || !issueNumber) {
+    return { kind: "ignored", reason: "invalid_issues_payload" };
+  }
+  const actor = issue.user ?? payload.sender;
+  if (isWebhookBotOrSelfUser(actor, botLogin)) {
+    return { kind: "ignored", reason: "bot_self_event" };
+  }
+  const { authorLogin, authorId } = extractAuthorInfo(actor);
+  const title = typeof issue.title === "string" ? issue.title : "";
+  const rawBody = typeof issue.body === "string" ? issue.body : "";
+  const issueId =
+    issue.id !== undefined && issue.id !== null ? String(issue.id) : `num_${issueNumber}`;
+  return {
+    kind: "inbound",
+    payload: {
+      platform: "github",
+      botId,
+      scopeKey: buildGitHubScopeKey({
+        botId,
+        owner,
+        repo,
+        resourceKind: "issue",
+        number: issueNumber,
+      }),
+      chatLabel: `${owner}/${repo}`,
+      frame: {
+        owner,
+        repo,
+        number: issueNumber,
+        resourceKind: "issue",
+        isPullRequest: false,
+        issueTitle: title,
+        commentId: `issue_${issueId}`,
+        authorLogin,
+        authorId,
+        body: rawBody || title,
+        mentioned: detectGitHubMention(`${title}\n${rawBody}`, botLoginSlug),
+        url: typeof issue.html_url === "string" ? issue.html_url : "",
+        createdAt:
+          typeof issue.created_at === "string" ? issue.created_at : new Date().toISOString(),
+        webhookEvent: eventName,
+        ...(deliveryId ? { deliveryId } : {}),
+      },
+    },
+  };
+}
+
+function normalizePullRequestWebhook(ctx: WebhookNormalizeContext): GitHubWebhookNormalizeResult {
+  const { eventName, action, owner, repo, payload, botId, botLogin, botLoginSlug, deliveryId } = ctx;
+  if (action && action !== "opened" && action !== "reopened" && action !== "ready_for_review") {
+    return { kind: "ignored", reason: `ignored_action:pull_request:${action}` };
+  }
+  const pr = isRecord(payload.pull_request) ? payload.pull_request : null;
+  const prNumber = parseIssueNumber(pr?.number ?? payload.number);
+  if (!pr || !prNumber) {
+    return { kind: "ignored", reason: "invalid_pull_request_payload" };
+  }
+  const actor = pr.user ?? payload.sender;
+  if (isWebhookBotOrSelfUser(actor, botLogin)) {
+    return { kind: "ignored", reason: "bot_self_event" };
+  }
+  const { authorLogin, authorId } = extractAuthorInfo(actor);
+  const title = typeof pr.title === "string" ? pr.title : "";
+  const rawBody = typeof pr.body === "string" ? pr.body : "";
+  const prId = pr.id !== undefined && pr.id !== null ? String(pr.id) : `num_${prNumber}`;
+  return {
+    kind: "inbound",
+    payload: {
+      platform: "github",
+      botId,
+      scopeKey: buildGitHubScopeKey({ botId, owner, repo, resourceKind: "pr", number: prNumber }),
+      chatLabel: `${owner}/${repo}`,
+      frame: {
+        owner,
+        repo,
+        number: prNumber,
+        prNumber,
+        resourceKind: "pr",
+        isPullRequest: true,
+        issueTitle: title,
+        commentId: `pr_${prId}`,
+        authorLogin,
+        authorId,
+        body: rawBody || title,
+        mentioned: detectGitHubMention(`${title}\n${rawBody}`, botLoginSlug),
+        url: typeof pr.html_url === "string" ? pr.html_url : "",
+        createdAt: typeof pr.created_at === "string" ? pr.created_at : new Date().toISOString(),
+        webhookEvent: eventName,
+        ...(deliveryId ? { deliveryId } : {}),
+      },
+    },
+  };
+}
+
+function normalizePrReviewCommentWebhook(
+  ctx: WebhookNormalizeContext,
+): GitHubWebhookNormalizeResult {
+  const { eventName, action, owner, repo, payload, botId, botLogin, botLoginSlug, deliveryId } = ctx;
+  if (action && action !== "created") {
+    return { kind: "ignored", reason: `ignored_action:pull_request_review_comment:${action}` };
+  }
+  const comment = isRecord(payload.comment) ? payload.comment : null;
+  const pr = isRecord(payload.pull_request) ? payload.pull_request : null;
+  const prNumber = parseIssueNumber(pr?.number ?? payload.number);
+  if (!comment || !prNumber) {
+    return { kind: "ignored", reason: "invalid_pr_review_comment_payload" };
+  }
+  const actor = comment.user ?? payload.sender;
+  if (isWebhookBotOrSelfUser(actor, botLogin)) {
+    return { kind: "ignored", reason: "bot_self_event" };
+  }
+  const { authorLogin, authorId } = extractAuthorInfo(actor);
+  const reviewCommentId =
+    comment.id !== undefined && comment.id !== null
+      ? String(comment.id)
+      : (deliveryId ?? `wh_prc_${Date.now()}`);
+  const filePath = typeof comment.path === "string" ? comment.path : "";
+  const line =
+    typeof comment.line === "number"
+      ? comment.line
+      : typeof comment.original_line === "number"
+        ? comment.original_line
+        : undefined;
+  const rawDiffHunk = typeof comment.diff_hunk === "string" ? comment.diff_hunk : "";
+  const diffHunk =
+    rawDiffHunk.length > GITHUB_MAX_DIFF_HUNK_CHARS
+      ? `${rawDiffHunk.slice(0, GITHUB_MAX_DIFF_HUNK_CHARS)}…`
+      : rawDiffHunk;
+  const rawBody = typeof comment.body === "string" ? comment.body : "";
+  const formattedText = formatPrReviewCommentBody({
+    ...(filePath ? { path: filePath } : {}),
+    ...(line !== undefined ? { line } : {}),
+    ...(diffHunk ? { diffHunk } : {}),
+    body: rawBody,
+    prNumber,
+  });
+  return {
+    kind: "inbound",
+    payload: {
+      platform: "github",
+      botId,
+      scopeKey: buildGitHubScopeKey({ botId, owner, repo, resourceKind: "pr", number: prNumber }),
+      chatLabel: `${owner}/${repo}`,
+      frame: {
+        owner,
+        repo,
+        number: prNumber,
+        prNumber,
+        resourceKind: "pr",
+        isPullRequest: true,
+        isReviewComment: true,
+        issueTitle: typeof pr?.title === "string" ? pr.title : "",
+        commentId: `pr_review_comment:${reviewCommentId}`,
+        reviewCommentId,
+        path: filePath,
+        ...(line !== undefined ? { line } : {}),
+        ...(diffHunk ? { diffHunk } : {}),
+        authorLogin,
+        authorId,
+        body: formattedText,
+        text: formattedText,
+        rawBody,
+        mentioned: detectGitHubMention(rawBody, botLoginSlug),
+        url: typeof comment.html_url === "string" ? comment.html_url : "",
+        createdAt:
+          typeof comment.created_at === "string" ? comment.created_at : new Date().toISOString(),
+        webhookEvent: eventName,
+        ...(deliveryId ? { deliveryId } : {}),
+      },
+    },
+  };
+}
+
+function normalizeDiscussionWebhook(ctx: WebhookNormalizeContext): GitHubWebhookNormalizeResult {
+  const { eventName, action, owner, repo, payload, botId, botLogin, botLoginSlug, deliveryId } = ctx;
+  if (action && action !== "created") {
+    return { kind: "ignored", reason: `ignored_action:discussion:${action}` };
+  }
+  const disc = isRecord(payload.discussion) ? payload.discussion : null;
+  const num = parseIssueNumber(disc?.number);
+  if (!disc || !num) {
+    return { kind: "ignored", reason: "invalid_discussion_payload" };
+  }
+  const actor = disc.user ?? disc.author ?? payload.sender;
+  if (isWebhookBotOrSelfUser(actor, botLogin)) {
+    return { kind: "ignored", reason: "bot_self_event" };
+  }
+  const { authorLogin, authorId } = extractAuthorInfo(actor);
+  const discId =
+    typeof disc.node_id === "string" && disc.node_id.trim()
+      ? disc.node_id.trim()
+      : disc.id !== undefined && disc.id !== null
+        ? String(disc.id)
+        : `discussion_${num}`;
+  const title = typeof disc.title === "string" ? disc.title : "";
+  const rawBody = typeof disc.body === "string" ? disc.body : "";
+  const combinedBody = rawBody || title;
+  return {
+    kind: "inbound",
+    payload: {
+      platform: "github",
+      botId,
+      scopeKey: buildGitHubScopeKey({
+        botId,
+        owner,
+        repo,
+        resourceKind: "discussion",
+        number: num,
+      }),
+      chatLabel: `${owner}/${repo}`,
+      frame: {
+        owner,
+        repo,
+        number: num,
+        discussionNumber: num,
+        discussionId: discId,
+        resourceKind: "discussion",
+        isPullRequest: false,
+        isDiscussion: true,
+        issueTitle: title,
+        title,
+        commentId: discId,
+        authorLogin,
+        authorId,
+        body: combinedBody,
+        text: combinedBody,
+        mentioned: detectGitHubMention(`${title}\n${rawBody}`, botLoginSlug),
+        url: typeof disc.html_url === "string" ? disc.html_url : "",
+        createdAt: typeof disc.created_at === "string" ? disc.created_at : new Date().toISOString(),
+        webhookEvent: eventName,
+        ...(deliveryId ? { deliveryId } : {}),
+      },
+    },
+  };
+}
+
+function normalizeDiscussionCommentWebhook(
+  ctx: WebhookNormalizeContext,
+): GitHubWebhookNormalizeResult {
+  const { eventName, action, owner, repo, payload, botId, botLogin, botLoginSlug, deliveryId } = ctx;
+  if (action && action !== "created") {
+    return { kind: "ignored", reason: `ignored_action:discussion_comment:${action}` };
+  }
+  const disc = isRecord(payload.discussion) ? payload.discussion : null;
+  const comment = isRecord(payload.comment) ? payload.comment : null;
+  const num = parseIssueNumber(disc?.number);
+  if (!disc || !comment || !num) {
+    return { kind: "ignored", reason: "invalid_discussion_comment_payload" };
+  }
+  const actor = comment.user ?? comment.author ?? payload.sender;
+  if (isWebhookBotOrSelfUser(actor, botLogin)) {
+    return { kind: "ignored", reason: "bot_self_event" };
+  }
+  const { authorLogin, authorId } = extractAuthorInfo(actor);
+  const discId =
+    typeof disc.node_id === "string" && disc.node_id.trim()
+      ? disc.node_id.trim()
+      : disc.id !== undefined && disc.id !== null
+        ? String(disc.id)
+        : `discussion_${num}`;
+  const commentNodeId =
+    typeof comment.node_id === "string" && comment.node_id.trim()
+      ? comment.node_id.trim()
+      : comment.id !== undefined && comment.id !== null
+        ? String(comment.id)
+        : (deliveryId ?? `wh_dc_${Date.now()}`);
+  const title = typeof disc.title === "string" ? disc.title : "";
+  const bodyText = typeof comment.body === "string" ? comment.body : "";
+  return {
+    kind: "inbound",
+    payload: {
+      platform: "github",
+      botId,
+      scopeKey: buildGitHubScopeKey({
+        botId,
+        owner,
+        repo,
+        resourceKind: "discussion",
+        number: num,
+      }),
+      chatLabel: `${owner}/${repo}`,
+      frame: {
+        owner,
+        repo,
+        number: num,
+        discussionNumber: num,
+        discussionId: discId,
+        discussionCommentId: commentNodeId,
+        resourceKind: "discussion",
+        isPullRequest: false,
+        isDiscussion: true,
+        issueTitle: title,
+        title,
+        commentId: commentNodeId,
+        authorLogin,
+        authorId,
+        body: bodyText,
+        text: bodyText,
+        mentioned: detectGitHubMention(bodyText, botLoginSlug),
+        url: typeof comment.html_url === "string" ? comment.html_url : "",
+        createdAt:
+          typeof comment.created_at === "string" ? comment.created_at : new Date().toISOString(),
+        webhookEvent: eventName,
+        ...(deliveryId ? { deliveryId } : {}),
+      },
+    },
+  };
+}
+
 /**
  * Normalizes a real GitHub Webhook event payload into a canonical `WorldTransportInboundPayload`
  * (or `ping` / `ignored`), filtering bot self-events to prevent loops and preserving
@@ -150,7 +530,6 @@ export function normalizeGitHubWebhookEvent(args: {
   const eventName = args.eventName.trim().toLowerCase();
   const payload = args.payload;
   const action = typeof payload.action === "string" ? payload.action.trim().toLowerCase() : "";
-  const botLoginSlug = args.botLogin?.trim().replace(/\[bot\]$/i, "") || undefined;
 
   if (eventName === "ping") {
     const zen = typeof payload.zen === "string" ? payload.zen : undefined;
@@ -166,392 +545,33 @@ export function normalizeGitHubWebhookEvent(args: {
   if (!repoInfo) {
     return { kind: "ignored", reason: "missing_repository" };
   }
-  const { owner, repo } = repoInfo;
 
-  if (eventName === "issue_comment") {
-    if (action && action !== "created") {
-      return { kind: "ignored", reason: `ignored_action:issue_comment:${action}` };
-    }
-    const comment = isRecord(payload.comment) ? payload.comment : null;
-    const issue = isRecord(payload.issue) ? payload.issue : null;
-    const issueNumber = parseIssueNumber(issue?.number);
-    if (!comment || !issue || !issueNumber) {
-      return { kind: "ignored", reason: "invalid_issue_comment_payload" };
-    }
-    const actor = comment.user ?? payload.sender;
-    if (isWebhookBotOrSelfUser(actor, args.botLogin)) {
-      return { kind: "ignored", reason: "bot_self_event" };
-    }
-    const { authorLogin, authorId } = extractAuthorInfo(actor);
-    const isPullRequest = Boolean(issue.pull_request);
-    const resourceKind: WorldGitHubResourceKind = isPullRequest ? "pr" : "issue";
-    const bodyText = typeof comment.body === "string" ? comment.body : "";
-    const commentId =
-      comment.id !== undefined && comment.id !== null
-        ? String(comment.id)
-        : (args.deliveryId ?? `wh_ic_${Date.now()}`);
-    const scopeKey = buildGitHubScopeKey({
-      botId: args.botId,
-      owner,
-      repo,
-      resourceKind,
-      number: issueNumber,
-    });
-    return {
-      kind: "inbound",
-      payload: {
-        platform: "github",
-        botId: args.botId,
-        scopeKey,
-        chatLabel: `${owner}/${repo}`,
-        frame: {
-          owner,
-          repo,
-          number: issueNumber,
-          resourceKind,
-          isPullRequest,
-          issueTitle: typeof issue.title === "string" ? issue.title : "",
-          commentId,
-          authorLogin,
-          authorId,
-          body: bodyText,
-          mentioned: detectGitHubMention(bodyText, botLoginSlug),
-          url: typeof comment.html_url === "string" ? comment.html_url : "",
-          createdAt:
-            typeof comment.created_at === "string" ? comment.created_at : new Date().toISOString(),
-          webhookEvent: eventName,
-          ...(args.deliveryId ? { deliveryId: args.deliveryId } : {}),
-        },
-      },
-    };
+  const ctx: WebhookNormalizeContext = {
+    eventName,
+    action,
+    owner: repoInfo.owner,
+    repo: repoInfo.repo,
+    payload,
+    botId: args.botId,
+    botLogin: args.botLogin,
+    botLoginSlug: args.botLogin?.trim().replace(/\[bot\]$/i, "") || undefined,
+    deliveryId: args.deliveryId,
+  };
+
+  switch (eventName) {
+    case "issue_comment":
+      return normalizeIssueCommentWebhook(ctx);
+    case "issues":
+      return normalizeIssuesWebhook(ctx);
+    case "pull_request":
+      return normalizePullRequestWebhook(ctx);
+    case "pull_request_review_comment":
+      return normalizePrReviewCommentWebhook(ctx);
+    case "discussion":
+      return normalizeDiscussionWebhook(ctx);
+    case "discussion_comment":
+      return normalizeDiscussionCommentWebhook(ctx);
+    default:
+      return { kind: "ignored", reason: `unsupported_event:${eventName}` };
   }
-
-  if (eventName === "issues") {
-    if (action && action !== "opened" && action !== "reopened") {
-      return { kind: "ignored", reason: `ignored_action:issues:${action}` };
-    }
-    const issue = isRecord(payload.issue) ? payload.issue : null;
-    const issueNumber = parseIssueNumber(issue?.number);
-    if (!issue || !issueNumber) {
-      return { kind: "ignored", reason: "invalid_issues_payload" };
-    }
-    const actor = issue.user ?? payload.sender;
-    if (isWebhookBotOrSelfUser(actor, args.botLogin)) {
-      return { kind: "ignored", reason: "bot_self_event" };
-    }
-    const { authorLogin, authorId } = extractAuthorInfo(actor);
-    const title = typeof issue.title === "string" ? issue.title : "";
-    const rawBody = typeof issue.body === "string" ? issue.body : "";
-    const combinedBody = rawBody || title;
-    const issueId =
-      issue.id !== undefined && issue.id !== null ? String(issue.id) : `num_${issueNumber}`;
-    const scopeKey = buildGitHubScopeKey({
-      botId: args.botId,
-      owner,
-      repo,
-      resourceKind: "issue",
-      number: issueNumber,
-    });
-    return {
-      kind: "inbound",
-      payload: {
-        platform: "github",
-        botId: args.botId,
-        scopeKey,
-        chatLabel: `${owner}/${repo}`,
-        frame: {
-          owner,
-          repo,
-          number: issueNumber,
-          resourceKind: "issue",
-          isPullRequest: false,
-          issueTitle: title,
-          commentId: `issue_${issueId}`,
-          authorLogin,
-          authorId,
-          body: combinedBody,
-          mentioned: detectGitHubMention(`${title}\n${rawBody}`, botLoginSlug),
-          url: typeof issue.html_url === "string" ? issue.html_url : "",
-          createdAt:
-            typeof issue.created_at === "string" ? issue.created_at : new Date().toISOString(),
-          webhookEvent: eventName,
-          ...(args.deliveryId ? { deliveryId: args.deliveryId } : {}),
-        },
-      },
-    };
-  }
-
-  if (eventName === "pull_request") {
-    if (action && action !== "opened" && action !== "reopened" && action !== "ready_for_review") {
-      return { kind: "ignored", reason: `ignored_action:pull_request:${action}` };
-    }
-    const pr = isRecord(payload.pull_request) ? payload.pull_request : null;
-    const prNumber = parseIssueNumber(pr?.number ?? payload.number);
-    if (!pr || !prNumber) {
-      return { kind: "ignored", reason: "invalid_pull_request_payload" };
-    }
-    const actor = pr.user ?? payload.sender;
-    if (isWebhookBotOrSelfUser(actor, args.botLogin)) {
-      return { kind: "ignored", reason: "bot_self_event" };
-    }
-    const { authorLogin, authorId } = extractAuthorInfo(actor);
-    const title = typeof pr.title === "string" ? pr.title : "";
-    const rawBody = typeof pr.body === "string" ? pr.body : "";
-    const combinedBody = rawBody || title;
-    const prId = pr.id !== undefined && pr.id !== null ? String(pr.id) : `num_${prNumber}`;
-    const scopeKey = buildGitHubScopeKey({
-      botId: args.botId,
-      owner,
-      repo,
-      resourceKind: "pr",
-      number: prNumber,
-    });
-    return {
-      kind: "inbound",
-      payload: {
-        platform: "github",
-        botId: args.botId,
-        scopeKey,
-        chatLabel: `${owner}/${repo}`,
-        frame: {
-          owner,
-          repo,
-          number: prNumber,
-          prNumber,
-          resourceKind: "pr",
-          isPullRequest: true,
-          issueTitle: title,
-          commentId: `pr_${prId}`,
-          authorLogin,
-          authorId,
-          body: combinedBody,
-          mentioned: detectGitHubMention(`${title}\n${rawBody}`, botLoginSlug),
-          url: typeof pr.html_url === "string" ? pr.html_url : "",
-          createdAt: typeof pr.created_at === "string" ? pr.created_at : new Date().toISOString(),
-          webhookEvent: eventName,
-          ...(args.deliveryId ? { deliveryId: args.deliveryId } : {}),
-        },
-      },
-    };
-  }
-
-  if (eventName === "pull_request_review_comment") {
-    if (action && action !== "created") {
-      return { kind: "ignored", reason: `ignored_action:pull_request_review_comment:${action}` };
-    }
-    const comment = isRecord(payload.comment) ? payload.comment : null;
-    const pr = isRecord(payload.pull_request) ? payload.pull_request : null;
-    const prNumber = parseIssueNumber(pr?.number ?? payload.number);
-    if (!comment || !prNumber) {
-      return { kind: "ignored", reason: "invalid_pr_review_comment_payload" };
-    }
-    const actor = comment.user ?? payload.sender;
-    if (isWebhookBotOrSelfUser(actor, args.botLogin)) {
-      return { kind: "ignored", reason: "bot_self_event" };
-    }
-    const { authorLogin, authorId } = extractAuthorInfo(actor);
-    const reviewCommentId =
-      comment.id !== undefined && comment.id !== null
-        ? String(comment.id)
-        : (args.deliveryId ?? `wh_prc_${Date.now()}`);
-    const filePath = typeof comment.path === "string" ? comment.path : "";
-    const line =
-      typeof comment.line === "number"
-        ? comment.line
-        : typeof comment.original_line === "number"
-          ? comment.original_line
-          : undefined;
-    const rawDiffHunk = typeof comment.diff_hunk === "string" ? comment.diff_hunk : "";
-    const diffHunk =
-      rawDiffHunk.length > GITHUB_MAX_DIFF_HUNK_CHARS
-        ? `${rawDiffHunk.slice(0, GITHUB_MAX_DIFF_HUNK_CHARS)}…`
-        : rawDiffHunk;
-    const rawBody = typeof comment.body === "string" ? comment.body : "";
-    const formattedText = formatPrReviewCommentBody({
-      ...(filePath ? { path: filePath } : {}),
-      ...(line !== undefined ? { line } : {}),
-      ...(diffHunk ? { diffHunk } : {}),
-      body: rawBody,
-      prNumber,
-    });
-    const scopeKey = buildGitHubScopeKey({
-      botId: args.botId,
-      owner,
-      repo,
-      resourceKind: "pr",
-      number: prNumber,
-    });
-    return {
-      kind: "inbound",
-      payload: {
-        platform: "github",
-        botId: args.botId,
-        scopeKey,
-        chatLabel: `${owner}/${repo}`,
-        frame: {
-          owner,
-          repo,
-          number: prNumber,
-          prNumber,
-          resourceKind: "pr",
-          isPullRequest: true,
-          isReviewComment: true,
-          issueTitle: typeof pr?.title === "string" ? pr.title : "",
-          commentId: `pr_review_comment:${reviewCommentId}`,
-          reviewCommentId,
-          path: filePath,
-          ...(line !== undefined ? { line } : {}),
-          ...(diffHunk ? { diffHunk } : {}),
-          authorLogin,
-          authorId,
-          body: formattedText,
-          text: formattedText,
-          rawBody,
-          mentioned: detectGitHubMention(rawBody, botLoginSlug),
-          url: typeof comment.html_url === "string" ? comment.html_url : "",
-          createdAt:
-            typeof comment.created_at === "string" ? comment.created_at : new Date().toISOString(),
-          webhookEvent: eventName,
-          ...(args.deliveryId ? { deliveryId: args.deliveryId } : {}),
-        },
-      },
-    };
-  }
-
-  if (eventName === "discussion") {
-    if (action && action !== "created") {
-      return { kind: "ignored", reason: `ignored_action:discussion:${action}` };
-    }
-    const disc = isRecord(payload.discussion) ? payload.discussion : null;
-    const num = parseIssueNumber(disc?.number);
-    if (!disc || !num) {
-      return { kind: "ignored", reason: "invalid_discussion_payload" };
-    }
-    const actor = disc.user ?? disc.author ?? payload.sender;
-    if (isWebhookBotOrSelfUser(actor, args.botLogin)) {
-      return { kind: "ignored", reason: "bot_self_event" };
-    }
-    const { authorLogin, authorId } = extractAuthorInfo(actor);
-    const discId =
-      typeof disc.node_id === "string" && disc.node_id.trim()
-        ? disc.node_id.trim()
-        : disc.id !== undefined && disc.id !== null
-          ? String(disc.id)
-          : `discussion_${num}`;
-    const title = typeof disc.title === "string" ? disc.title : "";
-    const rawBody = typeof disc.body === "string" ? disc.body : "";
-    const combinedBody = rawBody || title;
-    const scopeKey = buildGitHubScopeKey({
-      botId: args.botId,
-      owner,
-      repo,
-      resourceKind: "discussion",
-      number: num,
-    });
-    return {
-      kind: "inbound",
-      payload: {
-        platform: "github",
-        botId: args.botId,
-        scopeKey,
-        chatLabel: `${owner}/${repo}`,
-        frame: {
-          owner,
-          repo,
-          number: num,
-          discussionNumber: num,
-          discussionId: discId,
-          resourceKind: "discussion",
-          isPullRequest: false,
-          isDiscussion: true,
-          issueTitle: title,
-          title,
-          commentId: discId,
-          authorLogin,
-          authorId,
-          body: combinedBody,
-          text: combinedBody,
-          mentioned: detectGitHubMention(`${title}\n${rawBody}`, botLoginSlug),
-          url: typeof disc.html_url === "string" ? disc.html_url : "",
-          createdAt:
-            typeof disc.created_at === "string" ? disc.created_at : new Date().toISOString(),
-          webhookEvent: eventName,
-          ...(args.deliveryId ? { deliveryId: args.deliveryId } : {}),
-        },
-      },
-    };
-  }
-
-  if (eventName === "discussion_comment") {
-    if (action && action !== "created") {
-      return { kind: "ignored", reason: `ignored_action:discussion_comment:${action}` };
-    }
-    const disc = isRecord(payload.discussion) ? payload.discussion : null;
-    const comment = isRecord(payload.comment) ? payload.comment : null;
-    const num = parseIssueNumber(disc?.number);
-    if (!disc || !comment || !num) {
-      return { kind: "ignored", reason: "invalid_discussion_comment_payload" };
-    }
-    const actor = comment.user ?? comment.author ?? payload.sender;
-    if (isWebhookBotOrSelfUser(actor, args.botLogin)) {
-      return { kind: "ignored", reason: "bot_self_event" };
-    }
-    const { authorLogin, authorId } = extractAuthorInfo(actor);
-    const discId =
-      typeof disc.node_id === "string" && disc.node_id.trim()
-        ? disc.node_id.trim()
-        : disc.id !== undefined && disc.id !== null
-          ? String(disc.id)
-          : `discussion_${num}`;
-    const commentNodeId =
-      typeof comment.node_id === "string" && comment.node_id.trim()
-        ? comment.node_id.trim()
-        : comment.id !== undefined && comment.id !== null
-          ? String(comment.id)
-          : (args.deliveryId ?? `wh_dc_${Date.now()}`);
-    const title = typeof disc.title === "string" ? disc.title : "";
-    const bodyText = typeof comment.body === "string" ? comment.body : "";
-    const scopeKey = buildGitHubScopeKey({
-      botId: args.botId,
-      owner,
-      repo,
-      resourceKind: "discussion",
-      number: num,
-    });
-    return {
-      kind: "inbound",
-      payload: {
-        platform: "github",
-        botId: args.botId,
-        scopeKey,
-        chatLabel: `${owner}/${repo}`,
-        frame: {
-          owner,
-          repo,
-          number: num,
-          discussionNumber: num,
-          discussionId: discId,
-          discussionCommentId: commentNodeId,
-          resourceKind: "discussion",
-          isPullRequest: false,
-          isDiscussion: true,
-          issueTitle: title,
-          title,
-          commentId: commentNodeId,
-          authorLogin,
-          authorId,
-          body: bodyText,
-          text: bodyText,
-          mentioned: detectGitHubMention(bodyText, botLoginSlug),
-          url: typeof comment.html_url === "string" ? comment.html_url : "",
-          createdAt:
-            typeof comment.created_at === "string" ? comment.created_at : new Date().toISOString(),
-          webhookEvent: eventName,
-          ...(args.deliveryId ? { deliveryId: args.deliveryId } : {}),
-        },
-      },
-    };
-  }
-
-  return { kind: "ignored", reason: `unsupported_event:${eventName}` };
 }

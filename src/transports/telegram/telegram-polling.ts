@@ -65,40 +65,35 @@ export interface TelegramPollingHost {
   }): Promise<WorldHistoryAttachment | null>;
 }
 
+function hasTelegramReplyMedia(reply: Record<string, unknown>): boolean {
+  if (Array.isArray(reply.photo) && reply.photo.length > 0) return true;
+  return ["document", "voice", "audio", "video", "sticker", "animation"].some((k) => isRecord(reply[k]));
+}
+
+function extractTelegramReplySenderName(reply: Record<string, unknown>): string | undefined {
+  const replyFrom = isRecord(reply.from) ? reply.from : null;
+  if (!replyFrom) return undefined;
+  const firstName = typeof replyFrom.first_name === "string" ? replyFrom.first_name.trim() : "";
+  const lastName = typeof replyFrom.last_name === "string" ? replyFrom.last_name.trim() : "";
+  const username = typeof replyFrom.username === "string" ? replyFrom.username.trim() : "";
+  const fullName = [firstName, lastName].filter(Boolean).join(" ").trim();
+  return fullName || username || undefined;
+}
+
 export function extractTelegramQuotedMessage(
   message: Record<string, unknown>,
 ): WorldQuotedMessage | undefined {
   const reply = isRecord(message.reply_to_message) ? message.reply_to_message : null;
   if (!reply) return undefined;
-  const rawText =
-    typeof reply.text === "string" && reply.text.trim() !== ""
-      ? reply.text.trim()
-      : typeof reply.caption === "string" && reply.caption.trim() !== ""
-        ? reply.caption.trim()
-        : "";
+  const textField = typeof reply.text === "string" ? reply.text.trim() : "";
+  const captionField = typeof reply.caption === "string" ? reply.caption.trim() : "";
+  const rawText = textField || captionField;
   // Telegram forum topic messages carry a synthetic reply_to_message pointing at forum_topic_created.
   if (reply.forum_topic_created && !rawText) return undefined;
-  const hasMedia = Boolean(
-    (Array.isArray(reply.photo) && reply.photo.length > 0) ||
-      isRecord(reply.document) ||
-      isRecord(reply.voice) ||
-      isRecord(reply.audio) ||
-      isRecord(reply.video) ||
-      isRecord(reply.sticker) ||
-      isRecord(reply.animation),
-  );
-  const resolvedText = rawText || (hasMedia ? "[附件]" : "");
+  const resolvedText = rawText || (hasTelegramReplyMedia(reply) ? "[附件]" : "");
   if (!resolvedText) return undefined;
-  const id =
-    reply.message_id !== undefined && reply.message_id !== null
-      ? String(reply.message_id)
-      : undefined;
-  const replyFrom = isRecord(reply.from) ? reply.from : null;
-  const firstName = typeof replyFrom?.first_name === "string" ? replyFrom.first_name.trim() : "";
-  const lastName = typeof replyFrom?.last_name === "string" ? replyFrom.last_name.trim() : "";
-  const username = typeof replyFrom?.username === "string" ? replyFrom.username.trim() : "";
-  const fullName = [firstName, lastName].filter(Boolean).join(" ").trim();
-  const senderName = fullName || username || undefined;
+  const id = reply.message_id != null ? String(reply.message_id) : undefined;
+  const senderName = extractTelegramReplySenderName(reply);
   const clipped =
     resolvedText.length > MAX_QUOTED_TEXT_CHARS
       ? `${resolvedText.slice(0, MAX_QUOTED_TEXT_CHARS)}…`
@@ -147,6 +142,22 @@ export class TelegramPollingController {
     }
   }
 
+  private async processUpdateItem(item: unknown): Promise<void> {
+    if (!isRecord(item)) return;
+    const updateId = typeof item.update_id === "number" ? item.update_id : undefined;
+    if (updateId !== undefined) {
+      this.nextOffset =
+        this.nextOffset === undefined ? updateId + 1 : Math.max(this.nextOffset, updateId + 1);
+    }
+    if (isRecord(item.message)) {
+      await this.dispatchInboundUpdate(item, item.message);
+      return;
+    }
+    if (isRecord(item.callback_query)) {
+      await this.dispatchCallbackQuery(item, item.callback_query);
+    }
+  }
+
   private async runPollLoop(): Promise<void> {
     const pollTimeoutSec =
       this.host.isOfficialApi && !this.host.explicitPollInterval
@@ -183,19 +194,7 @@ export class TelegramPollingController {
 
         const updates = Array.isArray(res.result) ? res.result : [];
         for (const item of updates) {
-          if (!isRecord(item)) continue;
-          const updateId = typeof item.update_id === "number" ? item.update_id : undefined;
-          if (updateId !== undefined) {
-            this.nextOffset =
-              this.nextOffset === undefined
-                ? updateId + 1
-                : Math.max(this.nextOffset, updateId + 1);
-          }
-          if (isRecord(item.message)) {
-            await this.dispatchInboundUpdate(item, item.message);
-          } else if (isRecord(item.callback_query)) {
-            await this.dispatchCallbackQuery(item, item.callback_query);
-          }
+          await this.processUpdateItem(item);
         }
 
         if (updates.length === 0) {
@@ -355,99 +354,112 @@ export class TelegramPollingController {
     return attachments;
   }
 
+  private resolveMessageScope(message: Record<string, unknown>): {
+    chatKind: WorldChatKind;
+    chatId: string;
+    threadId?: string;
+    scopeKey: string;
+  } {
+    const chat = isRecord(message.chat) ? message.chat : {};
+    const chatKind: WorldChatKind = chat.type === "private" ? "private" : "group";
+    const chatId = chat.id != null ? String(chat.id) : "0";
+    const threadId = message.message_thread_id != null ? String(message.message_thread_id) : undefined;
+    const scopeKey = threadId
+      ? `telegram/${this.host.botId}/${chatKind}/${chatId}/topic/${threadId}`
+      : `telegram/${this.host.botId}/${chatKind}/${chatId}`;
+    return { chatKind, chatId, threadId, scopeKey };
+  }
+
+  private bufferMediaGroupMessage(params: {
+    groupKey: string;
+    scopeKey: string;
+    update: Record<string, unknown>;
+    message: Record<string, unknown>;
+    topicName?: string;
+    quotedMessage?: WorldQuotedMessage;
+    attachments: WorldHistoryAttachment[];
+  }): void {
+    const { groupKey, scopeKey, update, message, topicName, quotedMessage, attachments } = params;
+    const msgCaption =
+      typeof message.caption === "string" && message.caption.trim() !== ""
+        ? message.caption
+        : typeof message.text === "string" && message.text.trim() !== ""
+          ? message.text
+          : undefined;
+    const msgCaptionEntities = Array.isArray(message.caption_entities)
+      ? message.caption_entities
+      : Array.isArray(message.entities)
+        ? message.entities
+        : undefined;
+    const msgId = message.message_id != null ? String(message.message_id) : "";
+
+    const existing = this.mediaGroupBuffers.get(groupKey);
+    const scheduleFlush = () =>
+      setTimeout(() => {
+        void this.flushMediaGroup(groupKey);
+      }, this.host.mediaGroupDebounceMs);
+
+    if (existing) {
+      clearTimeout(existing.timer);
+      if (attachments.length > 0) existing.attachments.push(...attachments);
+      if (!existing.caption && msgCaption) {
+        existing.caption = msgCaption;
+        if (msgCaptionEntities) existing.captionEntities = msgCaptionEntities;
+      }
+      if (!existing.quotedMessage && quotedMessage) existing.quotedMessage = quotedMessage;
+      if (!existing.topicName && topicName) existing.topicName = topicName;
+      if (msgId) existing.messageIds.push(msgId);
+      existing.timer = scheduleFlush();
+      return;
+    }
+
+    this.mediaGroupBuffers.set(groupKey, {
+      key: groupKey,
+      scopeKey,
+      firstUpdate: update,
+      firstMessage: message,
+      ...(topicName ? { topicName } : {}),
+      ...(quotedMessage ? { quotedMessage } : {}),
+      attachments: [...attachments],
+      ...(msgCaption ? { caption: msgCaption } : {}),
+      ...(msgCaptionEntities ? { captionEntities: msgCaptionEntities } : {}),
+      messageIds: msgId ? [msgId] : [],
+      timer: scheduleFlush(),
+    });
+  }
+
   private async dispatchInboundUpdate(
     update: Record<string, unknown>,
     message: Record<string, unknown>,
   ): Promise<void> {
     const from = isRecord(message.from) ? message.from : {};
-    const fromId = from.id !== undefined && from.id !== null ? String(from.id) : "";
+    const fromId = from.id != null ? String(from.id) : "";
     const selfId = this.host.getSelfId();
-    if (from.is_bot === true || (selfId !== null && fromId === selfId)) {
-      return;
-    }
+    if (from.is_bot === true || (selfId !== null && fromId === selfId)) return;
 
-    const chat = isRecord(message.chat) ? message.chat : {};
-    const chatType = typeof chat.type === "string" ? chat.type : "group";
-    const chatKind: WorldChatKind = chatType === "private" ? "private" : "group";
-    const chatId = chat.id !== undefined && chat.id !== null ? String(chat.id) : "0";
-    const threadRaw = message.message_thread_id;
-    const threadId = threadRaw !== undefined && threadRaw !== null ? String(threadRaw) : undefined;
-    const scopeKey = threadId
-      ? `telegram/${this.host.botId}/${chatKind}/${chatId}/topic/${threadId}`
-      : `telegram/${this.host.botId}/${chatKind}/${chatId}`;
+    const { chatId, threadId, scopeKey } = this.resolveMessageScope(message);
     const topicName = this.extractAndCacheTopicName(chatId, threadId, message);
     const retain = this.host.mediaStager?.shouldRetainScopeMedia(scopeKey) ?? true;
     const attachments = await this.collectAttachments(scopeKey, message, retain);
-
     const quotedMessage = extractTelegramQuotedMessage(message);
-    const mediaGroupId =
-      typeof message.media_group_id === "string" && message.media_group_id.trim() !== ""
-        ? message.media_group_id.trim()
-        : "";
+    const mediaGroupId = typeof message.media_group_id === "string" ? message.media_group_id.trim() : "";
 
     if (mediaGroupId) {
-      const groupKey = `${chatId}:${threadId ?? ""}:${mediaGroupId}`;
-      const msgCaption =
-        typeof message.caption === "string" && message.caption.trim() !== ""
-          ? message.caption
-          : typeof message.text === "string" && message.text.trim() !== ""
-            ? message.text
-            : undefined;
-      const msgCaptionEntities = Array.isArray(message.caption_entities)
-        ? message.caption_entities
-        : Array.isArray(message.entities)
-          ? message.entities
-          : undefined;
-      const msgId =
-        message.message_id !== undefined && message.message_id !== null
-          ? String(message.message_id)
-          : "";
-
-      const existing = this.mediaGroupBuffers.get(groupKey);
-      if (existing) {
-        clearTimeout(existing.timer);
-        if (attachments.length > 0) existing.attachments.push(...attachments);
-        if (!existing.caption && msgCaption) {
-          existing.caption = msgCaption;
-          if (msgCaptionEntities) existing.captionEntities = msgCaptionEntities;
-        }
-        if (!existing.quotedMessage && quotedMessage) existing.quotedMessage = quotedMessage;
-        if (!existing.topicName && topicName) existing.topicName = topicName;
-        if (msgId) existing.messageIds.push(msgId);
-        existing.timer = setTimeout(() => {
-          void this.flushMediaGroup(groupKey);
-        }, this.host.mediaGroupDebounceMs);
-      } else {
-        const timer = setTimeout(() => {
-          void this.flushMediaGroup(groupKey);
-        }, this.host.mediaGroupDebounceMs);
-        this.mediaGroupBuffers.set(groupKey, {
-          key: groupKey,
-          scopeKey,
-          firstUpdate: update,
-          firstMessage: message,
-          ...(topicName ? { topicName } : {}),
-          ...(quotedMessage ? { quotedMessage } : {}),
-          attachments: [...attachments],
-          ...(msgCaption ? { caption: msgCaption } : {}),
-          ...(msgCaptionEntities ? { captionEntities: msgCaptionEntities } : {}),
-          messageIds: msgId ? [msgId] : [],
-          timer,
-        });
-      }
+      this.bufferMediaGroupMessage({
+        groupKey: `${chatId}:${threadId ?? ""}:${mediaGroupId}`,
+        scopeKey,
+        update,
+        message,
+        topicName,
+        quotedMessage,
+        attachments,
+      });
       return;
     }
 
     const enrichedUpdate: Record<string, unknown> = {
       ...update,
-      ...(topicName
-        ? {
-            message: {
-              ...message,
-              _world_topic_name: topicName,
-            },
-          }
-        : {}),
+      ...(topicName ? { message: { ...message, _world_topic_name: topicName } } : {}),
       ...(quotedMessage ? { quotedMessage } : {}),
     };
 
