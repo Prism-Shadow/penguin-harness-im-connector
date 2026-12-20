@@ -9,6 +9,7 @@
 import { Bind, Module, type ClassCtx } from "@prismshadow/penguin-core/kernel";
 import { registerWorldOnboardInlineCard } from "./components/WorldOnboardCard";
 import { mainPanelDefinition } from "./main-dock-panel";
+import { worldSettingsPage } from "./settings-page";
 
 @Module({
   contributes: {
@@ -25,10 +26,22 @@ import { mainPanelDefinition } from "./main-dock-panel";
         order: 48,
       },
     ],
+    "SettingsModule.sections": [
+      {
+        id: "world.settings",
+        key: "world",
+        group: "plugin",
+        plugin: "@penguinharness/world",
+        visibility: "admin",
+        icon: "paperPlane",
+        order: 10,
+      },
+    ],
   },
 })
 export class WorldWebModule {
   @Bind("world.panel") panel = { mainDefinitions: [mainPanelDefinition] };
+  @Bind("world.settings") settingsPage = worldSettingsPage;
 
   setup(ctx: ClassCtx): void {
     const unregister = registerWorldOnboardInlineCard();

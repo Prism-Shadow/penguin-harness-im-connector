@@ -228,6 +228,7 @@ export function WorldFiltersPanel({
           busy={busy || filterBusy}
           onSubmit={handleSaveRule}
           onCancel={() => setFilterFormOpen(false)}
+          onRefresh={onRefresh}
         />
       )}
 

@@ -25,12 +25,76 @@ const mocks = vi.hoisted(() => {
   const registeredInlineCards = new Map<string, (ctx: Record<string, unknown>) => unknown>();
   const moduleMetas = new WeakMap<object, Record<string, unknown>>();
   const navigatedTo: string[] = [];
+  const renderedButtons: Array<{ label: string; disabled?: boolean; onClick?: () => unknown }> = [];
   let dockScopeValue = "sess-dock-active";
 
   const apiFetch = vi.fn(async (reqPath: string, options?: Record<string, unknown>) => {
     apiFetchCalls.push({ path: reqPath, options });
     if (reqPath === "/api/world/filters") {
       return { filters: [], count: 0 };
+    }
+    if (reqPath === "/api/world/filters/presets") {
+      return {
+        ok: true,
+        presets: [
+          {
+            id: "sample-30pct",
+            direction: "inbound",
+            title: "30% 概率群内插嘴",
+            description: "按 30% 概率随机唤醒 AI 参与群聊",
+            defaultName: "sample-30pct",
+            sampleBehavior: "随机 30% 放行",
+            kind: "command",
+          },
+        ],
+      };
+    }
+    if (reqPath === "/api/world/filters/from-preset") {
+      const body = (options?.body ?? {}) as Record<string, unknown>;
+      return {
+        ok: true,
+        filter: {
+          name: String(body.name ?? body.presetId ?? "sample-30pct"),
+          scopeKey: String(body.scopeKey ?? "*"),
+          direction: "inbound",
+          kind: "command",
+          config: { command: "node", args: ["/tmp/world-filters/sample-30pct.mjs"] },
+          onError: "drop",
+          enabled: body.enabled !== false,
+          createdAt: "2026-12-20T00:00:00Z",
+          updatedAt: "2026-12-20T00:00:00Z",
+        },
+        scriptPath: "/tmp/world-filters/sample-30pct.mjs",
+      };
+    }
+    if (reqPath === "/api/world/settings") {
+      const body = (options?.body ?? {}) as Record<string, unknown>;
+      return {
+        ok: true,
+        settings: {
+          defaultMemberToolPolicy: body.defaultMemberToolPolicy ?? "chat_only",
+          maxConcurrentWorkers: body.maxConcurrentWorkers ?? 3,
+          webhookCallbackTemplate: "/api/world/webhooks/github/<accountName>",
+          githubAccounts: [
+            {
+              accountName: "gh-main",
+              botId: "gh-app-101",
+              hasWebhookSecret: true,
+              callbackPath: "/api/world/webhooks/github/gh-main",
+            },
+          ],
+        },
+      };
+    }
+    if (reqPath === "/api/world/settings/webhook-secret/rotate") {
+      const body = (options?.body ?? {}) as Record<string, unknown>;
+      return {
+        ok: true,
+        accountName: String(body.accountName ?? "gh-main"),
+        hasWebhookSecret: true,
+        maskedPreview: "whsec_••••9f2a",
+        rotatedAt: "2026-12-20T14:00:00Z",
+      };
     }
     if (reqPath === "/api/world/overview") {
       return { bots: [], scopes: [], bindings: [], accounts: [], approvals: [], recentActivity: [] };
@@ -60,6 +124,7 @@ const mocks = vi.hoisted(() => {
     registeredInlineCards,
     moduleMetas,
     navigatedTo,
+    renderedButtons,
     setDockScope: (v: string) => {
       dockScopeValue = v;
     },
@@ -99,8 +164,19 @@ vi.mock("@prismshadow/penguin-web-plugin", () => ({
 vi.mock("@prismshadow/penguin-ui", () => ({
   ICONS: { paperPlane: "M22 2 11 13M22 2l-7 20-4-9-9-4z" },
   Badge: ({ children }: { children?: unknown }) => h("span", { "data-ui": "badge" }, children as never),
-  Button: ({ children, disabled }: { children?: unknown; disabled?: boolean }) =>
-    h("button", { type: "button", disabled }, children as never),
+  Button: ({
+    children,
+    disabled,
+    onClick,
+  }: {
+    children?: unknown;
+    disabled?: boolean;
+    onClick?: () => unknown;
+  }) => {
+    const label = Array.isArray(children) ? children.join("") : String(children ?? "");
+    mocks.renderedButtons.push({ label, disabled, onClick });
+    return h("button", { type: "button", disabled }, children as never);
+  },
   Checkbox: ({ checked }: { checked?: boolean }) =>
     h("input", { type: "checkbox", defaultChecked: checked }),
   EmptyState: ({ title, description, action }: { title: string; description?: string; action?: unknown }) =>
@@ -309,6 +385,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     mocks.apiFetchCalls.length = 0;
     mocks.registeredInlineCards.clear();
     mocks.navigatedTo.length = 0;
+    mocks.renderedButtons.length = 0;
     mocks.apiFetch.mockClear();
     mocks.registerToolInlineCard.mockClear();
     mocks.currentDockScope.mockClear();
@@ -332,6 +409,13 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       parseWorldOnboardResult: unknown;
       registerWorldOnboardInlineCard: () => () => void;
     }>("../src/web/components/WorldOnboardCard.tsx");
+    const settingsPageMod = await importWeb<{
+      worldSettingsPage: {
+        label(): string;
+        info?: () => string;
+        Body: (props: Record<string, unknown>) => unknown;
+      };
+    }>("../src/web/settings-page.ts");
 
     // Transpile Stage 3 `@Module` / `@Bind` decorators via TypeScript (Vite 8 Oxc does not lower
     // TC39 decorators in raw Node test runners) and evaluate against our kernel & plugin stand-ins.
@@ -369,9 +453,11 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       "@prismshadow/penguin-core/kernel": kernelStub,
       "./components/WorldOnboardCard": onboardCardMod,
       "./main-dock-panel": mainDockPanel,
+      "./settings-page": settingsPageMod,
     }) as {
       WorldWebModule: new () => {
         panel: { mainDefinitions: Array<{ id: string; label(): string; glyph: string; order: number }> };
+        settingsPage: typeof settingsPageMod.worldSettingsPage;
         setup(ctx: { effect(fn: () => void): void }): void;
       };
     };
@@ -390,7 +476,13 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(indexExports.default.modules).toEqual([moduleExports.WorldWebModule]);
     expect(typeof indexExports.default.api.getWorldOverview).toBe("function");
     expect(typeof indexExports.default.api.listWorldFilters).toBe("function");
+    expect(typeof indexExports.default.api.listWorldFilterPresets).toBe("function");
+    expect(typeof indexExports.default.api.createWorldFilterFromPreset).toBe("function");
+    expect(typeof indexExports.default.api.getWorldGlobalSettings).toBe("function");
+    expect(typeof indexExports.default.api.patchWorldGlobalSettings).toBe("function");
+    expect(typeof indexExports.default.api.rotateWorldWebhookSecret).toBe("function");
     expect(recordedBinds).toContainEqual({ id: "world.panel", field: "panel" });
+    expect(recordedBinds).toContainEqual({ id: "world.settings", field: "settingsPage" });
 
     // Verify @Module metadata contributions
     const meta = mocks.moduleMetas.get(moduleExports.WorldWebModule) as {
@@ -407,6 +499,17 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
         titleZh: "World 远程控制",
         icon: "paperPlane",
         order: 48,
+      },
+    ]);
+    expect(meta?.contributes["SettingsModule.sections"]).toEqual([
+      {
+        id: "world.settings",
+        key: "world",
+        group: "plugin",
+        plugin: "@penguinharness/world",
+        visibility: "admin",
+        icon: "paperPlane",
+        order: 10,
       },
     ]);
 
@@ -426,6 +529,9 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     // Verify setup() registers `world_onboard` inline card & cleans up via ctx.effect()
     const mod = new moduleExports.WorldWebModule();
     expect(mod.panel.mainDefinitions[0]?.id).toBe("world");
+    expect(mod.settingsPage.label()).toBe("World 跨平台设置");
+    expect(mod.settingsPage.info?.()).toContain("GitHub Webhook");
+    expect(typeof mod.settingsPage.Body).toBe("function");
     const disposers: Array<() => void> = [];
     mod.setup({ effect: (fn) => disposers.push(fn) });
 
@@ -573,6 +679,152 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(html).toContain("异常默认拦截");
   });
 
+  it("renders FilterRuleForm with 4 zero-code preset buttons and invokes POST /api/world/filters/from-preset", async () => {
+    const api = await importWeb<{
+      listWorldFilterPresets(): Promise<{ ok: true; presets: Array<{ id: string }> }>;
+      createWorldFilterFromPreset(input: {
+        presetId: string;
+        scopeKey: string;
+        enabled?: boolean;
+      }): Promise<{ ok: true; scriptPath: string }>;
+    }>("../src/web/api.ts");
+    const { FilterRuleForm } = await importWeb<{
+      FilterRuleForm: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/FilterRuleForm.tsx");
+
+    const presetsRes = await api.listWorldFilterPresets();
+    expect(presetsRes.ok).toBe(true);
+    expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/filters/presets", { server: null });
+
+    const overview = makeSampleOverview();
+    const onRefresh = vi.fn(async () => undefined);
+    mocks.renderedButtons.length = 0;
+
+    const formHtml = renderToStaticMarkup(
+      h(FilterRuleForm as never, {
+        bindings: overview.bindings,
+        defaultScopeKey: overview.scopes[0]!.scopeKey,
+        busy: false,
+        onSubmit: vi.fn(async () => undefined),
+        onCancel: vi.fn(),
+        onRefresh,
+      }),
+    );
+
+    expect(formHtml).toContain("一键使用预设模板");
+    expect(formHtml).toContain("30% 概率群内插嘴");
+    expect(formHtml).toContain("连发 3 秒防抖合批");
+    expect(formHtml).toContain("内网 IP / 密钥自动打码");
+    expect(formHtml).toContain("草稿标记静默拦截");
+
+    const presetButtons = mocks.renderedButtons.filter((b) => b.label === "一键创建");
+    expect(presetButtons).toHaveLength(4);
+
+    // Clicking the first preset button triggers POST /api/world/filters/from-preset and refreshes
+    presetButtons[0]!.onClick?.();
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/filters/from-preset", {
+      method: "POST",
+      body: {
+        presetId: "sample-30pct",
+        scopeKey: overview.scopes[0]!.scopeKey,
+        enabled: true,
+      },
+      server: null,
+    });
+  });
+
+  it("renders WorldSettingsPage with global policy, concurrency input, and GitHub webhook callback/rotation", async () => {
+    const api = await importWeb<{
+      getWorldGlobalSettings(): Promise<{ ok: true; settings: { maxConcurrentWorkers: number } }>;
+      patchWorldGlobalSettings(input: {
+        defaultMemberToolPolicy?: string;
+        maxConcurrentWorkers?: number;
+      }): Promise<{ ok: true }>;
+      rotateWorldWebhookSecret(input: {
+        accountName: string;
+        secret?: string;
+      }): Promise<{ ok: true; maskedPreview: string }>;
+    }>("../src/web/api.ts");
+    const { WorldSettingsPage } = await importWeb<{
+      WorldSettingsPage: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/WorldSettingsPage.tsx");
+
+    const loaded = await api.getWorldGlobalSettings();
+    expect(loaded.ok).toBe(true);
+    expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/settings", { server: null });
+
+    mocks.renderedButtons.length = 0;
+    const html = renderToStaticMarkup(
+      h(WorldSettingsPage as never, {
+        openPage: vi.fn(),
+        initialSettings: {
+          defaultMemberToolPolicy: "chat_only",
+          maxConcurrentWorkers: 5,
+          webhookCallbackTemplate: "/api/world/webhooks/github/<accountName>",
+          githubAccounts: [
+            {
+              accountName: "gh-main",
+              botId: "gh-app-101",
+              hasWebhookSecret: true,
+              callbackPath: "/api/world/webhooks/github/gh-main",
+            },
+            {
+              accountName: "gh-staging",
+              botId: "gh-app-202",
+              hasWebhookSecret: false,
+              callbackPath: "/api/world/webhooks/github/gh-staging",
+            },
+          ],
+        },
+      }),
+    );
+
+    expect(html).toContain("全局群友工具安全档位");
+    expect(html).toContain("纯聊天最安全");
+    expect(html).toContain("仅只读查询");
+    expect(html).toContain("跟随桌面端");
+    expect(html).toContain("Worker 后台并发上限");
+    expect(html).toContain("当前上限：5");
+    expect(html).toContain("GitHub Webhook 回调与密钥轮换");
+    expect(html).toContain("/api/world/webhooks/github/&lt;accountName&gt;");
+    expect(html).toContain("gh-main");
+    expect(html).toContain("已配置密钥");
+    expect(html).toContain("gh-staging");
+    expect(html).toContain("未配置密钥");
+    expect(html).toContain("生成/轮换密钥");
+
+    const savePolicyBtn = mocks.renderedButtons.find((b) => b.label === "保存安全档位");
+    const saveWorkersBtn = mocks.renderedButtons.find((b) => b.label === "保存并发上限");
+    const rotateBtn = mocks.renderedButtons.find((b) => b.label === "生成/轮换密钥");
+    expect(savePolicyBtn).toBeDefined();
+    expect(saveWorkersBtn).toBeDefined();
+    expect(rotateBtn).toBeDefined();
+
+    await savePolicyBtn!.onClick?.();
+    expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/settings", {
+      method: "PATCH",
+      body: { defaultMemberToolPolicy: "chat_only" },
+      server: null,
+    });
+
+    await saveWorkersBtn!.onClick?.();
+    expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/settings", {
+      method: "PATCH",
+      body: { maxConcurrentWorkers: 5 },
+      server: null,
+    });
+
+    await rotateBtn!.onClick?.();
+    expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/settings/webhook-secret/rotate", {
+      method: "POST",
+      body: { accountName: "gh-main" },
+      server: null,
+    });
+  });
+
   it("renders split WorldScopeDetailCard sections (quick controls, capability matrix, live probe, trusted controllers) and WorldBindingsView", async () => {
     const overview = makeSampleOverview();
     const scope = overview.scopes[0]!;
@@ -700,12 +952,14 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       graph.set(rel, deps);
     }
 
-    // Check 4 split component gates specifically (<= 450 lines)
+    // Check split & new component gates specifically (<= 450 lines)
     for (const gated of [
       "components/WorldWorkspacePanel.tsx",
       "components/scope-detail/WorldScopeDetailCard.tsx",
       "components/bindings/WorldBindingsView.tsx",
       "components/wizard/WorldSetupWizard.tsx",
+      "components/FilterRuleForm.tsx",
+      "components/WorldSettingsPage.tsx",
     ]) {
       const full = path.join(WEB_ROOT, gated);
       const count = fs.readFileSync(full, "utf8").split(/\r?\n/).length;

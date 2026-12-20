@@ -1,15 +1,23 @@
 /**
  * Collapsible form for creating/updating a dual-direction hook filter rule.
  */
-import { useState } from "react";
-import { Button, toastError } from "@prismshadow/penguin-ui";
+import { useEffect, useState } from "react";
+import { Badge, Button, Notice, toastError, toastSuccess } from "@prismshadow/penguin-ui";
 import type {
   WorldBindingRecord,
   WorldHookFilterDirection,
   WorldHookFilterOnError,
   WorldInboundFilterKind,
 } from "../../shared/vocabulary.js";
-import type { UpsertWorldFilterInput } from "../api";
+import {
+  createWorldFilterFromPreset,
+  listWorldFilterPresets,
+  type CreateWorldFilterFromPresetResponse,
+  type UpsertWorldFilterInput,
+  type WorldFilterPresetItem,
+} from "../api";
+import { copyWorldText, friendlyWorldError } from "../api-meta";
+import { DEFAULT_WORLD_FILTER_PRESETS, resolveEffectiveFilterPresets } from "./filter-preset-meta";
 
 export interface FilterRuleFormProps {
   bindings: readonly WorldBindingRecord[];
@@ -17,6 +25,8 @@ export interface FilterRuleFormProps {
   busy: boolean;
   onSubmit: (input: UpsertWorldFilterInput) => Promise<void>;
   onCancel: () => void;
+  onRefresh?: () => Promise<void>;
+  onPresetCreated?: (res: CreateWorldFilterFromPresetResponse) => Promise<void> | void;
 }
 
 export function FilterRuleForm({
@@ -25,7 +35,18 @@ export function FilterRuleForm({
   busy,
   onSubmit,
   onCancel,
+  onRefresh,
+  onPresetCreated,
 }: FilterRuleFormProps) {
+  const [presets, setPresets] = useState<readonly WorldFilterPresetItem[]>(
+    DEFAULT_WORLD_FILTER_PRESETS,
+  );
+  const [creatingPresetId, setCreatingPresetId] = useState<string | null>(null);
+  const [presetFeedback, setPresetFeedback] = useState<{
+    title: string;
+    filterName: string;
+    scriptPath: string;
+  } | null>(null);
   const [direction, setDirection] = useState<WorldHookFilterDirection>("inbound");
   const [name, setName] = useState("");
   const [bindingName, setBindingName] = useState("");
@@ -36,6 +57,58 @@ export function FilterRuleForm({
   const [timeoutMs, setTimeoutMs] = useState("5000");
   const [debounceMs, setDebounceMs] = useState("4000");
   const [onError, setOnError] = useState<WorldHookFilterOnError>("drop");
+
+  useEffect(() => {
+    let cancelled = false;
+    void listWorldFilterPresets()
+      .then((res) => {
+        if (!cancelled) {
+          setPresets(resolveEffectiveFilterPresets(res?.presets));
+        }
+      })
+      .catch(() => {
+        // Keep instant static fallback metadata when offline or endpoint unavailable.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleCreatePreset = async (preset: WorldFilterPresetItem) => {
+    const targetScopeKey = scopeKey.trim() || defaultScopeKey || "*";
+    setCreatingPresetId(preset.id);
+    try {
+      const res = await createWorldFilterFromPreset({
+        presetId: preset.id,
+        scopeKey: targetScopeKey,
+        enabled: true,
+      });
+      const filterName = res.filter?.name || preset.defaultName;
+      const scriptPath = res.scriptPath || "";
+      setPresetFeedback({
+        title: preset.title,
+        filterName,
+        scriptPath,
+      });
+      toastSuccess(
+        scriptPath
+          ? `已一键创建「${preset.title}」，可编辑脚本：${scriptPath}`
+          : `已一键创建「${preset.title}」（${filterName}）`,
+      );
+      await onPresetCreated?.(res);
+      await onRefresh?.();
+    } catch (err) {
+      toastError(friendlyWorldError(err, "一键创建预设过滤规则失败，请稍后重试。"));
+    } finally {
+      setCreatingPresetId(null);
+    }
+  };
+
+  const handleCopyScriptPath = async (scriptPath: string) => {
+    const ok = await copyWorldText(scriptPath);
+    if (ok) toastSuccess("已复制脚本路径");
+    else toastError("复制失败，请手动选中复制。");
+  };
 
   const handleDirectionChange = (nextDirection: WorldHookFilterDirection) => {
     setDirection(nextDirection);
@@ -98,8 +171,84 @@ export function FilterRuleForm({
   };
 
   return (
-    <div className="space-y-2 rounded-lg border border-line bg-surface p-2.5">
-      <div className="text-xs font-medium text-fg">新增过滤规则</div>
+    <div className="space-y-2.5 rounded-lg border border-line bg-surface p-2.5">
+      <div className="space-y-2 rounded-lg border border-line/70 bg-surface-subtle/40 p-2">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-semibold text-fg">一键使用预设模板</span>
+            <Badge tone="info" size="sm">
+              零代码
+            </Badge>
+          </div>
+          <span className="text-[11px] text-fg-muted">
+            作用范围：<code className="font-mono text-fg">{scopeKey.trim() || defaultScopeKey || "*"}</code>
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          {presets.map((preset) => {
+            const isCreating = creatingPresetId === preset.id;
+            return (
+              <div
+                key={preset.id}
+                className="flex flex-col justify-between gap-1.5 rounded-md border border-line/70 bg-surface p-2"
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="text-xs font-medium text-fg">{preset.title}</span>
+                    <Badge tone={preset.direction === "outbound" ? "attention" : "info"} size="sm">
+                      {preset.direction === "outbound" ? "被动发送" : "被动接收"}
+                    </Badge>
+                  </div>
+                  <p className="text-[11px] leading-snug text-fg-muted">{preset.description}</p>
+                  <p className="text-[10px] text-fg-subtle">{preset.sampleBehavior}</p>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="truncate font-mono text-[10px] text-fg-muted">
+                    {preset.defaultName}
+                  </span>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy || creatingPresetId !== null}
+                    onClick={() => void handleCreatePreset(preset)}
+                  >
+                    {isCreating ? "创建中…" : "一键创建"}
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        {presetFeedback && (
+          <Notice tone="info">
+            <div className="space-y-1 text-[11px]">
+              <div className="font-medium text-fg">
+                已创建预设「{presetFeedback.title}」（规则名：{presetFeedback.filterName}）
+              </div>
+              {presetFeedback.scriptPath ? (
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="min-w-0 break-all font-mono text-[11px] text-fg-subtle">
+                    可编辑脚本：{presetFeedback.scriptPath}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void handleCopyScriptPath(presetFeedback.scriptPath)}
+                  >
+                    复制路径
+                  </Button>
+                </div>
+              ) : (
+                <div className="text-fg-muted">内置防抖合批规则已生效，无需本地脚本文件。</div>
+              )}
+            </div>
+          </Notice>
+        )}
+      </div>
+
+      <div className="border-t border-line/60 pt-2 text-xs font-medium text-fg">
+        或自定义新增过滤规则
+      </div>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <label className="space-y-1">
           <span className="block text-[11px] font-medium text-fg-subtle">过滤方向</span>

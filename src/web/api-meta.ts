@@ -2,6 +2,7 @@
  * Pure presentation metadata, GitHub scope parsers, and browser-safe helpers
  * for the World Web Console. Zero Node.js built-ins or host-internal imports.
  */
+import { apiFetch } from "@prismshadow/penguin-web-plugin";
 import {
   parseGitHubScopePath,
   type WorldBotInfo,
@@ -9,6 +10,10 @@ import {
   type WorldDeliveryState,
   type WorldGitHubResourceKind,
   type WorldHistorySource,
+  type WorldHookFilterDirection,
+  type WorldInboundFilterKind,
+  type WorldInboundFilterRule,
+  type WorldMemberToolPolicy,
   type WorldPlatform,
 } from "../shared/vocabulary.js";
 
@@ -281,4 +286,130 @@ export async function copyWorldText(text: string): Promise<boolean> {
     return false;
   }
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Code Filter Presets & Global Settings API Wrappers
+// ---------------------------------------------------------------------------
+
+export interface WorldFilterPresetItem {
+  id: string;
+  direction: WorldHookFilterDirection;
+  title: string;
+  description: string;
+  defaultName: string;
+  sampleBehavior: string;
+  kind: WorldInboundFilterKind;
+}
+
+export interface ListWorldFilterPresetsResponse {
+  ok: true;
+  presets: WorldFilterPresetItem[];
+}
+
+export interface CreateWorldFilterFromPresetInput {
+  presetId: string;
+  name?: string;
+  scopeKey: string;
+  enabled?: boolean;
+}
+
+export interface CreateWorldFilterFromPresetResponse {
+  ok: true;
+  filter: WorldInboundFilterRule;
+  scriptPath: string;
+}
+
+export interface WorldGitHubWebhookAccountStatus {
+  accountName: string;
+  botId: string;
+  hasWebhookSecret: boolean;
+  callbackPath: string;
+}
+
+export interface WorldGlobalSettings {
+  defaultMemberToolPolicy: WorldMemberToolPolicy;
+  maxConcurrentWorkers: number;
+  webhookCallbackTemplate: string;
+  githubAccounts: WorldGitHubWebhookAccountStatus[];
+}
+
+export interface WorldGlobalSettingsResponse {
+  ok: true;
+  settings: WorldGlobalSettings;
+}
+
+export interface PatchWorldGlobalSettingsInput {
+  defaultMemberToolPolicy?: WorldMemberToolPolicy;
+  maxConcurrentWorkers?: number;
+}
+
+export interface RotateWorldWebhookSecretInput {
+  accountName: string;
+  secret?: string;
+}
+
+export interface RotateWorldWebhookSecretResponse {
+  ok: true;
+  accountName: string;
+  hasWebhookSecret: true;
+  maskedPreview: string;
+  rotatedAt: string;
+}
+
+export function listWorldFilterPresets(): Promise<ListWorldFilterPresetsResponse> {
+  return apiFetch<ListWorldFilterPresetsResponse>("/api/world/filters/presets", {
+    server: null,
+  });
+}
+
+export function createWorldFilterFromPreset(
+  input: CreateWorldFilterFromPresetInput,
+): Promise<CreateWorldFilterFromPresetResponse> {
+  return apiFetch<CreateWorldFilterFromPresetResponse>("/api/world/filters/from-preset", {
+    method: "POST",
+    body: {
+      presetId: input.presetId,
+      ...(input.name?.trim() ? { name: input.name.trim() } : {}),
+      scopeKey: input.scopeKey,
+      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+    },
+    server: null,
+  });
+}
+
+export function getWorldGlobalSettings(): Promise<WorldGlobalSettingsResponse> {
+  return apiFetch<WorldGlobalSettingsResponse>("/api/world/settings", {
+    server: null,
+  });
+}
+
+export function patchWorldGlobalSettings(
+  input: PatchWorldGlobalSettingsInput,
+): Promise<WorldGlobalSettingsResponse> {
+  return apiFetch<WorldGlobalSettingsResponse>("/api/world/settings", {
+    method: "PATCH",
+    body: {
+      ...(input.defaultMemberToolPolicy !== undefined
+        ? { defaultMemberToolPolicy: input.defaultMemberToolPolicy }
+        : {}),
+      ...(input.maxConcurrentWorkers !== undefined
+        ? { maxConcurrentWorkers: input.maxConcurrentWorkers }
+        : {}),
+    },
+    server: null,
+  });
+}
+
+export function rotateWorldWebhookSecret(
+  input: RotateWorldWebhookSecretInput,
+): Promise<RotateWorldWebhookSecretResponse> {
+  return apiFetch<RotateWorldWebhookSecretResponse>("/api/world/settings/webhook-secret/rotate", {
+    method: "POST",
+    body: {
+      accountName: input.accountName,
+      ...(input.secret?.trim() ? { secret: input.secret.trim() } : {}),
+    },
+    server: null,
+  });
 }
