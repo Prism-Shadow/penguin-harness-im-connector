@@ -1,0 +1,41 @@
+/**
+ * L4 World Engine barrel for `@penguinharness/world`.
+ */
+export * from "./controller.js";
+export * from "./recipes.js";
+export {
+  loadCredentialVaultFile,
+  maskSecretValue,
+  mergeLegacyCredentials,
+  redactCredentialRecord,
+  resolveWebhookSecretVaultPath,
+  saveCredentialVaultFile,
+  saveWebhookSecret,
+  getWebhookSecret,
+  hasWebhookSecret,
+  ONETIME_AUTH_TTL_MS,
+  WORLD_AUTH_PLATFORMS,
+  OneTimeAuthTokenManager,
+} from "./auth-flows.js";
+export {
+  buildExternalInboundRecords,
+  extractDiscordSlashCommand,
+  extractStopCallback,
+  isUnifiedControlCommand,
+} from "./im-commands.js";
+export {
+  chunkMessagingText,
+  normalizePlatformFrame,
+  parseScopeKey,
+  PLATFORM_LABELS,
+  splitReplyLines,
+  toFallbackMarkdown,
+  type NormalizedFrame,
+} from "./frame-normalizers.js";
+export {
+  dispatchRunnerTask,
+  type WorldChannelEvent,
+  type WorldChannelsPort,
+  type WorldSessionChannelsPort,
+  type WorldTaskRunnerPort,
+} from "./runtime-bridge.js";
