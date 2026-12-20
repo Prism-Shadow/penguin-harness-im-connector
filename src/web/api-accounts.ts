@@ -29,6 +29,7 @@ export interface TestWorldAccountPayload extends WorldAccountTestRequest {
   gatewayUrl?: string;
 }
 
+/** Runs staged connectivity & credential diagnostics against a bot account configuration. */
 export function testWorldAccountConnection(
   payload: TestWorldAccountPayload,
 ): Promise<WorldDiagnosticResult> {
@@ -72,6 +73,7 @@ export interface CreateWorldAccountPayload {
   sessionId?: string;
 }
 
+/** Creates or updates a World bot account configuration and persists credentials to the local vault. */
 export function createWorldAccount(
   body: CreateWorldAccountPayload,
 ): Promise<{ account: WorldAccountRecord }> {
@@ -80,6 +82,7 @@ export function createWorldAccount(
 
 export const saveWorldAccount = createWorldAccount;
 
+/** Deletes a World bot account configuration by name. */
 export function deleteWorldAccount(name: string): Promise<{ ok: true; name: string }> {
   return apiFetch(`/api/world/accounts/${encodeURIComponent(name)}`, {
     method: "DELETE",
@@ -95,6 +98,7 @@ export interface WorldAccountControllersResponse {
   recentSpeakers: WorldRecentSpeakerRecord[];
 }
 
+/** Grants trusted controller privileges to a sender on the specified bot account. */
 export function grantWorldAccountController(
   accountName: string,
   body: {
@@ -111,6 +115,7 @@ export function grantWorldAccountController(
   });
 }
 
+/** Revokes trusted controller privileges for a sender on the specified bot account. */
 export function revokeWorldAccountController(
   accountName: string,
   senderId: string,
@@ -133,6 +138,7 @@ export interface UpdateWorldAccountSecurityResponse {
   turnProgressMode?: WorldTurnProgressMode;
 }
 
+/** Patches member tool security policy and/or turn progress indicators for a bot account. */
 export function updateWorldAccountSecurity(
   accountName: string,
   body: UpdateWorldAccountSecurityPayload,
@@ -146,6 +152,7 @@ export function updateWorldAccountSecurity(
 
 export const updateAccountSecurity = updateWorldAccountSecurity;
 
+/** Updates only the turn progress display mode (`reaction`/`status`/`none`) for a bot account. */
 export function updateAccountProgressMode(
   accountName: string,
   turnProgressMode: WorldTurnProgressMode,
@@ -173,6 +180,7 @@ export interface ClaimWorldFirstOwnerResponse {
   message?: string;
 }
 
+/** Confirms a pending first-owner handshake and optionally binds their private chat. */
 export function claimWorldFirstOwner(
   input: ClaimWorldFirstOwnerPayload,
 ): Promise<ClaimWorldFirstOwnerResponse> {
@@ -189,6 +197,7 @@ export function claimWorldFirstOwner(
   });
 }
 
+/** Generates a short-lived one-time local credential entry URL for Day 0 onboarding. */
 export function createWorldOneTimeAuth(
   platform: WorldPlatform,
 ): Promise<{ submit: WorldOneTimeAuthSubmit; challenge?: WorldAuthChallenge }> {
@@ -205,6 +214,7 @@ export interface ResolveWorldApprovalOptions {
   interactionId?: string;
 }
 
+/** Submits an approve or reject decision for a pending local World approval request. */
 export function resolveWorldApproval(
   id: string,
   decision: "approve" | "reject",
@@ -233,6 +243,7 @@ export interface SendWorldApprovalCardResponse {
   reason?: string;
 }
 
+/** Sends an interactive approval card for a pending request to a target IM chat scope. */
 export function sendApprovalCardToIm(
   approvalId: string,
   targetScopeKey?: string,
@@ -249,18 +260,21 @@ export function sendApprovalCardToIm(
 
 // Host project / agent / session helpers via `apiFetch` directly (zero penguin-web imports).
 
+/** Lists projects available in the host Penguin workspace. */
 export function listHostProjects(): Promise<{
   projects: Array<{ projectId: string; name?: string | null }>;
 }> {
   return apiFetch("/api/projects", { server: null });
 }
 
+/** Lists agents configured under a host Penguin project. */
 export function listHostAgents(
   projectId: string,
 ): Promise<{ agents: Array<{ agentId: string; name?: string | null }> }> {
   return apiFetch(`/api/projects/${encodeURIComponent(projectId)}/agents`, { server: null });
 }
 
+/** Lists recent non-org chat sessions for a host project and agent. */
 export function listHostSessions(
   projectId: string,
   agentId: string,
@@ -272,12 +286,14 @@ export function listHostSessions(
   );
 }
 
+/** Fetches metadata (including active provider/model) for a single host chat session. */
 export function getHostSession(
   sessionId: string,
 ): Promise<{ session: { sessionId: string; provider?: string; modelId?: string } }> {
   return apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { server: null });
 }
 
+/** Creates a new host chat session under the specified project and agent. */
 export function createHostSession(
   projectId: string,
   agentId: string,
@@ -289,6 +305,7 @@ export function createHostSession(
   );
 }
 
+/** Updates editable host session properties such as its display title. */
 export function patchHostSession(
   sessionId: string,
   body: { title?: string },

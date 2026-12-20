@@ -16,31 +16,83 @@ import { COMPATIBILITY_BADGE_META } from "../../api-meta";
 import { WorldDiagnosticCard } from "../WorldDiagnosticCard";
 import { PASS_THROUGH_TOOLTIP } from "./scope-helpers";
 
+/** Formats a capability reply-window TTL duration in milliseconds. */
 function formatCapabilityTtl(ttlMs?: number): string | null {
   if (!ttlMs || ttlMs <= 0) return null;
   if (ttlMs >= 3_600_000) {
-    const hours = Math.round((ttlMs / 3_600_000) * 10) / 10;
-    return `回复窗口 ${hours} 小时`;
+    return `回复窗口 ${Math.round((ttlMs / 3_600_000) * 10) / 10} 小时`;
   }
-  if (ttlMs >= 60_000) {
-    const mins = Math.round(ttlMs / 60_000);
-    return `回复窗口 ${mins} 分钟`;
-  }
-  const secs = Math.max(1, Math.round(ttlMs / 1000));
-  return `回复窗口 ${secs} 秒`;
+  if (ttlMs >= 60_000) return `回复窗口 ${Math.round(ttlMs / 60_000)} 分钟`;
+  return `回复窗口 ${Math.max(1, Math.round(ttlMs / 1000))} 秒`;
 }
 
 const CAPABILITY_STATUS_META: Readonly<
   Record<
     WorldScopeCapabilityItem["status"],
-    { badge: string; tone: "success" | "attention" | "neutral" }
+    { badge: string; prefix: string; tone: "success" | "attention" | "neutral" }
   >
 > = {
-  allowed: { badge: "✅ 可用", tone: "success" },
-  locked: { badge: "🔒 未开通", tone: "attention" },
-  unsupported: { badge: "⛔ 平台不支持", tone: "neutral" },
+  allowed: { badge: "✅ 可用", prefix: "✅", tone: "success" },
+  locked: { badge: "🔒 未开通", prefix: "🔒", tone: "attention" },
+  unsupported: { badge: "⛔ 平台不支持", prefix: "⛔", tone: "neutral" },
 };
 
+/** Formats the status badge text for a capability matrix item, ensuring a leading icon. */
+function formatCapabilityStatusLabel(item: WorldScopeCapabilityItem): string {
+  const meta = CAPABILITY_STATUS_META[item.status];
+  if (!item.statusLabel) return meta.badge;
+  return /^[✅🔒⛔]/.test(item.statusLabel) ? item.statusLabel : `${meta.prefix} ${item.statusLabel}`;
+}
+
+/** Renders a single capability matrix entry with status badge, TTL window, and unlock hint. */
+function CapabilityMatrixRow({ item }: { item: WorldScopeCapabilityItem }) {
+  const meta = CAPABILITY_STATUS_META[item.status];
+  const ttlLabel = formatCapabilityTtl(item.ttlMs);
+  const isApprovalGatedMerge = item.key === "github.pr.merge";
+
+  return (
+    <div className="min-w-0 overflow-hidden rounded-lg border border-line/60 bg-surface px-2.5 py-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="break-words font-medium text-fg">{item.label}</span>
+          {item.category === "platform" && (
+            <Badge tone="info" size="sm">
+              平台专属
+            </Badge>
+          )}
+          {isApprovalGatedMerge && (
+            <Badge tone="attention" size="sm">
+              需本机审批
+            </Badge>
+          )}
+          {ttlLabel && (
+            <Badge tone="neutral" size="sm">
+              {ttlLabel}
+            </Badge>
+          )}
+        </div>
+        <span className="shrink-0">
+          <Badge tone={meta.tone} size="sm">
+            {formatCapabilityStatusLabel(item)}
+          </Badge>
+        </span>
+      </div>
+      {item.reason && (
+        <div className="mt-1 break-words text-[11px] leading-relaxed text-fg-muted">
+          {item.reason}
+        </div>
+      )}
+      {item.unlockHint && (item.status === "locked" || item.status === "unsupported") && (
+        <div className="mt-1 break-words text-[11px] leading-relaxed text-accent">
+          {item.status === "locked" ? "怎么开启：" : "提示："}
+          {item.unlockHint}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Props for `ScopeCapabilitySection`. */
 export interface ScopeCapabilitySectionProps {
   selectedScope: WorldScopeNode;
   historyCount: number;
@@ -52,6 +104,7 @@ export interface ScopeCapabilitySectionProps {
   onTestBot: (bot: WorldBotInfo) => Promise<void>;
 }
 
+/** Displays scope capability pills, cursor watermarks, capability matrix, and live bot diagnostic card. */
 export function ScopeCapabilitySection({
   selectedScope,
   historyCount,
@@ -62,6 +115,8 @@ export function ScopeCapabilitySection({
   testingActiveBot,
   onTestBot,
 }: ScopeCapabilitySectionProps) {
+  const matrix = selectedScope.capabilityMatrix ?? [];
+
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap gap-1.5">
@@ -71,19 +126,13 @@ export function ScopeCapabilitySection({
         <Badge tone={selectedScope.capabilities.proactiveSend ? "success" : "neutral"} size="sm">
           {selectedScope.capabilities.proactiveSend ? "支持主动发消息" : "支持回复原消息"}
         </Badge>
-        <Badge
-          tone={selectedScope.capabilities.localHistoryEnabled ? "info" : "neutral"}
-          size="sm"
-        >
+        <Badge tone={selectedScope.capabilities.localHistoryEnabled ? "info" : "neutral"} size="sm">
           {selectedScope.capabilities.localHistoryEnabled
             ? `本机记录已开（${historyCount} 条）`
             : "本机记录未开（保护隐私）"}
         </Badge>
         {selectedScope.compatibility && (
-          <Badge
-            tone={COMPATIBILITY_BADGE_META[selectedScope.compatibility.status].tone}
-            size="sm"
-          >
+          <Badge tone={COMPATIBILITY_BADGE_META[selectedScope.compatibility.status].tone} size="sm">
             {COMPATIBILITY_BADGE_META[selectedScope.compatibility.status].label}
           </Badge>
         )}
@@ -122,9 +171,7 @@ export function ScopeCapabilitySection({
       )}
 
       {selectedScope.compatibility && selectedScope.compatibility.status !== "compatible" && (
-        <Notice
-          tone={selectedScope.compatibility.status === "incompatible" ? "danger" : "attention"}
-        >
+        <Notice tone={selectedScope.compatibility.status === "incompatible" ? "danger" : "attention"}>
           <div className="space-y-0.5 text-xs">
             <div className="font-medium">
               {COMPATIBILITY_BADGE_META[selectedScope.compatibility.status].label}：
@@ -139,7 +186,7 @@ export function ScopeCapabilitySection({
         </Notice>
       )}
 
-      {selectedScope.capabilityMatrix && selectedScope.capabilityMatrix.length > 0 && (
+      {matrix.length > 0 && (
         <div className="space-y-2 overflow-hidden rounded-xl border border-line/80 bg-surface-subtle/40 p-2.5">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <span className="text-xs font-semibold text-fg">
@@ -148,68 +195,14 @@ export function ScopeCapabilitySection({
                 : "这个群现在能做什么 / 不能做什么"}
             </span>
             <span className="text-[11px] text-fg-muted">
-              {selectedScope.capabilityMatrix.filter((c) => c.status === "allowed").length} 项可用 ·{" "}
-              {selectedScope.capabilityMatrix.filter((c) => c.status === "locked").length} 项未开通
+              {matrix.filter((c) => c.status === "allowed").length} 项可用 ·{" "}
+              {matrix.filter((c) => c.status === "locked").length} 项未开通
             </span>
           </div>
           <div className="space-y-1.5">
-            {selectedScope.capabilityMatrix.map((item) => {
-              const meta = CAPABILITY_STATUS_META[item.status];
-              const ttlLabel = formatCapabilityTtl(item.ttlMs);
-              const isApprovalGatedMerge = item.key === "github.pr.merge";
-              return (
-                <div
-                  key={item.key}
-                  className="min-w-0 overflow-hidden rounded-lg border border-line/60 bg-surface px-2.5 py-2 text-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                      <span className="break-words font-medium text-fg">{item.label}</span>
-                      {item.category === "platform" && (
-                        <Badge tone="info" size="sm">
-                          平台专属
-                        </Badge>
-                      )}
-                      {isApprovalGatedMerge && (
-                        <Badge tone="attention" size="sm">
-                          需本机审批
-                        </Badge>
-                      )}
-                      {ttlLabel && (
-                        <Badge tone="neutral" size="sm">
-                          {ttlLabel}
-                        </Badge>
-                      )}
-                    </div>
-                    <span className="shrink-0">
-                      <Badge tone={meta.tone} size="sm">
-                        {item.statusLabel
-                          ? /^[✅🔒⛔]/.test(item.statusLabel)
-                            ? item.statusLabel
-                            : item.status === "allowed"
-                              ? `✅ ${item.statusLabel}`
-                              : item.status === "locked"
-                                ? `🔒 ${item.statusLabel}`
-                                : `⛔ ${item.statusLabel}`
-                          : meta.badge}
-                      </Badge>
-                    </span>
-                  </div>
-                  {item.reason && (
-                    <div className="mt-1 break-words text-[11px] leading-relaxed text-fg-muted">
-                      {item.reason}
-                    </div>
-                  )}
-                  {item.unlockHint &&
-                    (item.status === "locked" || item.status === "unsupported") && (
-                      <div className="mt-1 break-words text-[11px] leading-relaxed text-accent">
-                        {item.status === "locked" ? "怎么开启：" : "提示："}
-                        {item.unlockHint}
-                      </div>
-                    )}
-                </div>
-              );
-            })}
+            {matrix.map((item) => (
+              <CapabilityMatrixRow key={item.key} item={item} />
+            ))}
           </div>
         </div>
       )}
@@ -225,9 +218,7 @@ export function ScopeCapabilitySection({
       )}
 
       <details className="rounded-lg border border-line/60 bg-surface-subtle/30 px-2.5 py-1.5 text-[11px] text-fg-muted">
-        <summary className="cursor-pointer select-none font-medium text-fg-subtle">
-          开发者详情
-        </summary>
+        <summary className="cursor-pointer select-none font-medium text-fg-subtle">开发者详情</summary>
         <div className="mt-1.5 space-y-0.5 font-mono">
           <div>scopeKey: {selectedScope.scopeKey}</div>
           <div>botId: {selectedScope.botId}</div>

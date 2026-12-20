@@ -19,6 +19,7 @@ import { updateAccountProgressMode, type CreateWorldAccountPayload } from "../ap
 import { friendlyWorldError, getTransportBadgeMeta, WORLD_PLATFORM_META } from "../api-meta";
 import { WorldDiagnosticCard } from "./WorldDiagnosticCard";
 
+/** Badge tone mapping for bot lifecycle state. */
 export const BOT_TONE = {
   connected: "success",
   configured: "info",
@@ -26,6 +27,7 @@ export const BOT_TONE = {
   attention: "attention",
 } as const;
 
+/** Returns display label and badge tone for a platform pill. */
 export function getPlatformBadgeMeta(
   platform: WorldPlatform,
   platformLabel?: string,
@@ -37,6 +39,7 @@ export function getPlatformBadgeMeta(
   return { label: platformLabel || meta.badgeLabel, tone: meta.tone };
 }
 
+/** Resolves effective session granularity (`per_channel` vs `per_account`) for a bot. */
 export function resolveBotGranularity(
   bot: WorldBotInfo,
   accounts: readonly WorldAccountRecord[],
@@ -54,6 +57,7 @@ export function resolveBotGranularity(
   return "per_channel";
 }
 
+/** Resolves effective turn progress indicator mode (`reaction`, `live_edit`, or `off`). */
 export function resolveBotTurnProgressMode(
   bot: WorldBotInfo,
   accounts: readonly WorldAccountRecord[],
@@ -79,6 +83,7 @@ export function resolveBotTurnProgressMode(
   return "reaction";
 }
 
+/** Looks up the canonical account name corresponding to a `WorldBotInfo` entry. */
 export function resolveBotAccountName(
   bot: WorldBotInfo,
   accounts: readonly WorldAccountRecord[],
@@ -115,6 +120,7 @@ const TURN_PROGRESS_MODE_OPTIONS: ReadonlyArray<{
   },
 ];
 
+/** Selector strip for switching a bot account's turn progress indicator mode. */
 function BotTurnProgressRow({
   mode,
   disabled,

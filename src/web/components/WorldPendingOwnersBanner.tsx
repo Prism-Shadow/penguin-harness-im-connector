@@ -7,6 +7,7 @@ import type { WorldPendingOwnerClaim } from "../../shared/vocabulary.js";
 import { claimWorldFirstOwner, type ClaimWorldFirstOwnerResponse } from "../api";
 import { friendlyWorldError } from "../api-meta";
 
+/** Formats a first-owner claim sender's display handle or ID. */
 function formatPendingOwnerSender(claim: WorldPendingOwnerClaim): string {
   const label = claim.senderLabel?.trim();
   if (label) {
@@ -15,6 +16,7 @@ function formatPendingOwnerSender(claim: WorldPendingOwnerClaim): string {
   return claim.senderId;
 }
 
+/** Props for `WorldPendingOwnersBanner`. */
 export interface WorldPendingOwnersBannerProps {
   pendingOwners: readonly WorldPendingOwnerClaim[];
   busy: boolean;
@@ -25,6 +27,7 @@ export interface WorldPendingOwnersBannerProps {
   onRefresh: () => Promise<void>;
 }
 
+/** Displays pending first-message owner claim cards with one-click local confirmation. */
 export function WorldPendingOwnersBanner({
   pendingOwners,
   busy,

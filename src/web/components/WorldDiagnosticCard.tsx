@@ -24,6 +24,31 @@ const STEP_STYLE: Readonly<
   skipped: { icon: "○", color: "text-fg-muted", label: "跳过" },
 };
 
+/** Renders a single stage check item inside the expandable diagnostic checklist. */
+function DiagnosticStepRow({ step }: { step: WorldDiagnosticStep }) {
+  const st = STEP_STYLE[step.status];
+  return (
+    <div className="rounded-lg border border-line/60 bg-surface px-2.5 py-1.5 text-[11px]">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className={`font-bold ${st.color}`} aria-hidden="true">
+            {st.icon}
+          </span>
+          <span className="font-medium text-fg">{step.stageLabel}</span>
+        </div>
+        <span className={`shrink-0 ${st.color}`}>{st.label}</span>
+      </div>
+      <div className="mt-0.5 pl-4 leading-relaxed text-fg-muted">{step.detail}</div>
+      {step.fixHint && (
+        <div className="mt-0.5 pl-4 text-amber-700 dark:text-amber-400">
+          解决提示：{step.fixHint}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Props for `WorldDiagnosticCard`. */
 export interface WorldDiagnosticCardProps {
   botLabel?: string;
   botStatusLabel?: string;
@@ -34,6 +59,7 @@ export interface WorldDiagnosticCardProps {
   defaultExpanded?: boolean;
 }
 
+/** Renders the staged connection health diagnostic card with copyable report and live test trigger. */
 export function WorldDiagnosticCard({
   botLabel,
   botStatusLabel,
@@ -79,10 +105,7 @@ export function WorldDiagnosticCard({
                   <Badge tone={health!.tone} size="sm">
                     {diagnostic.statusLabel}
                   </Badge>
-                  <Badge
-                    tone={diagnostic.probeMode === "live" ? "info" : "neutral"}
-                    size="sm"
-                  >
+                  <Badge tone={diagnostic.probeMode === "live" ? "info" : "neutral"} size="sm">
                     {diagnostic.probeMode === "live" ? "真网探活" : "本地检查"}
                   </Badge>
                 </>
@@ -149,33 +172,9 @@ export function WorldDiagnosticCard({
 
               {expanded && (
                 <div className="space-y-1 pt-0.5">
-                  {diagnostic.steps.map((step) => {
-                    const st = STEP_STYLE[step.status];
-                    return (
-                      <div
-                        key={step.stage}
-                        className="rounded-lg border border-line/60 bg-surface px-2.5 py-1.5 text-[11px]"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <span className={`font-bold ${st.color}`} aria-hidden="true">
-                              {st.icon}
-                            </span>
-                            <span className="font-medium text-fg">{step.stageLabel}</span>
-                          </div>
-                          <span className={`shrink-0 ${st.color}`}>{st.label}</span>
-                        </div>
-                        <div className="mt-0.5 pl-4 leading-relaxed text-fg-muted">
-                          {step.detail}
-                        </div>
-                        {step.fixHint && (
-                          <div className="mt-0.5 pl-4 text-amber-700 dark:text-amber-400">
-                            解决提示：{step.fixHint}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                  {diagnostic.steps.map((step) => (
+                    <DiagnosticStepRow key={step.stage} step={step} />
+                  ))}
                 </div>
               )}
             </div>

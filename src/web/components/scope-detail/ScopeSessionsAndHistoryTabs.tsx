@@ -14,6 +14,7 @@ import type {
 import { DELIVERY_BADGE_META, HISTORY_SOURCE_BADGE_META } from "../../api-meta";
 import { formatAttachmentPill, formatIsolationBadge } from "./scope-helpers";
 
+/** Props for `ScopeSessionsTab`. */
 export interface ScopeSessionsTabProps {
   selectedScope: WorldScopeNode;
   selectedIsolation: WorldScopeIsolationInfo;
@@ -34,26 +35,130 @@ export interface ScopeSessionsTabProps {
   onOpenSession?: (sessionId: string) => void;
 }
 
-export function ScopeSessionsTab({
+/** Card managing context isolation splitting and cross-group sharing approval requests. */
+function ScopeIsolationCard({
   selectedScope,
   selectedIsolation,
-  currentSessionId,
-  availableSessions,
-  sessionTitleById,
   peerScopes,
-  targetSessionId,
-  onTargetSessionChange,
   shareTargetKey,
   onShareTargetChange,
   splitFeedback,
   busy,
   onSplitSelected,
   onRequestCrossGroupShare,
-  onAttachExisting,
-  onCreateSessionAndBind,
   onOpenSession,
-}: ScopeSessionsTabProps) {
+}: Pick<
+  ScopeSessionsTabProps,
+  | "selectedScope"
+  | "selectedIsolation"
+  | "peerScopes"
+  | "shareTargetKey"
+  | "onShareTargetChange"
+  | "splitFeedback"
+  | "busy"
+  | "onSplitSelected"
+  | "onRequestCrossGroupShare"
+  | "onOpenSession"
+>) {
   const isoBadge = formatIsolationBadge(selectedIsolation);
+  const isolationDesc =
+    selectedIsolation.mode === "shared"
+      ? `🔗 ${isoBadge?.text.replace(/^🔗\s*/, "") ?? "共享上下文"}：共享后两边互相能看到聊过的内容。如果希望分开记忆，可以一键拆成独立对话。`
+      : selectedIsolation.mode === "independent"
+        ? "🔒 独立对话（不串群）：这个群拥有独立 AI 记忆，不会和其他群的内容混在一起。"
+        : "这个群还没有绑定对话，先绑定对话后即可按需拆分或发起跨群共享。";
+
+  return (
+    <div className="space-y-2 rounded-xl border border-line/80 bg-surface-subtle/40 p-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <span className="text-xs font-semibold text-fg">上下文隔离与跨群共享</span>
+        {isoBadge ? (
+          <Badge tone={isoBadge.tone} size="sm">
+            {isoBadge.text}
+          </Badge>
+        ) : (
+          <Badge tone="neutral" size="sm">
+            未绑定对话
+          </Badge>
+        )}
+      </div>
+      <div className="text-[11px] leading-relaxed text-fg-subtle">{isolationDesc}</div>
+
+      {splitFeedback && splitFeedback.scopeKey === selectedScope.scopeKey && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs">
+          <span className="text-fg">{splitFeedback.summary}</span>
+          {splitFeedback.newSessionId && onOpenSession && (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => onOpenSession(splitFeedback.newSessionId!)}
+            >
+              打开对话 →
+            </Button>
+          )}
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        {selectedScope.boundSessionIds.length > 0 && (
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={() => void onSplitSelected(selectedScope)}
+          >
+            拆成独立对话
+          </Button>
+        )}
+
+        {onRequestCrossGroupShare && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {peerScopes.length > 0 && (
+              <select
+                aria-label="选择要共享上下文的目标群"
+                value={shareTargetKey}
+                onChange={(e) => onShareTargetChange(e.target.value)}
+                className="h-8 max-w-[14rem] rounded-control border border-line bg-surface px-2 text-xs text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+              >
+                {peerScopes.map((peer) => (
+                  <option key={peer.scopeKey} value={peer.scopeKey}>
+                    [{peer.platformLabel}] {peer.chatLabel}
+                    {peer.topicLabel ? ` / ${peer.topicLabel}` : ""}
+                  </option>
+                ))}
+              </select>
+            )}
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void onRequestCrossGroupShare(selectedScope, shareTargetKey || undefined)
+              }
+            >
+              发起跨群共享审批
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Tab 2: displays bound host sessions, isolation controls, and attach/create session selectors. */
+export function ScopeSessionsTab(props: ScopeSessionsTabProps) {
+  const {
+    selectedScope,
+    currentSessionId,
+    availableSessions,
+    sessionTitleById,
+    targetSessionId,
+    onTargetSessionChange,
+    busy,
+    onAttachExisting,
+    onCreateSessionAndBind,
+    onOpenSession,
+  } = props;
 
   return (
     <div className="space-y-2.5">
@@ -95,85 +200,18 @@ export function ScopeSessionsTab({
         </Notice>
       )}
 
-      <div className="space-y-2 rounded-xl border border-line/80 bg-surface-subtle/40 p-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-1.5">
-          <span className="text-xs font-semibold text-fg">上下文隔离与跨群共享</span>
-          {isoBadge ? (
-            <Badge tone={isoBadge.tone} size="sm">
-              {isoBadge.text}
-            </Badge>
-          ) : (
-            <Badge tone="neutral" size="sm">
-              未绑定对话
-            </Badge>
-          )}
-        </div>
-        <div className="text-[11px] leading-relaxed text-fg-subtle">
-          {selectedIsolation.mode === "shared"
-            ? `🔗 ${isoBadge?.text.replace(/^🔗\s*/, "") ?? "共享上下文"}：共享后两边互相能看到聊过的内容。如果希望分开记忆，可以一键拆成独立对话。`
-            : selectedIsolation.mode === "independent"
-              ? "🔒 独立对话（不串群）：这个群拥有独立 AI 记忆，不会和其他群的内容混在一起。"
-              : "这个群还没有绑定对话，先绑定对话后即可按需拆分或发起跨群共享。"}
-        </div>
-
-        {splitFeedback && splitFeedback.scopeKey === selectedScope.scopeKey && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs">
-            <span className="text-fg">{splitFeedback.summary}</span>
-            {splitFeedback.newSessionId && onOpenSession && (
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => onOpenSession(splitFeedback.newSessionId!)}
-              >
-                打开对话 →
-              </Button>
-            )}
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-2">
-          {selectedScope.boundSessionIds.length > 0 && (
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={busy}
-              onClick={() => void onSplitSelected(selectedScope)}
-            >
-              拆成独立对话
-            </Button>
-          )}
-
-          {onRequestCrossGroupShare && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {peerScopes.length > 0 && (
-                <select
-                  aria-label="选择要共享上下文的目标群"
-                  value={shareTargetKey}
-                  onChange={(e) => onShareTargetChange(e.target.value)}
-                  className="h-8 max-w-[14rem] rounded-control border border-line bg-surface px-2 text-xs text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-                >
-                  {peerScopes.map((peer) => (
-                    <option key={peer.scopeKey} value={peer.scopeKey}>
-                      [{peer.platformLabel}] {peer.chatLabel}
-                      {peer.topicLabel ? ` / ${peer.topicLabel}` : ""}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={busy}
-                onClick={() =>
-                  void onRequestCrossGroupShare(selectedScope, shareTargetKey || undefined)
-                }
-              >
-                发起跨群共享审批
-              </Button>
-            </div>
-          )}
-        </div>
-      </div>
+      <ScopeIsolationCard
+        selectedScope={selectedScope}
+        selectedIsolation={props.selectedIsolation}
+        peerScopes={props.peerScopes}
+        shareTargetKey={props.shareTargetKey}
+        onShareTargetChange={props.onShareTargetChange}
+        splitFeedback={props.splitFeedback}
+        busy={busy}
+        onSplitSelected={props.onSplitSelected}
+        onRequestCrossGroupShare={props.onRequestCrossGroupShare}
+        onOpenSession={onOpenSession}
+      />
 
       <div className="space-y-2 rounded-lg border border-line/70 bg-surface-subtle/40 p-2.5">
         <div className="text-xs font-medium text-fg">添加或切换关联对话</div>
@@ -215,6 +253,7 @@ export function ScopeSessionsTab({
   );
 }
 
+/** Tab 3: local message history retention switch, purge control, and scrollable transcript. */
 export function ScopeHistoryTab({
   selectedScope,
   historyData,
@@ -323,6 +362,7 @@ export function ScopeHistoryTab({
   );
 }
 
+/** Tab 4: recent outbound delivery audit receipts for the selected scope. */
 export function ScopeDeliveriesTab({
   deliveries,
 }: {

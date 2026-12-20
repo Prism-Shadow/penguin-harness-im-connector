@@ -1,6 +1,7 @@
 /**
- * Unified 3-Step Beginner-Friendly Bot Setup Wizard ("添加机器人") — thin orchestrator (<= 230 lines):
- * Composes `PlatformPicker`, `CredentialForm`, and `ProbeChecklist`.
+ * Unified 3-Step Beginner-Friendly Bot Setup Wizard ("添加机器人"):
+ * Composes `PlatformPicker`, `CredentialForm`, and `ProbeChecklist` with live probe
+ * diagnostics, automatic Discord/Telegram Bot ID extraction, and optional offline group seeding.
  */
 import { useState } from "react";
 import { toastError, toastSuccess } from "@prismshadow/penguin-ui";
@@ -33,6 +34,7 @@ import {
 
 export { decodeDiscordBotIdFromToken, extractBotId };
 
+/** Props for `WorldSetupWizard`. */
 export interface WorldSetupWizardProps {
   overview?: WorldOverviewResponse;
   sessionId: string;
@@ -44,16 +46,98 @@ export interface WorldSetupWizardProps {
   onDone: () => void;
 }
 
-export function WorldSetupWizard({
-  overview,
-  sessionId,
-  agents,
-  defaultAgentId,
-  busy,
-  onCreateAccount,
-  onCreateInitialBinding,
-  onDone,
-}: WorldSetupWizardProps) {
+/** Builds the account creation payload from current setup wizard form state. */
+function buildAccountPayload(params: {
+  platform: WizardPlatform;
+  botId: string;
+  botLabel: string;
+  displayName: string;
+  agentId: string;
+  sessionId: string;
+  autoSession: boolean;
+  sessionGranularity: WorldSessionGranularity;
+  groupJoinPolicy: WorldGroupJoinPolicy;
+  retainHistory: boolean;
+  allChecked: boolean;
+  liveTransport: boolean;
+  apiBaseUrl: string;
+  gatewayUrl: string;
+  fieldValues: Record<string, string>;
+}): CreateWorldAccountPayload {
+  const { platform, botId, fieldValues } = params;
+  const cleanLabel =
+    params.botLabel.trim() ||
+    (botId ? `${params.displayName} 机器人 (${botId})` : `${params.displayName} 机器人`);
+  const credentials = buildCredentials(platform, fieldValues);
+  const cleanApiBaseUrl = params.apiBaseUrl.trim();
+  const cleanGatewayUrl = params.gatewayUrl.trim();
+  const githubInstallationId =
+    platform === "github" ? (fieldValues.installationId || "").trim() : "";
+  const githubRepos = platform === "github" ? parseRepoList(fieldValues.repos) : [];
+
+  return {
+    platform,
+    botId,
+    botLabel: cleanLabel,
+    agentId: params.agentId.trim(),
+    autoSession: params.autoSession,
+    sessionGranularity: params.sessionGranularity,
+    groupJoinPolicy: params.groupJoinPolicy,
+    defaultOn: "mention",
+    defaultBack: platform === "qq" ? "reply" : "send",
+    retainHistory: params.retainHistory,
+    enabled: true,
+    sessionId: params.sessionId,
+    ...(credentials ? { credentials } : {}),
+    config: {
+      checklistCompleted: params.allChecked,
+      liveTransport: params.liveTransport,
+      sessionGranularity: params.sessionGranularity,
+      groupJoinPolicy: params.groupJoinPolicy,
+      ...(githubInstallationId ? { installationId: githubInstallationId } : {}),
+      ...(githubRepos.length > 0 ? { repos: githubRepos } : {}),
+      ...(cleanApiBaseUrl ? { apiBaseUrl: cleanApiBaseUrl } : {}),
+      ...(cleanGatewayUrl ? { gatewayUrl: cleanGatewayUrl } : {}),
+    },
+  };
+}
+
+/** Builds an optional offline test group binding payload when the user fills an initial chat label. */
+function buildInitialBindingPayload(
+  platform: WizardPlatform,
+  botId: string,
+  sessionId: string,
+  initialChatLabel: string,
+  initialTopicLabel: string,
+  retainHistory: boolean,
+): CreateWorldBindingPayload {
+  const trimmedLabel = initialChatLabel.trim();
+  const chatSlug = trimmedLabel.replace(/\s+/g, "-");
+  const topic = initialTopicLabel.trim();
+  const scopeKey = topic
+    ? `${platform}/${botId}/group/${chatSlug}/topic/${topic.replace(/\s+/g, "-")}`
+    : `${platform}/${botId}/group/${chatSlug}`;
+  return {
+    scopeKey,
+    sessionId,
+    botId,
+    platform,
+    chatKind: "group",
+    chatLabel: trimmedLabel,
+    ...(topic ? { topicLabel: topic } : {}),
+    on: "mention",
+    observe: false,
+    back: platform === "qq" ? "reply" : "send",
+    emit: "final",
+    split: false,
+    markdown: true,
+    retainHistory,
+  };
+}
+
+/** Hook encapsulating wizard form state, live connection probe, and account submission flow. */
+function useSetupWizardState(props: WorldSetupWizardProps) {
+  const { overview, sessionId, agents, defaultAgentId, busy } = props;
   const [platform, setPlatform] = useState<WizardPlatform>("qq");
   const [qqAuthMode, setQqAuthMode] = useState<QQAuthMode>("qr");
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
@@ -85,19 +169,6 @@ export function WorldSetupWizard({
     agentId.trim() !== "" &&
     !busy;
 
-  const handlePlatformChange = (next: WizardPlatform) => {
-    setPlatform(next);
-    setDiagnostic(null);
-    setProbedBotId("");
-  };
-
-  const handleChangeFieldValue = (key: string, nextVal: string) => {
-    setFieldValues((prev) => ({ ...prev, [key]: nextVal }));
-    if (key === "botToken" || key === "token" || key === "appId") {
-      setProbedBotId("");
-    }
-  };
-
   const handleTestConnection = async () => {
     const credentials = buildCredentials(platform, fieldValues);
     if (!resolvedBotId && !(platform === "discord" && credentials?.botToken)) {
@@ -106,16 +177,14 @@ export function WorldSetupWizard({
     }
     setTesting(true);
     try {
-      const cleanApiBaseUrl = apiBaseUrl.trim();
-      const cleanGatewayUrl = gatewayUrl.trim();
       const res = await testWorldAccountConnection({
         platform,
         botId: resolvedBotId,
         botLabel: botLabel.trim() || `${guide.displayName} 机器人`,
         agentId: agentId.trim(),
         ...(credentials ? { credentials, liveProbe: true } : {}),
-        ...(cleanApiBaseUrl ? { apiBaseUrl: cleanApiBaseUrl } : {}),
-        ...(cleanGatewayUrl ? { gatewayUrl: cleanGatewayUrl } : {}),
+        ...(apiBaseUrl.trim() ? { apiBaseUrl: apiBaseUrl.trim() } : {}),
+        ...(gatewayUrl.trim() ? { gatewayUrl: gatewayUrl.trim() } : {}),
       });
       setDiagnostic(res);
       const detectedId =
@@ -128,11 +197,8 @@ export function WorldSetupWizard({
         const autoName = extractDisplayNameFromIdentityLabel(res.identityLabel);
         if (autoName) setBotLabel(autoName);
       }
-      if (res.ok) {
-        toastSuccess("连接测试通过！请点击「保存并启用机器人」使其正式上线。");
-      } else {
-        toastError(res.fixHint || res.summary);
-      }
+      if (res.ok) toastSuccess("连接测试通过！请点击「保存并启用机器人」使其正式上线。");
+      else toastError(res.fixHint || res.summary);
     } catch (err) {
       toastError(friendlyWorldError(err, "连接测试失败，请检查填写内容后重试。"));
     } finally {
@@ -141,67 +207,37 @@ export function WorldSetupWizard({
   };
 
   const handleSubmit = async () => {
-    const cleanBotId = resolvedBotId;
-    const cleanLabel =
-      botLabel.trim() ||
-      (cleanBotId ? `${guide.displayName} 机器人 (${cleanBotId})` : `${guide.displayName} 机器人`);
-    const credentials = buildCredentials(platform, fieldValues);
-    const cleanApiBaseUrl = apiBaseUrl.trim();
-    const cleanGatewayUrl = gatewayUrl.trim();
-    const githubInstallationId =
-      platform === "github" ? (fieldValues.installationId || "").trim() : "";
-    const githubRepos = platform === "github" ? parseRepoList(fieldValues.repos) : [];
-
-    await onCreateAccount({
-      platform,
-      botId: cleanBotId,
-      botLabel: cleanLabel,
-      agentId: agentId.trim(),
-      autoSession,
-      sessionGranularity,
-      groupJoinPolicy,
-      defaultOn: "mention",
-      defaultBack: platform === "qq" ? "reply" : "send",
-      retainHistory,
-      enabled: true,
-      sessionId,
-      ...(credentials ? { credentials } : {}),
-      config: {
-        checklistCompleted: allChecked,
-        liveTransport,
+    await props.onCreateAccount(
+      buildAccountPayload({
+        platform,
+        botId: resolvedBotId,
+        botLabel,
+        displayName: guide.displayName,
+        agentId,
+        sessionId,
+        autoSession,
         sessionGranularity,
         groupJoinPolicy,
-        ...(githubInstallationId ? { installationId: githubInstallationId } : {}),
-        ...(githubRepos.length > 0 ? { repos: githubRepos } : {}),
-        ...(cleanApiBaseUrl ? { apiBaseUrl: cleanApiBaseUrl } : {}),
-        ...(cleanGatewayUrl ? { gatewayUrl: cleanGatewayUrl } : {}),
-      },
-    });
-
-    if (initialChatLabel.trim() !== "") {
-      const chatSlug = initialChatLabel.trim().replace(/\s+/g, "-");
-      const topic = initialTopicLabel.trim();
-      const scopeKey = topic
-        ? `${platform}/${cleanBotId}/group/${chatSlug}/topic/${topic.replace(/\s+/g, "-")}`
-        : `${platform}/${cleanBotId}/group/${chatSlug}`;
-      await onCreateInitialBinding({
-        scopeKey,
-        sessionId,
-        botId: cleanBotId,
-        platform,
-        chatKind: "group",
-        chatLabel: initialChatLabel.trim(),
-        ...(topic ? { topicLabel: topic } : {}),
-        on: "mention",
-        observe: false,
-        back: platform === "qq" ? "reply" : "send",
-        emit: "final",
-        split: false,
-        markdown: true,
         retainHistory,
-      });
+        allChecked,
+        liveTransport,
+        apiBaseUrl,
+        gatewayUrl,
+        fieldValues,
+      }),
+    );
+    if (initialChatLabel.trim() !== "") {
+      await props.onCreateInitialBinding(
+        buildInitialBindingPayload(
+          platform,
+          resolvedBotId,
+          sessionId,
+          initialChatLabel,
+          initialTopicLabel,
+          retainHistory,
+        ),
+      );
     }
-
     setFieldValues({});
     setBotLabel("");
     setApiBaseUrl("");
@@ -209,69 +245,92 @@ export function WorldSetupWizard({
     setInitialChatLabel("");
     setInitialTopicLabel("");
     setDiagnostic(null);
-    onDone();
+    props.onDone();
   };
+
+  return {
+    platform, setPlatform, qqAuthMode, setQqAuthMode, fieldValues, setFieldValues,
+    botLabel, setBotLabel, agentId, setAgentId, autoSession, setAutoSession,
+    groupJoinPolicy, setGroupJoinPolicy, sessionGranularity, setSessionGranularity,
+    retainHistory, setRetainHistory, liveTransport, setLiveTransport,
+    apiBaseUrl, setApiBaseUrl, gatewayUrl, setGatewayUrl,
+    initialChatLabel, setInitialChatLabel, initialTopicLabel, setInitialTopicLabel,
+    checked, setChecked, testing, diagnostic, setDiagnostic, setProbedBotId,
+    guide, resolvedBotId, isQrOnlyStep, canSubmit, handleTestConnection, handleSubmit,
+  };
+}
+
+/** 3-step onboarding wizard guiding users through platform choice, credentials, live probe, and defaults. */
+export function WorldSetupWizard(props: WorldSetupWizardProps) {
+  const st = useSetupWizardState(props);
 
   return (
     <div className="space-y-3">
       <PlatformPicker
-        platform={platform}
-        guide={guide}
-        checked={checked}
-        onSelectPlatform={handlePlatformChange}
-        onToggleChecklist={(id, next) => setChecked((prev) => ({ ...prev, [id]: next }))}
+        platform={st.platform}
+        guide={st.guide}
+        checked={st.checked}
+        onSelectPlatform={(next) => {
+          st.setPlatform(next);
+          st.setDiagnostic(null);
+          st.setProbedBotId("");
+        }}
+        onToggleChecklist={(id, next) => st.setChecked((prev) => ({ ...prev, [id]: next }))}
       />
 
       <div className="space-y-2.5 rounded-xl border border-line bg-surface p-3">
         <CredentialForm
-          platform={platform}
-          guide={guide}
-          qqAuthMode={qqAuthMode}
+          platform={st.platform}
+          guide={st.guide}
+          qqAuthMode={st.qqAuthMode}
           onChangeQqAuthMode={(mode) => {
-            setQqAuthMode(mode);
-            setDiagnostic(null);
+            st.setQqAuthMode(mode);
+            st.setDiagnostic(null);
           }}
-          botLabel={botLabel}
-          onChangeBotLabel={setBotLabel}
-          agentId={agentId}
-          onChangeAgentId={setAgentId}
-          agents={agents}
-          fieldValues={fieldValues}
-          onChangeFieldValue={handleChangeFieldValue}
-          liveTransport={liveTransport}
-          onChangeLiveTransport={setLiveTransport}
-          apiBaseUrl={apiBaseUrl}
-          onChangeApiBaseUrl={setApiBaseUrl}
-          gatewayUrl={gatewayUrl}
-          onChangeGatewayUrl={setGatewayUrl}
-          isQrOnlyStep={isQrOnlyStep}
-          resolvedBotId={resolvedBotId}
+          botLabel={st.botLabel}
+          onChangeBotLabel={st.setBotLabel}
+          agentId={st.agentId}
+          onChangeAgentId={st.setAgentId}
+          agents={props.agents}
+          fieldValues={st.fieldValues}
+          onChangeFieldValue={(key, nextVal) => {
+            st.setFieldValues((prev) => ({ ...prev, [key]: nextVal }));
+            if (key === "botToken" || key === "token" || key === "appId") st.setProbedBotId("");
+          }}
+          liveTransport={st.liveTransport}
+          onChangeLiveTransport={st.setLiveTransport}
+          apiBaseUrl={st.apiBaseUrl}
+          onChangeApiBaseUrl={st.setApiBaseUrl}
+          gatewayUrl={st.gatewayUrl}
+          onChangeGatewayUrl={st.setGatewayUrl}
+          isQrOnlyStep={st.isQrOnlyStep}
+          resolvedBotId={st.resolvedBotId}
         />
       </div>
 
       <ProbeChecklist
-        guide={guide}
-        botLabel={botLabel}
-        isQrOnlyStep={isQrOnlyStep}
-        resolvedBotId={resolvedBotId}
-        diagnostic={diagnostic}
-        testing={testing}
-        canSubmit={canSubmit}
-        busy={busy}
-        groupJoinPolicy={groupJoinPolicy}
-        onChangeGroupJoinPolicy={setGroupJoinPolicy}
-        autoSession={autoSession}
-        onChangeAutoSession={setAutoSession}
-        sessionGranularity={sessionGranularity}
-        onChangeSessionGranularity={setSessionGranularity}
-        retainHistory={retainHistory}
-        onChangeRetainHistory={setRetainHistory}
-        initialChatLabel={initialChatLabel}
-        onChangeInitialChatLabel={setInitialChatLabel}
-        initialTopicLabel={initialTopicLabel}
-        onChangeInitialTopicLabel={setInitialTopicLabel}
-        onTestConnection={() => void handleTestConnection()}
-        onSubmit={() => void handleSubmit()}
+        guide={st.guide}
+        botLabel={st.botLabel}
+        isQrOnlyStep={st.isQrOnlyStep}
+        resolvedBotId={st.resolvedBotId}
+        diagnostic={st.diagnostic}
+        testing={st.testing}
+        canSubmit={st.canSubmit}
+        busy={props.busy}
+        groupJoinPolicy={st.groupJoinPolicy}
+        onChangeGroupJoinPolicy={st.setGroupJoinPolicy}
+        autoSession={st.autoSession}
+        onChangeAutoSession={st.setAutoSession}
+        sessionGranularity={st.sessionGranularity}
+        onChangeSessionGranularity={st.setSessionGranularity}
+        retainHistory={st.retainHistory}
+        onChangeRetainHistory={st.setRetainHistory}
+        initialChatLabel={st.initialChatLabel}
+        onChangeInitialChatLabel={st.setInitialChatLabel}
+        initialTopicLabel={st.initialTopicLabel}
+        onChangeInitialTopicLabel={st.setInitialTopicLabel}
+        onTestConnection={() => void st.handleTestConnection()}
+        onSubmit={() => void st.handleSubmit()}
       />
     </div>
   );

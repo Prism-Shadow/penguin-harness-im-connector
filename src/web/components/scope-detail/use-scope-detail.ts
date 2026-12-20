@@ -1,10 +1,13 @@
 /**
  * Derived state and local history hooks for `WorldScopeDetailCard`.
+ * Computes peer scopes, relay candidates, attached inbound/outbound filters,
+ * cursor watermarks, and manages local history fetching/toggling/purging.
  */
 import { useEffect, useMemo, useState } from "react";
 import { toastError, toastSuccess } from "@prismshadow/penguin-ui";
 import {
   normalizeWorldHookFilterDirection,
+  type WorldBindingRecord,
   type WorldCursorRecord,
   type WorldHookFilterRule,
   type WorldOverviewResponse,
@@ -20,6 +23,7 @@ import {
 import { friendlyWorldError, WORLD_PLATFORM_META } from "../../api-meta";
 import { isScopePassThrough, resolveScopeIsolation } from "./scope-helpers";
 
+/** Input options for `useScopeDetail`. */
 export interface UseScopeDetailOptions {
   selectedScope: WorldScopeNode;
   overview: WorldOverviewResponse;
@@ -32,115 +36,65 @@ export interface UseScopeDetailOptions {
   onRefresh: () => Promise<void>;
 }
 
-export function useScopeDetail({
-  selectedScope,
-  overview,
-  currentSessionId,
-  availableSessions,
-  onBindSession,
-  onSplitIndependent,
-  onRefresh,
-}: UseScopeDetailOptions) {
-  const [targetSessionId, setTargetSessionId] = useState<string>(currentSessionId);
+/** Builds the deduplicated list of candidate target scopes for session relay. */
+function buildRelayCandidates(
+  overview: WorldOverviewResponse,
+  currentScopeKey: string,
+): Array<{ scopeKey: string; label: string }> {
+  const seen = new Set<string>([currentScopeKey]);
+  const out: Array<{ scopeKey: string; label: string }> = [];
+  for (const peer of overview.scopes) {
+    if (seen.has(peer.scopeKey)) continue;
+    seen.add(peer.scopeKey);
+    out.push({
+      scopeKey: peer.scopeKey,
+      label: `[${peer.platformLabel}] ${peer.chatLabel}${peer.topicLabel ? ` / ${peer.topicLabel}` : ""}`,
+    });
+  }
+  for (const disc of overview.discoveredScopes ?? []) {
+    if (seen.has(disc.scopeKey)) continue;
+    seen.add(disc.scopeKey);
+    const platLabel = WORLD_PLATFORM_META[disc.platform]?.badgeLabel ?? disc.platform;
+    out.push({
+      scopeKey: disc.scopeKey,
+      label: `[${platLabel}] ${disc.chatLabel}${disc.topicLabel ? ` / ${disc.topicLabel}` : ""}（刚发现）`,
+    });
+  }
+  return out;
+}
+
+/** Collects inbound and outbound hook filter names attached to a scope's bindings. */
+function collectAttachedScopeFilters(
+  scopeBindings: readonly WorldBindingRecord[],
+  hookFilters: readonly WorldHookFilterRule[],
+): { inbound: string[]; outbound: string[] } {
+  const inbound = new Set<string>();
+  const outbound = new Set<string>();
+  const bindingNames = new Set<string>();
+  for (const b of scopeBindings) {
+    bindingNames.add(b.name);
+    if (b.inboundFilter?.trim()) inbound.add(b.inboundFilter.trim());
+    if (b.outboundFilter?.trim()) outbound.add(b.outboundFilter.trim());
+  }
+  for (const rule of hookFilters) {
+    if (!rule.bindingName || !bindingNames.has(rule.bindingName)) continue;
+    if (normalizeWorldHookFilterDirection(rule.direction) === "outbound") {
+      outbound.add(rule.name);
+    } else {
+      inbound.add(rule.name);
+    }
+  }
+  return { inbound: [...inbound], outbound: [...outbound] };
+}
+
+/** Loads, toggles, and purges locally cached message history for the selected scope. */
+function useScopeHistory(
+  selectedScope: WorldScopeNode,
+  onRefresh: () => Promise<void>,
+) {
   const [historyData, setHistoryData] = useState<WorldScopeMessagesResponse | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyBusy, setHistoryBusy] = useState(false);
-  const [shareTargetKey, setShareTargetKey] = useState<string>("");
-  const [splitFeedback, setSplitFeedback] = useState<{
-    scopeKey: string;
-    newSessionId?: string;
-    summary: string;
-  } | null>(null);
-
-  const hookFilters: WorldHookFilterRule[] = overview.filters ?? [];
-
-  const sessionTitleById = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const s of availableSessions) {
-      if (s.title) map.set(s.sessionId, s.title);
-    }
-    return map;
-  }, [availableSessions]);
-
-  const peerScopes = useMemo(
-    () => overview.scopes.filter((s) => s.scopeKey !== selectedScope.scopeKey),
-    [overview.scopes, selectedScope.scopeKey],
-  );
-
-  const relayCandidates = useMemo(() => {
-    const seen = new Set<string>([selectedScope.scopeKey]);
-    const out: Array<{ scopeKey: string; label: string }> = [];
-    for (const peer of overview.scopes) {
-      if (seen.has(peer.scopeKey)) continue;
-      seen.add(peer.scopeKey);
-      out.push({
-        scopeKey: peer.scopeKey,
-        label: `[${peer.platformLabel}] ${peer.chatLabel}${peer.topicLabel ? ` / ${peer.topicLabel}` : ""}`,
-      });
-    }
-    for (const disc of overview.discoveredScopes ?? []) {
-      if (seen.has(disc.scopeKey)) continue;
-      seen.add(disc.scopeKey);
-      const platLabel = WORLD_PLATFORM_META[disc.platform]?.badgeLabel ?? disc.platform;
-      out.push({
-        scopeKey: disc.scopeKey,
-        label: `[${platLabel}] ${disc.chatLabel}${disc.topicLabel ? ` / ${disc.topicLabel}` : ""}（刚发现）`,
-      });
-    }
-    return out;
-  }, [overview.discoveredScopes, overview.scopes, selectedScope.scopeKey]);
-
-  const selectedIsolation = useMemo(
-    () => resolveScopeIsolation(selectedScope, overview.bindings, overview.scopes),
-    [overview.bindings, overview.scopes, selectedScope],
-  );
-  const selectedPassThrough = useMemo(
-    () => isScopePassThrough(selectedScope, overview.bindings),
-    [overview.bindings, selectedScope],
-  );
-  const selectedScopeBindings = useMemo(
-    () => overview.bindings.filter((b) => b.scopeKey === selectedScope.scopeKey),
-    [overview.bindings, selectedScope.scopeKey],
-  );
-  const attachedScopeFilters = useMemo(() => {
-    const inbound = new Set<string>();
-    const outbound = new Set<string>();
-    const bindingNames = new Set<string>();
-    for (const b of selectedScopeBindings) {
-      bindingNames.add(b.name);
-      if (b.inboundFilter?.trim()) inbound.add(b.inboundFilter.trim());
-      if (b.outboundFilter?.trim()) outbound.add(b.outboundFilter.trim());
-    }
-    for (const rule of hookFilters) {
-      if (rule.bindingName && bindingNames.has(rule.bindingName)) {
-        if (normalizeWorldHookFilterDirection(rule.direction) === "outbound") {
-          outbound.add(rule.name);
-        } else {
-          inbound.add(rule.name);
-        }
-      }
-    }
-    return { inbound: [...inbound], outbound: [...outbound] };
-  }, [hookFilters, selectedScopeBindings]);
-
-  const selectedCursors = useMemo<WorldCursorRecord[]>(() => {
-    if (selectedScope.cursors && selectedScope.cursors.length > 0) return selectedScope.cursors;
-    return (overview.cursors ?? []).filter((c) => c.scopeKey === selectedScope.scopeKey);
-  }, [overview.cursors, selectedScope]);
-
-  useEffect(() => {
-    if (peerScopes.length === 0) {
-      setShareTargetKey("");
-      return;
-    }
-    if (!peerScopes.some((p) => p.scopeKey === shareTargetKey)) {
-      setShareTargetKey(peerScopes[0]!.scopeKey);
-    }
-  }, [peerScopes, shareTargetKey]);
-
-  useEffect(() => {
-    setTargetSessionId(currentSessionId);
-  }, [currentSessionId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -188,6 +142,80 @@ export function useScopeDetail({
     }
   };
 
+  return { historyData, historyLoading, historyBusy, toggleHistory, handlePurge };
+}
+
+/** Hook returning derived scope inspector metadata, local history state, and binding actions. */
+export function useScopeDetail({
+  selectedScope,
+  overview,
+  currentSessionId,
+  availableSessions,
+  onBindSession,
+  onSplitIndependent,
+  onRefresh,
+}: UseScopeDetailOptions) {
+  const [targetSessionId, setTargetSessionId] = useState<string>(currentSessionId);
+  const [shareTargetKey, setShareTargetKey] = useState<string>("");
+  const [splitFeedback, setSplitFeedback] = useState<{
+    scopeKey: string;
+    newSessionId?: string;
+    summary: string;
+  } | null>(null);
+
+  const history = useScopeHistory(selectedScope, onRefresh);
+
+  const sessionTitleById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of availableSessions) {
+      if (s.title) map.set(s.sessionId, s.title);
+    }
+    return map;
+  }, [availableSessions]);
+
+  const peerScopes = useMemo(
+    () => overview.scopes.filter((s) => s.scopeKey !== selectedScope.scopeKey),
+    [overview.scopes, selectedScope.scopeKey],
+  );
+  const relayCandidates = useMemo(
+    () => buildRelayCandidates(overview, selectedScope.scopeKey),
+    [overview, selectedScope.scopeKey],
+  );
+  const selectedIsolation = useMemo(
+    () => resolveScopeIsolation(selectedScope, overview.bindings, overview.scopes),
+    [overview.bindings, overview.scopes, selectedScope],
+  );
+  const selectedPassThrough = useMemo(
+    () => isScopePassThrough(selectedScope, overview.bindings),
+    [overview.bindings, selectedScope],
+  );
+  const selectedScopeBindings = useMemo(
+    () => overview.bindings.filter((b) => b.scopeKey === selectedScope.scopeKey),
+    [overview.bindings, selectedScope.scopeKey],
+  );
+  const attachedScopeFilters = useMemo(
+    () => collectAttachedScopeFilters(selectedScopeBindings, overview.filters ?? []),
+    [overview.filters, selectedScopeBindings],
+  );
+  const selectedCursors = useMemo<WorldCursorRecord[]>(() => {
+    if (selectedScope.cursors && selectedScope.cursors.length > 0) return selectedScope.cursors;
+    return (overview.cursors ?? []).filter((c) => c.scopeKey === selectedScope.scopeKey);
+  }, [overview.cursors, selectedScope]);
+
+  useEffect(() => {
+    if (peerScopes.length === 0) {
+      setShareTargetKey("");
+      return;
+    }
+    if (!peerScopes.some((p) => p.scopeKey === shareTargetKey)) {
+      setShareTargetKey(peerScopes[0]!.scopeKey);
+    }
+  }, [peerScopes, shareTargetKey]);
+
+  useEffect(() => {
+    setTargetSessionId(currentSessionId);
+  }, [currentSessionId]);
+
   const handleAttachExisting = async (scope: WorldScopeNode, explicitSessionId?: string) => {
     await onBindSession({
       scopeKey: scope.scopeKey,
@@ -222,9 +250,7 @@ export function useScopeDetail({
   return {
     targetSessionId,
     setTargetSessionId,
-    historyData,
-    historyLoading,
-    historyBusy,
+    ...history,
     shareTargetKey,
     setShareTargetKey,
     splitFeedback,
@@ -236,8 +262,6 @@ export function useScopeDetail({
     selectedScopeBindings,
     attachedScopeFilters,
     selectedCursors,
-    toggleHistory,
-    handlePurge,
     handleAttachExisting,
     handleSplitSelected,
   };

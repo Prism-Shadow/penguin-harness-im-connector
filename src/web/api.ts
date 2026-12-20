@@ -81,6 +81,7 @@ export type {
   WorldWorkerRunStatus,
 };
 
+/** Fetches the aggregated World workspace snapshot (bots, scopes, bindings, approvals, filters, runtime). */
 export async function getWorldOverview(): Promise<WorldOverviewResponse> {
   const raw = await apiFetch<Partial<WorldOverviewResponse> | null>("/api/world/overview", {
     server: null,
@@ -103,12 +104,14 @@ export async function getWorldOverview(): Promise<WorldOverviewResponse> {
   };
 }
 
+/** Query filters accepted by `listWorldFilters`. */
 export interface ListWorldFiltersQuery {
   direction?: WorldHookFilterDirection;
   scopeKey?: string;
   bindingName?: string;
 }
 
+/** Lists passive inbound/outbound hook filter rules with optional direction/scope/binding filters. */
 export function listWorldFilters(
   filter: ListWorldFiltersQuery = {},
 ): Promise<{ filters: WorldHookFilterRule[]; count?: number }> {
@@ -122,6 +125,7 @@ export function listWorldFilters(
   });
 }
 
+/** Payload for creating or updating a passive hook filter rule. */
 export interface UpsertWorldFilterInput {
   name: string;
   scopeKey: string;
@@ -135,6 +139,7 @@ export interface UpsertWorldFilterInput {
 
 export type UpsertWorldInboundFilterInput = UpsertWorldFilterInput;
 
+/** Creates or updates a passive inbound/outbound hook filter rule. */
 export function upsertWorldFilter(
   input: UpsertWorldFilterInput,
 ): Promise<{ filter: WorldHookFilterRule; filters?: WorldHookFilterRule[] }> {
@@ -156,6 +161,7 @@ export function upsertWorldFilter(
 
 export const upsertWorldInboundFilter = upsertWorldFilter;
 
+/** Removes a passive hook filter rule by unique name. */
 export function deleteWorldFilter(
   name: string,
 ): Promise<{ ok: true; name: string; removed?: boolean }> {
@@ -167,10 +173,12 @@ export function deleteWorldFilter(
 
 export const deleteWorldInboundFilter = deleteWorldFilter;
 
+/** Lists active and recent background worker runs tracked by World runtime. */
 export function getWorldWorkers(): Promise<{ workers: WorldWorkerRunRecord[]; count?: number }> {
   return apiFetch("/api/world/runtime/workers", { server: null });
 }
 
+/** Fetches recent World runtime activity log entries, optionally filtered by scope. */
 export function getWorldActivity(
   opts: { scopeKey?: string; limit?: number } = {},
 ): Promise<{ activities: WorldActivityEntry[]; count: number }> {
@@ -183,6 +191,7 @@ export function getWorldActivity(
   });
 }
 
+/** Splits a shared-session scope into its own dedicated independent host session. */
 export function splitScopeIndependent(scopeKey: string): Promise<{
   binding: WorldBindingRecord;
   newSessionId: string;
@@ -195,6 +204,7 @@ export function splitScopeIndependent(scopeKey: string): Promise<{
   });
 }
 
+/** Opens a local approval request to authorize cross-group context sharing. */
 export function requestCrossGroupShare(
   scopeKey: string,
   targetScopeKey?: string,
@@ -206,10 +216,12 @@ export function requestCrossGroupShare(
   });
 }
 
+/** Fetches live runtime status counters and protocol capabilities. */
 export function getWorldRuntimeStatus(): Promise<WorldRuntimeStatus> {
   return apiFetch<WorldRuntimeStatus>("/api/world/runtime/status", { server: null });
 }
 
+/** Dry-runs message routing and explains which rule, filter, or guard would fire. */
 export function explainWorldRouting(body: WorldExplainRequest): Promise<WorldExplainResponse> {
   return apiFetch<WorldExplainResponse>("/api/world/runtime/explain", {
     method: "POST",
@@ -218,6 +230,7 @@ export function explainWorldRouting(body: WorldExplainRequest): Promise<WorldExp
   });
 }
 
+/** Lists recent outbound delivery receipts and state summary counters. */
 export function getWorldDeliveries(
   opts: { scopeKey?: string; bindingName?: string; state?: WorldDeliveryState; limit?: number } = {},
 ): Promise<{
@@ -236,6 +249,7 @@ export function getWorldDeliveries(
   });
 }
 
+/** Reads locally cached message history for a specific chat scope. */
 export function getScopeMessages(
   scopeKey: string,
   opts: { limit?: number; since?: number } = {},
@@ -252,6 +266,7 @@ export function getScopeMessages(
   );
 }
 
+/** Purges all locally cached messages stored for a specific chat scope. */
 export function purgeScopeMessages(
   scopeKey: string,
 ): Promise<{ ok: true; scopeKey: string; deleted: number }> {
@@ -261,6 +276,7 @@ export function purgeScopeMessages(
   });
 }
 
+/** Updates local history retention settings (enable, max messages, TTL) for a scope. */
 export function setScopeHistoryPolicy(
   scopeKey: string,
   body: { retain: boolean; maxMessages?: number; ttlMs?: number; purgeOnDisable?: boolean },
@@ -272,6 +288,7 @@ export function setScopeHistoryPolicy(
   });
 }
 
+/** Request payload for creating a new scope-to-session binding rule. */
 export interface CreateWorldBindingPayload {
   name?: string;
   scopeKey: string;
@@ -295,12 +312,14 @@ export interface CreateWorldBindingPayload {
   enabled?: boolean;
 }
 
+/** Creates a new scope-to-session binding rule and returns compatibility diagnostics. */
 export function createWorldBinding(
   body: CreateWorldBindingPayload,
 ): Promise<{ binding: WorldBindingRecord; compatibility?: WorldCompatibilityResult }> {
   return apiFetch("/api/world/bindings", { method: "POST", body, server: null });
 }
 
+/** Partial update payload for patching an existing binding rule. */
 export interface PatchWorldBindingPayload {
   sessionId?: string;
   chatLabel?: string;
@@ -319,6 +338,7 @@ export interface PatchWorldBindingPayload {
   enabled?: boolean;
 }
 
+/** Updates an existing binding rule by name. */
 export function patchWorldBinding(
   name: string,
   body: PatchWorldBindingPayload,
@@ -330,6 +350,7 @@ export function patchWorldBinding(
   });
 }
 
+/** Deletes a binding rule by name, optionally purging cached scope history. */
 export function deleteWorldBinding(
   name: string,
   opts: { purgeHistory?: boolean } = {},
@@ -341,6 +362,7 @@ export function deleteWorldBinding(
   });
 }
 
+/** Requests cancellation of the currently running AI turn in a chat scope. */
 export function stopWorldScopeTurn(
   scopeKey: string,
   sessionId?: string,
@@ -357,6 +379,7 @@ export function stopWorldScopeTurn(
   });
 }
 
+/** Hands over an active AI session from one chat scope to another. */
 export function relayWorldSession(
   fromScopeKey: string,
   toScopeKey: string,
@@ -380,6 +403,7 @@ export interface AnswerWorldQuestionResponse {
   summary: string;
 }
 
+/** Submits a desktop user's chosen option for a pending World interactive question. */
 export function answerWorldQuestion(
   questionId: string,
   optionId: string,

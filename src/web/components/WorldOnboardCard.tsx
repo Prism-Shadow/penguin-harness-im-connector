@@ -96,38 +96,91 @@ function defaultCliCommand(platform: WorldPlatform): string {
   return `penguin world --server auth set ${platform} --prompt`;
 }
 
-export function parseWorldOnboardResult(raw: unknown): ParsedWorldOnboardCard | null {
-  let obj: Record<string, unknown> | null = null;
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (!trimmed.startsWith("{")) return null;
-    try {
-      obj = asRecord(JSON.parse(trimmed));
-    } catch {
-      return null;
-    }
-  } else {
-    obj = asRecord(raw);
-  }
-  if (!obj) return null;
-
-  const isExplicitCard = obj.worldOnboardCard === true;
-  const challenge = asRecord(obj.challenge);
-  const submit = asRecord(obj.submit);
-  const challengeKindRaw = challenge ? asNonEmptyString(challenge.kind) : undefined;
-  const hasValidChallengeKind =
-    challengeKindRaw !== undefined &&
-    VALID_CHALLENGE_KINDS.has(challengeKindRaw as WorldAuthChallengeKind);
-
-  const directKindRaw = asNonEmptyString(obj.kind);
-  const isDirectChallenge =
-    directKindRaw !== undefined &&
-    VALID_CHALLENGE_KINDS.has(directKindRaw as WorldAuthChallengeKind) &&
-    inferPlatform(obj.platform) !== undefined;
-
-  if (!isExplicitCard && !hasValidChallengeKind && !isDirectChallenge) {
+/** Parses a raw string or object tool output into a plain record, or returns null. */
+function parseRawObject(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw !== "string") return asRecord(raw);
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) return null;
+  try {
+    return asRecord(JSON.parse(trimmed));
+  } catch {
     return null;
   }
+}
+
+/** Returns the first non-empty trimmed string across candidate fields. */
+function firstString(...values: unknown[]): string | undefined {
+  for (const val of values) {
+    const str = asNonEmptyString(val);
+    if (str) return str;
+  }
+  return undefined;
+}
+
+/** Returns the first sanitized http(s) or root-relative URL across candidate fields. */
+function firstSafeUrl(...values: unknown[]): string | undefined {
+  for (const val of values) {
+    const url = sanitizeSafeUrl(val);
+    if (url) return url;
+  }
+  return undefined;
+}
+
+/** Checks whether the payload represents a recognized Day 0 onboarding card or auth challenge. */
+function isRecognizedOnboardPayload(
+  obj: Record<string, unknown>,
+  challenge: Record<string, unknown> | null,
+): { recognized: boolean; isDirectChallenge: boolean } {
+  const isExplicitCard = obj.worldOnboardCard === true;
+  const challengeKind = challenge ? asNonEmptyString(challenge.kind) : undefined;
+  const hasValidChallenge =
+    challengeKind !== undefined && VALID_CHALLENGE_KINDS.has(challengeKind as WorldAuthChallengeKind);
+  const directKind = asNonEmptyString(obj.kind);
+  const isDirectChallenge =
+    directKind !== undefined &&
+    VALID_CHALLENGE_KINDS.has(directKind as WorldAuthChallengeKind) &&
+    inferPlatform(obj.platform) !== undefined;
+  return {
+    recognized: isExplicitCard || hasValidChallenge || isDirectChallenge,
+    isDirectChallenge,
+  };
+}
+
+/** Resolves whether QR onboarding is supported for the card payload and platform. */
+function resolveQrSupported(
+  source: Record<string, unknown>,
+  obj: Record<string, unknown>,
+  platform: WorldPlatform,
+): boolean {
+  if (typeof source.qrSupported === "boolean") return source.qrSupported;
+  if (typeof obj.qrSupported === "boolean") return obj.qrSupported;
+  return platform === "wechat" || platform === "qq";
+}
+
+/** Extracts non-empty onboarding step labels from the primary source or outer payload. */
+function extractSteps(source: Record<string, unknown>, obj: Record<string, unknown>): string[] {
+  const rawSteps = Array.isArray(source.steps)
+    ? source.steps
+    : Array.isArray(obj.steps)
+      ? obj.steps
+      : [];
+  return rawSteps
+    .map((step) => asNonEmptyString(step))
+    .filter((step): step is string => step !== undefined);
+}
+
+/**
+ * Parses a raw `world_onboard` tool output (JSON string or structured object)
+ * into a normalized `ParsedWorldOnboardCard`, or returns `null` for non-card outputs.
+ */
+export function parseWorldOnboardResult(raw: unknown): ParsedWorldOnboardCard | null {
+  const obj = parseRawObject(raw);
+  if (!obj) return null;
+
+  const challenge = asRecord(obj.challenge);
+  const submit = asRecord(obj.submit);
+  const { recognized, isDirectChallenge } = isRecognizedOnboardPayload(obj, challenge);
+  if (!recognized) return null;
 
   const source = challenge ?? (isDirectChallenge ? obj : submit ?? obj);
   const platform =
@@ -136,58 +189,24 @@ export function parseWorldOnboardResult(raw: unknown): ParsedWorldOnboardCard | 
     inferPlatform(submit?.platform);
   if (!platform) return null;
 
-  const platformMeta = WORLD_PLATFORM_META[platform];
   const platformLabel =
-    asNonEmptyString(source.platformLabel) ??
-    asNonEmptyString(obj.platformLabel) ??
-    platformMeta.label;
-
-  const qrSupported =
-    typeof source.qrSupported === "boolean"
-      ? source.qrSupported
-      : typeof obj.qrSupported === "boolean"
-        ? obj.qrSupported
-        : platform === "wechat" || platform === "qq";
-
+    firstString(source.platformLabel, obj.platformLabel) ?? WORLD_PLATFORM_META[platform].label;
+  const qrSupported = resolveQrSupported(source, obj, platform);
   const kind = inferKind(source.kind ?? obj.kind, platform, qrSupported);
-
-  const oneTimeUrl =
-    sanitizeSafeUrl(source.oneTimeUrl) ??
-    sanitizeSafeUrl(obj.oneTimeUrl) ??
-    sanitizeSafeUrl(submit?.url) ??
-    sanitizeSafeUrl(obj.url);
-
-  const expiresAt = asNonEmptyString(submit?.expiresAt) ?? asNonEmptyString(obj.expiresAt);
-  const qrEndpoint = asNonEmptyString(source.qrEndpoint) ?? asNonEmptyString(obj.qrEndpoint);
-
-  const rawSteps = Array.isArray(source.steps)
-    ? source.steps
-    : Array.isArray(obj.steps)
-      ? obj.steps
-      : [];
-  const steps = rawSteps
-    .map((step) => asNonEmptyString(step))
-    .filter((step): step is string => step !== undefined);
-
-  const cliCommand =
-    asNonEmptyString(source.cliCommand) ??
-    asNonEmptyString(obj.cliCommand) ??
-    defaultCliCommand(platform);
-
-  const title =
-    asNonEmptyString(source.title) ??
-    asNonEmptyString(obj.title) ??
-    `接入 ${platformLabel} 机器人`;
-
+  const oneTimeUrl = firstSafeUrl(source.oneTimeUrl, obj.oneTimeUrl, submit?.url, obj.url);
+  const expiresAt = firstString(submit?.expiresAt, obj.expiresAt);
+  const qrEndpoint = firstString(source.qrEndpoint, obj.qrEndpoint);
+  const steps = extractSteps(source, obj);
+  const cliCommand = firstString(source.cliCommand, obj.cliCommand) ?? defaultCliCommand(platform);
+  const title = firstString(source.title, obj.title) ?? `接入 ${platformLabel} 机器人`;
   const summary =
-    asNonEmptyString(source.summary) ??
-    asNonEmptyString(obj.summary) ??
+    firstString(source.summary, obj.summary) ??
     `按以下安全步骤完成 ${platformLabel} 机器人接入，凭据直接写入本机保险库。`;
-
-  const securityNotice =
-    asNonEmptyString(source.securityNotice) ??
-    asNonEmptyString(submit?.securityNotice) ??
-    asNonEmptyString(obj.securityNotice);
+  const securityNotice = firstString(
+    source.securityNotice,
+    submit?.securityNotice,
+    obj.securityNotice,
+  );
 
   return {
     platform,
