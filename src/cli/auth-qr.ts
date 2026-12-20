@@ -104,11 +104,18 @@ async function pollQrLoginStatus(
   return 1;
 }
 
-export async function runAuthLogin(
+interface ParsedAuthLoginOptions {
+  platform: "qq" | "wechat";
+  timeoutSec: number;
+  sessionFlag?: string;
+  noWait: boolean;
+  json: boolean;
+}
+
+function parseAuthLoginOptions(
   subRest: readonly string[],
-  config: WorldServerRequestConfig,
   io: Pick<WorldCliIo, "stdout" | "stderr">,
-): Promise<number> {
+): { exitCode: number } | { options: ParsedAuthLoginOptions } {
   const parsed = parseSubcommandArgs(subRest, {
     stringFlags: ["session", "timeout-sec"],
     booleanFlags: ["qr", "wait", "json"],
@@ -118,28 +125,113 @@ export async function runAuthLogin(
     io.stdout.write(
       "用法：penguin world --server <url> auth login <qq|wechat> --qr [--session <id>] [--no-wait] [--timeout-sec <n>] [--json]\n",
     );
-    return 0;
+    return { exitCode: 0 };
   }
   if (parsed.error) {
     io.stderr.write(`${parsed.error}\n`);
-    return 1;
+    return { exitCode: 1 };
   }
   const platform = parsed.positionals[0]?.trim().toLowerCase();
   if (platform !== "qq" && platform !== "wechat") {
     io.stderr.write(
       "auth login --qr 仅支持 qq 或 wechat 扫码登录；其他平台请使用 `auth set <platform> --prompt`。\n",
     );
-    return 1;
+    return { exitCode: 1 };
   }
   let timeoutSec = 120;
   if (parsed.strings["timeout-sec"] !== undefined) {
     const n = Number(parsed.strings["timeout-sec"]);
     if (!Number.isFinite(n) || n <= 0) {
       io.stderr.write("参数 --timeout-sec 必须为正数。\n");
-      return 1;
+      return { exitCode: 1 };
     }
     timeoutSec = n;
   }
+  return {
+    options: {
+      platform,
+      timeoutSec,
+      sessionFlag: parsed.strings.session?.trim(),
+      noWait: parsed.booleans.wait === false,
+      json: Boolean(parsed.booleans.json),
+    },
+  };
+}
+
+async function resolveQrScanEndpoint(
+  challenge: WorldAuthChallenge,
+  platform: "qq" | "wechat",
+  sessionFlag: string | undefined,
+  config: WorldServerRequestConfig,
+): Promise<string> {
+  let scanEndpoint = challenge.qrEndpoint || `/api/sessions/:sessionId/messaging/${platform}/scan`;
+  if (scanEndpoint.startsWith("http://") || scanEndpoint.startsWith("https://")) {
+    try {
+      scanEndpoint = new URL(scanEndpoint).pathname;
+    } catch {
+      // keep as-is
+    }
+  }
+  if (scanEndpoint.includes(":sessionId")) {
+    let sessionId = sessionFlag;
+    if (!sessionId) {
+      const ov = await requestWorldApi<WorldOverviewResponse>(config, "GET", "/api/world/overview");
+      if (ov.ok) sessionId = ov.data.bindings?.[0]?.sessionId;
+    }
+    scanEndpoint = scanEndpoint.replace(":sessionId", encodeURIComponent(sessionId || "default"));
+  }
+  return scanEndpoint;
+}
+
+function writeQrNoWaitOutput(
+  params: {
+    platform: "qq" | "wechat";
+    platformLabel: string;
+    scanEndpoint: string;
+    taskId: string;
+    status?: string;
+    qrUrl?: string;
+    qrAscii?: string;
+    pollMs?: number;
+    securityNotice?: string;
+    json: boolean;
+  },
+  io: Pick<WorldCliIo, "stdout">,
+): void {
+  if (params.json) {
+    const outPayload = {
+      ok: true,
+      platform: params.platform,
+      status: params.status ?? "pending",
+      taskId: params.taskId,
+      ...(params.qrUrl ? { qrUrl: params.qrUrl } : {}),
+      ...(params.qrAscii ? { qrAscii: params.qrAscii } : {}),
+      ...(params.pollMs !== undefined ? { pollMs: params.pollMs } : {}),
+      scanEndpoint: params.scanEndpoint,
+      ...(params.securityNotice ? { securityNotice: params.securityNotice } : {}),
+    };
+    io.stdout.write(`${JSON.stringify(outPayload, null, 2)}\n`);
+    return;
+  }
+  const lines = [
+    `📱 ${params.platformLabel} 扫码登录已启动（--no-wait，未阻塞轮询）`,
+    `  任务 ID：${params.taskId}`,
+    ...(params.qrUrl ? [`  二维码链接：${params.qrUrl}`] : []),
+    ...(params.qrAscii ? ["", params.qrAscii, ""] : []),
+    `  轮询端点：POST ${params.scanEndpoint}/poll`,
+    ...(params.securityNotice ? [`  安全提醒：${params.securityNotice}`] : []),
+  ];
+  io.stdout.write(`${lines.join("\n")}\n`);
+}
+
+export async function runAuthLogin(
+  subRest: readonly string[],
+  config: WorldServerRequestConfig,
+  io: Pick<WorldCliIo, "stdout" | "stderr">,
+): Promise<number> {
+  const parsedOpts = parseAuthLoginOptions(subRest, io);
+  if ("exitCode" in parsedOpts) return parsedOpts.exitCode;
+  const { platform, timeoutSec, sessionFlag, noWait, json } = parsedOpts.options;
 
   const startRes = await requestWorldApi<WorldAuthChallenge | { challenge: WorldAuthChallenge }>(
     config,
@@ -155,23 +247,7 @@ export async function runAuthLogin(
     "challenge" in startRes.data && startRes.data.challenge
       ? startRes.data.challenge
       : (startRes.data as WorldAuthChallenge);
-
-  let scanEndpoint = challenge.qrEndpoint || `/api/sessions/:sessionId/messaging/${platform}/scan`;
-  if (scanEndpoint.startsWith("http://") || scanEndpoint.startsWith("https://")) {
-    try {
-      scanEndpoint = new URL(scanEndpoint).pathname;
-    } catch {
-      // keep as-is
-    }
-  }
-  if (scanEndpoint.includes(":sessionId")) {
-    let sessionId = parsed.strings.session?.trim();
-    if (!sessionId) {
-      const ov = await requestWorldApi<WorldOverviewResponse>(config, "GET", "/api/world/overview");
-      if (ov.ok) sessionId = ov.data.bindings?.[0]?.sessionId;
-    }
-    scanEndpoint = scanEndpoint.replace(":sessionId", encodeURIComponent(sessionId || "default"));
-  }
+  const scanEndpoint = await resolveQrScanEndpoint(challenge, platform, sessionFlag, config);
 
   const scanRes = await requestWorldApi<{
     taskId: string;
@@ -189,35 +265,26 @@ export async function runAuthLogin(
 
   const { taskId, qrUrl, qrAscii, pollMs } = scanRes.data;
   const platformLabel = challenge.platformLabel || platform;
-  if (parsed.booleans.wait === false) {
-    const outPayload = {
-      ok: true,
-      platform,
-      status: scanRes.data.status ?? "pending",
-      taskId,
-      ...(qrUrl ? { qrUrl } : {}),
-      ...(qrAscii ? { qrAscii } : {}),
-      ...(pollMs !== undefined ? { pollMs } : {}),
-      scanEndpoint,
-      ...(challenge.securityNotice ? { securityNotice: challenge.securityNotice } : {}),
-    };
-    if (parsed.booleans.json) {
-      io.stdout.write(`${JSON.stringify(outPayload, null, 2)}\n`);
-    } else {
-      const lines = [
-        `📱 ${platformLabel} 扫码登录已启动（--no-wait，未阻塞轮询）`,
-        `  任务 ID：${taskId}`,
-        ...(qrUrl ? [`  二维码链接：${qrUrl}`] : []),
-        ...(qrAscii ? ["", qrAscii, ""] : []),
-        `  轮询端点：POST ${scanEndpoint}/poll`,
-        ...(challenge.securityNotice ? [`  安全提醒：${challenge.securityNotice}`] : []),
-      ];
-      io.stdout.write(`${lines.join("\n")}\n`);
-    }
+  if (noWait) {
+    writeQrNoWaitOutput(
+      {
+        platform,
+        platformLabel,
+        scanEndpoint,
+        taskId,
+        status: scanRes.data.status,
+        qrUrl,
+        qrAscii,
+        pollMs,
+        securityNotice: challenge.securityNotice,
+        json,
+      },
+      io,
+    );
     return 0;
   }
 
-  if (!parsed.booleans.json) {
+  if (!json) {
     const lines = [
       `📱 ${platformLabel} 终端扫码登录`,
       `  任务 ID：${taskId}`,
@@ -238,7 +305,7 @@ export async function runAuthLogin(
       initialStatus: scanRes.data.status ?? "pending",
       ...(pollMs !== undefined ? { pollMs } : {}),
       timeoutSec,
-      json: Boolean(parsed.booleans.json),
+      json,
     },
     config,
     io,

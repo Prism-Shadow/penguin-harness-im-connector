@@ -186,7 +186,7 @@ flowchart TD
    - 陌生群友默认 `chat_only` 沙箱，诱导执行 `bash`/读文件/改规则被 Core `HostToolGuard` 100% 硬拦截，群内 `/confirm` 硬拒绝。
 3. **Day 0 与三端齐平收益**：
    - 桌面聊天框说「我想接一个 Telegram 机器人」→ 工具折叠后仍直接呈现 `WorldOnboardCard`，且 `oneTimeUrl` 准确跟随当前运行端口（如 `http://localhost:7378`）；
-   - `penguin world --server` 联机命令全齐平，不带 `--server` 时 100% 透明代理独立 `world-im` CLI。
+   - `penguin world` 联机命令全齐平：省略 `--server` 时零配置自动探测连接本机运行中的 Penguin Server（`PORT` / `7364` / `7378`），也可显式通过 `--server` 或 `PENGUIN_SERVER_URL` 指定目标实例。
 
 ### 3. GitHub App 完整 Maintainer / Collaborator 收益验收清单
 
@@ -223,7 +223,7 @@ flowchart TD
 | **L4** | `src/engine/` | `WorldLiveController`、Per-Session FIFO 调度、双向 Hook 过滤引擎（`hook-filters.ts`）、**零代码脚本预设生成器（`filter-presets.ts`）**、`sendChecked`、IM 控制指令、审批与 GitHub 405/409 Rebase 恢复、交互式提问卡、隔离 Git Worktree Worker | L0–L3 + Core 类型 |
 | **L5** | `src/agent/` | 18 个规范 World Agent 工具（`world_*`）+ 3 档群友安全沙箱 `HostToolGuard`（`chat_only` / `workspace_readonly` / `inherit`） | L0–L4 |
 | **L6** | `src/server/` & `src/index.ts` | `@Module` `WorldPluginModule`（挂载 `/api/world` 与无登录 HMAC-SHA256 `/api/world/webhooks`）+ `@Component` `WorldPlugin` 卡片与 `world-collaboration` Skill 声明 | L0–L5 + `hono` + 宿主插件契约 |
-| **L7** | `src/cli/` | `ShippedCommandsModule` 插件入口（`penguin world ...`，支持 `--server` 联机与无 `--server` 透明代理独立 `world-im`） | L0 + `commander` + Core CLI 契约 |
+| **L7** | `src/cli/` | `ShippedCommandsModule` 插件入口（`penguin world ...`，内置本机 Penguin Server 自动探测与 `--server` / `PENGUIN_SERVER_URL` 显式指定，完全自包含） | L0 + `commander` + Core CLI 契约 |
 | **L8** | `src/web/` | 纯 `@prismshadow/penguin-web-plugin` + `@prismshadow/penguin-ui` Dock 控制台（受 `WebAppModule.serverModules` 门控）与聊天内嵌 `WorldOnboardCard` | L0 + Web 插件契约 |
 
 ### 2. 独立存储、无损只读迁移与确定性卸载（`effect()`）

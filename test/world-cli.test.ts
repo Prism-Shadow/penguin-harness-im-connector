@@ -1,9 +1,11 @@
 /**
- * `penguin world`: dual-mode tests.
- *
- * 1. Standalone transparent proxy fallback when `--server` / `PENGUIN_SERVER_URL` is absent.
- * 2. Live bidirectional Penguin Server sync (`/api/world/...`) when `--server` or
- *    `PENGUIN_SERVER_URL` is configured, backed by a real local `node:http` mock server.
+ * `penguin world`: CLI tests covering:
+ * 1. Offline help rendering (`--help`, `-h`, `help`, bare `penguin world`, `<cmd> --help`).
+ * 2. Zero-config local Penguin Server auto-discovery (`PENGUIN_WORLD_LOCAL_PORTS`, `PORT`),
+ *    URL priority (`--server` > `PENGUIN_SERVER_URL` > local auto-discovery), and clear
+ *    unreachable-server guidance.
+ * 3. Live Penguin Server sync (`/api/world/...`) across all subcommands backed by a real
+ *    local `node:http` mock server.
  */
 import fs from "node:fs";
 import http from "node:http";
@@ -15,11 +17,12 @@ import { Command } from "commander";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   deriveScopeParts,
+  discoverLocalPenguinServer,
   registerWorldCliCommand,
-  resolveWorldCliPath,
+  resolveLocalServerCandidates,
   runWorldCli,
 } from "../src/cli/world-entry.js";
-import { worldZh } from "../src/cli/world.messages.js";
+import { worldEn, worldZh } from "../src/cli/world.messages.js";
 
 /** Runs `penguin world ...` through a real Commander instance wired by `registerWorldCliCommand`. */
 async function cli(argv: readonly string[]): Promise<number> {
@@ -122,13 +125,26 @@ interface MockBinding {
   updatedAt: string;
 }
 
-describe("penguin world — standalone proxy fallback", () => {
+/** Reserves and immediately closes a loopback port to obtain a guaranteed unreachable port. */
+async function reserveClosedLocalPort(): Promise<number> {
+  const srv = http.createServer();
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+  const port = (srv.address() as AddressInfo).port;
+  await new Promise<void>((resolve) => srv.close(() => resolve()));
+  return port;
+}
+
+describe("penguin world — offline help & local Penguin Server auto-discovery", () => {
   const savedServerUrl = process.env.PENGUIN_SERVER_URL;
   const savedAuthToken = process.env.PENGUIN_AUTH_TOKEN;
+  const savedLocalPorts = process.env.PENGUIN_WORLD_LOCAL_PORTS;
+  const savedPort = process.env.PORT;
 
   beforeEach(() => {
     delete process.env.PENGUIN_SERVER_URL;
     delete process.env.PENGUIN_AUTH_TOKEN;
+    delete process.env.PENGUIN_WORLD_LOCAL_PORTS;
+    delete process.env.PORT;
   });
 
   afterAll(() => {
@@ -136,59 +152,244 @@ describe("penguin world — standalone proxy fallback", () => {
     else process.env.PENGUIN_SERVER_URL = savedServerUrl;
     if (savedAuthToken === undefined) delete process.env.PENGUIN_AUTH_TOKEN;
     else process.env.PENGUIN_AUTH_TOKEN = savedAuthToken;
+    if (savedLocalPorts === undefined) delete process.env.PENGUIN_WORLD_LOCAL_PORTS;
+    else process.env.PENGUIN_WORLD_LOCAL_PORTS = savedLocalPorts;
+    if (savedPort === undefined) delete process.env.PORT;
+    else process.env.PORT = savedPort;
   });
 
-  it("resolves standalone world-im/src/cli.mjs", () => {
-    const cliPath = resolveWorldCliPath();
-    expect(cliPath).not.toBeNull();
-    expect(path.normalize(cliPath!)).toMatch(/world-im[\\/]src[\\/]cli\.mjs$/);
+  it("prints comprehensive Chinese help for `--help`, `-h`, `help`, and bare `penguin world` offline", async () => {
+    for (const argv of [["world", "--help"], ["world", "-h"], ["world", "help"], ["world"]]) {
+      const { out, err, result } = await captureIo(() => cli(argv));
+      expect(result).toBe(0);
+      expect(err).toBe("");
+      expect(out).toContain("Penguin World");
+      expect(out).toContain("主动通道");
+      expect(out).toContain("被动绑定与双端过滤脚本");
+      expect(out).toContain("--server <url>");
+      expect(out).not.toContain(["world", "im"].join("-"));
+      expect(out).not.toContain(["WORLD", "CLI", "PATH"].join("_"));
+    }
   });
 
-  it("forwards `penguin world --help` to world-im CLI and exits 0", async () => {
-    const { out, err, result } = await captureIo(() => cli(["world", "--help"]));
-    expect(result).toBe(0);
-    expect(err).toBe("");
-    expect(out).toContain("ls / watch / call / binding");
+  it("renders `penguin world binding --help` and `penguin world hook --help` offline and exits 0", async () => {
+    const bindingRes = await captureIo(() => cli(["world", "binding", "--help"]));
+    expect(bindingRes.result).toBe(0);
+    expect(bindingRes.err).toBe("");
+    expect(bindingRes.out).toContain("binding");
+
+    const hookRes = await captureIo(() => cli(["world", "hook", "--help"]));
+    expect(hookRes.result).toBe(0);
+    expect(hookRes.err).toBe("");
+    expect(hookRes.out).toContain("hook");
   });
 
-  it("forwards `penguin world demo --json` and outputs valid JSON from world-im", async () => {
-    const { out, err, result } = await captureIo(() => cli(["world", "demo", "--json"]));
-    expect(result).toBe(0);
-    expect(err).toBe("");
-    const parsed = JSON.parse(out) as Record<string, unknown>;
-    expect(parsed).toBeTypeOf("object");
-    expect(parsed).not.toBeNull();
-    expect(parsed.privateChat).toBeDefined();
-    expect(parsed.reply).toBeDefined();
-    expect(parsed.send).toBeDefined();
+  it("deduplicates local candidate ports from PORT + defaults and respects PENGUIN_WORLD_LOCAL_PORTS", () => {
+    expect(resolveLocalServerCandidates({ PORT: "7378" })).toEqual([
+      "http://localhost:7378",
+      "http://localhost:7364",
+    ]);
+    expect(resolveLocalServerCandidates({ PORT: "8123" })).toEqual([
+      "http://localhost:8123",
+      "http://localhost:7364",
+      "http://localhost:7378",
+    ]);
+    expect(
+      resolveLocalServerCandidates({
+        PORT: "8123",
+        PENGUIN_WORLD_LOCAL_PORTS: "19001, http://127.0.0.1:19002/, 19001",
+      }),
+    ).toEqual(["http://localhost:19001", "http://127.0.0.1:19002"]);
   });
 
-  it("forwards `penguin world binding --help` cleanly and exits 0", async () => {
-    const { out, err, result } = await captureIo(() => cli(["world", "binding", "--help"]));
-    expect(result).toBe(0);
-    expect(err).toBe("");
-    expect(out).toContain("binding");
-  });
-
-  it("forwards backward-compatible `penguin world hook --help` cleanly and exits 0", async () => {
-    const { out, err, result } = await captureIo(() => cli(["world", "hook", "--help"]));
-    expect(result).toBe(0);
-    expect(err).toBe("");
-    expect(out.trim().length).toBeGreaterThan(0);
-  });
-
-  it("returns exit code 1 with a helpful error when world-im CLI cannot be located", async () => {
-    const out: string[] = [];
-    const err: string[] = [];
-    const code = await runWorldCli(["--help"], {
-      cliPath: null,
-      env: {},
-      stdout: { write: (s) => void out.push(s) },
-      stderr: { write: (s) => void err.push(s) },
+  it("auto-discovers a running local Penguin Server via PENGUIN_WORLD_LOCAL_PORTS and runs `status --json`", async () => {
+    const closedPort = await reserveClosedLocalPort();
+    const mockStatus = {
+      online: true,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      uptimeMs: 12_000,
+      worldProtocolMajor: 2,
+      activeReceivers: [],
+      bindingCount: 0,
+      accountCount: 1,
+      inboundCount: 3,
+      outboundCount: 2,
+      lastEventAt: null,
+    };
+    const localSrv = http.createServer((req, res) => {
+      if (req.url === "/api/world/status") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (req.url === "/api/world/runtime/status") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(mockStatus));
+        return;
+      }
+      res.writeHead(404).end();
     });
-    expect(code).toBe(1);
-    expect(out.join("")).toBe("");
-    expect(err.join("")).toContain("WORLD_CLI_PATH");
+    await new Promise<void>((resolve) => localSrv.listen(0, "127.0.0.1", () => resolve()));
+    const livePort = (localSrv.address() as AddressInfo).port;
+
+    try {
+      const res = await runBuffered(["status", "--json"], {
+        PENGUIN_WORLD_LOCAL_PORTS: `${closedPort},${livePort}`,
+      });
+      expect(res.code).toBe(0);
+      expect(res.err).toBe("");
+      const parsed = JSON.parse(res.out) as { online: boolean; accountCount: number };
+      expect(parsed.online).toBe(true);
+      expect(parsed.accountCount).toBe(1);
+    } finally {
+      await new Promise<void>((resolve) => localSrv.close(() => resolve()));
+    }
+  });
+
+  it("recognizes auth-gated local Penguin Server (HTTP 401 on /api/world/status) and /api/health fallback", async () => {
+    const authSrv = http.createServer((req, res) => {
+      if (req.url === "/api/world/status") {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "unauthorized" }));
+        return;
+      }
+      if (req.url === "/api/world/runtime/status" && req.headers.authorization === "Bearer tok-42") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            online: true,
+            startedAt: null,
+            uptimeMs: 0,
+            worldProtocolMajor: 2,
+            activeReceivers: [],
+            bindingCount: 0,
+            accountCount: 0,
+            inboundCount: 0,
+            outboundCount: 0,
+            lastEventAt: null,
+          }),
+        );
+        return;
+      }
+      res.writeHead(401).end();
+    });
+    await new Promise<void>((resolve) => authSrv.listen(0, "127.0.0.1", () => resolve()));
+    const authPort = (authSrv.address() as AddressInfo).port;
+
+    const healthOnlySrv = http.createServer((req, res) => {
+      if (req.url === "/api/health") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => healthOnlySrv.listen(0, "127.0.0.1", () => resolve()));
+    const healthPort = (healthOnlySrv.address() as AddressInfo).port;
+
+    try {
+      const authRes = await runBuffered(["--token", "tok-42", "status", "--json"], {
+        PORT: String(authPort),
+      });
+      expect(authRes.code).toBe(0);
+      expect(JSON.parse(authRes.out).online).toBe(true);
+
+      const discovered = await discoverLocalPenguinServer({
+        env: { PENGUIN_WORLD_LOCAL_PORTS: String(healthPort) },
+      });
+      expect(discovered.url).toBe(`http://localhost:${healthPort}`);
+    } finally {
+      await new Promise<void>((resolve) => authSrv.close(() => resolve()));
+      await new Promise<void>((resolve) => healthOnlySrv.close(() => resolve()));
+    }
+  });
+
+  it("prioritizes explicit `--server` over `PENGUIN_SERVER_URL` and auto-discovery", async () => {
+    const srvA = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          online: true,
+          startedAt: null,
+          uptimeMs: 0,
+          worldProtocolMajor: 2,
+          activeReceivers: [],
+          bindingCount: 11,
+          accountCount: 0,
+          inboundCount: 0,
+          outboundCount: 0,
+          lastEventAt: null,
+        }),
+      );
+    });
+    const srvB = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          online: true,
+          startedAt: null,
+          uptimeMs: 0,
+          worldProtocolMajor: 2,
+          activeReceivers: [],
+          bindingCount: 22,
+          accountCount: 0,
+          inboundCount: 0,
+          outboundCount: 0,
+          lastEventAt: null,
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => srvA.listen(0, "127.0.0.1", () => resolve()));
+    await new Promise<void>((resolve) => srvB.listen(0, "127.0.0.1", () => resolve()));
+    const urlA = `http://127.0.0.1:${(srvA.address() as AddressInfo).port}`;
+    const urlB = `http://127.0.0.1:${(srvB.address() as AddressInfo).port}`;
+
+    try {
+      const explicitRes = await runBuffered(["--server", urlA, "status", "--json"], {
+        PENGUIN_SERVER_URL: urlB,
+      });
+      expect(explicitRes.code).toBe(0);
+      expect(JSON.parse(explicitRes.out).bindingCount).toBe(11);
+
+      const envRes = await runBuffered(["status", "--json"], {
+        PENGUIN_SERVER_URL: urlB,
+      });
+      expect(envRes.code).toBe(0);
+      expect(JSON.parse(envRes.out).bindingCount).toBe(22);
+    } finally {
+      await new Promise<void>((resolve) => srvA.close(() => resolve()));
+      await new Promise<void>((resolve) => srvB.close(() => resolve()));
+    }
+  });
+
+  it("returns exit code 1 with friendly Chinese (and English) guidance when no local server is reachable", async () => {
+    const deadPort = await reserveClosedLocalPort();
+    const res = await runBuffered(["status"], {
+      PENGUIN_WORLD_LOCAL_PORTS: String(deadPort),
+    });
+    expect(res.code).toBe(1);
+    expect(res.out).toBe("");
+    expect(res.err).toContain("未检测到运行中的本地 Penguin Server");
+    expect(res.err).toContain("--server");
+    expect(res.err).toContain("PENGUIN_SERVER_URL");
+    expect(res.err).not.toContain(["world", "im"].join("-"));
+    expect(res.err).not.toContain(["WORLD", "CLI", "PATH"].join("_"));
+
+    const enOut: string[] = [];
+    const enErr: string[] = [];
+    const enCode = await runWorldCli(
+      ["status"],
+      {
+        env: { PENGUIN_WORLD_LOCAL_PORTS: String(deadPort) },
+        stdout: { write: (s) => void enOut.push(s) },
+        stderr: { write: (s) => void enErr.push(s) },
+      },
+      { language: "en", ...worldEn },
+    );
+    expect(enCode).toBe(1);
+    expect(enOut.join("")).toBe("");
+    expect(enErr.join("")).toContain("No running local Penguin Server was found");
+    expect(enErr.join("")).toContain("PENGUIN_SERVER_URL");
   });
 });
 
@@ -371,7 +572,6 @@ describe("penguin world — live Penguin Server sync mode", () => {
           startedAt: "2026-01-01T00:00:00.000Z",
           uptimeMs: 65_000,
           worldProtocolMajor: 2,
-          worldRuntimePath: "/mock/world-im",
           worldFeatures: ["scopes", "live-transport"],
           activeReceivers: [
             {
@@ -380,7 +580,6 @@ describe("penguin world — live Penguin Server sync mode", () => {
               mode: "live",
               connection: "ready",
               scopeCount: 1,
-              viaWorldRuntime: true,
               transportMode: "live",
               transportState: "connected",
               identityLabel: "PenguinQQBot",

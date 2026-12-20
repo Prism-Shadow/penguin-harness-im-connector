@@ -11,7 +11,7 @@ Standalone full-stack PenguinHarness plugin (`Server` · `Web` · `CLI` · `Skil
 - `src/engine/` (**L4**): `WorldLiveController`, FIFO per-session turn dispatcher, symmetric Inbound/Outbound script filters, `sendChecked` drift guard, IM control commands, approvals & GitHub 405/409 rebase recovery, interactive questions, and Git worktree workers.
 - `src/agent/` (**L5**): 18 canonical World Agent tools + 3-tier `HostToolGuard` member sandbox (`chat_only` / `workspace_readonly` / `inherit`).
 - `src/server/` & `src/index.ts` (**L6**): `@Module` `WorldPluginModule` (mounts `/api/world` + HMAC-SHA256 `/api/world/webhooks`, registers tools & guard on `globalThis` Symbol registry, full `effect()` teardown) + `WorldPlugin` card/skill metadata.
-- `src/cli/` (**L7**): `ShippedCommandsModule` plugin entry (`penguin world ...` — online server mode + standalone `world-im` proxy fallback).
+- `src/cli/` (**L7**): `ShippedCommandsModule` plugin entry (`penguin world ...` — zero-config local Penguin Server auto-discovery with explicit `--server` / `PENGUIN_SERVER_URL` override).
 - `src/web/` (**L8**): Pure `@prismshadow/penguin-web-plugin` + `@prismshadow/penguin-ui` Dock panel (`WebAppModule.serverModules` gated) + chat-inline `world_onboard` card.
 - `skills/world-collaboration/`: Agent skill covering Day 0 onboarding, 4-quadrant recipes, dual filters, and Router-Worker handovers.
 - `legacy-preview/`: Archived early external preview harness & compatibility suite preserved for reference.

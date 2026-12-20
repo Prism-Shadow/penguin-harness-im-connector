@@ -1,6 +1,11 @@
 /**
- * Authentication CLI subcommands for `penguin world --server <url>`:
- * - auth status / start / login / onetime / set / owners / claim-owner
+ * Authentication & onboarding CLI subcommands for `penguin world`:
+ * - `auth status`: view connected bots, credentials status, and pending owner claims
+ * - `auth start`: print step-by-step onboarding guidance for a platform
+ * - `auth login`: terminal QR-code login for QQ / WeChat
+ * - `auth onetime`: issue a 5-minute single-use local credential form URL
+ * - `auth set`: save platform credentials (supports muted `--prompt` stdin without secret echo)
+ * - `auth owners` / `auth claim-owner`: first-message owner claim flow
  *
  * Strict DAG rule: MUST NOT import `./world-entry.js` or sibling command files.
  */
@@ -203,53 +208,83 @@ interface AuthSetSecrets {
   privateKeyPem?: string;
 }
 
+interface PlatformSecretPromptSpec {
+  needsPrompt(secrets: AuthSetSecrets): boolean;
+  prompt: string;
+  emptyError: string;
+  assign(secrets: AuthSetSecrets, value: string): void;
+}
+
+/** Platform-indexed secret prompt definitions for `auth set --prompt`. */
+const PLATFORM_SECRET_PROMPTS: Readonly<Record<string, PlatformSecretPromptSpec>> = {
+  telegram: {
+    needsPrompt: (s) => !s.botTok && !s.rawTok,
+    prompt: "请输入 telegram Bot Token（隐蔽输入，不回显）：",
+    emptyError: "未从标准输入读取到有效 Bot Token，已取消保存。",
+    assign: (s, val) => {
+      s.botTok = val;
+    },
+  },
+  discord: {
+    needsPrompt: (s) => !s.botTok && !s.rawTok,
+    prompt: "请输入 discord Bot Token（隐蔽输入，不回显）：",
+    emptyError: "未从标准输入读取到有效 Bot Token，已取消保存。",
+    assign: (s, val) => {
+      s.botTok = val;
+    },
+  },
+  qq: {
+    needsPrompt: (s) => !s.appSecret,
+    prompt: "请输入 qq App Secret（隐蔽输入，不回显）：",
+    emptyError: "未从标准输入读取到有效 App Secret，已取消保存。",
+    assign: (s, val) => {
+      s.appSecret = val;
+    },
+  },
+  feishu: {
+    needsPrompt: (s) => !s.appSecret,
+    prompt: "请输入 feishu App Secret（隐蔽输入，不回显）：",
+    emptyError: "未从标准输入读取到有效 App Secret，已取消保存。",
+    assign: (s, val) => {
+      s.appSecret = val;
+    },
+  },
+  wechat: {
+    needsPrompt: (s) => !s.rawTok && !s.botTok,
+    prompt: "请输入微信 Token（隐蔽输入，不回显）：",
+    emptyError: "未从标准输入读取到有效微信 Token，已取消保存。",
+    assign: (s, val) => {
+      s.rawTok = val;
+    },
+  },
+  github: {
+    needsPrompt: (s) => !s.privateKeyPath,
+    prompt: "请输入 GitHub App .pem 私钥路径或内容（隐蔽输入，不回显）：",
+    emptyError: "未从标准输入读取到有效私钥信息，已取消保存。",
+    assign: (s, val) => {
+      if (val.startsWith("-----BEGIN")) s.privateKeyPem = val;
+      else s.privateKeyPath = val;
+    },
+  },
+};
+
+/** Prompts via muted stdin for the platform's missing secret when `--prompt` is passed. */
 async function promptMissingPlatformSecret(
   platform: string,
   secrets: AuthSetSecrets,
   io: Pick<WorldCliIo, "stderr" | "stdin">,
 ): Promise<boolean> {
+  const spec = PLATFORM_SECRET_PROMPTS[platform];
+  if (!spec || !spec.needsPrompt(secrets)) return true;
+
   const reader = createStdinSecretReader(io);
   try {
-    if (platform === "telegram" || platform === "discord") {
-      if (!secrets.botTok && !secrets.rawTok) {
-        const val = await reader.readSecret(`请输入 ${platform} Bot Token（隐蔽输入，不回显）：`);
-        if (!val) {
-          io.stderr.write("未从标准输入读取到有效 Bot Token，已取消保存。\n");
-          return false;
-        }
-        secrets.botTok = val;
-      }
-    } else if (platform === "qq" || platform === "feishu") {
-      if (!secrets.appSecret) {
-        const val = await reader.readSecret(`请输入 ${platform} App Secret（隐蔽输入，不回显）：`);
-        if (!val) {
-          io.stderr.write("未从标准输入读取到有效 App Secret，已取消保存。\n");
-          return false;
-        }
-        secrets.appSecret = val;
-      }
-    } else if (platform === "wechat") {
-      if (!secrets.rawTok && !secrets.botTok) {
-        const val = await reader.readSecret("请输入微信 Token（隐蔽输入，不回显）：");
-        if (!val) {
-          io.stderr.write("未从标准输入读取到有效微信 Token，已取消保存。\n");
-          return false;
-        }
-        secrets.rawTok = val;
-      }
-    } else if (platform === "github") {
-      if (!secrets.privateKeyPath) {
-        const val = await reader.readSecret(
-          "请输入 GitHub App .pem 私钥路径或内容（隐蔽输入，不回显）：",
-        );
-        if (!val) {
-          io.stderr.write("未从标准输入读取到有效私钥信息，已取消保存。\n");
-          return false;
-        }
-        if (val.startsWith("-----BEGIN")) secrets.privateKeyPem = val;
-        else secrets.privateKeyPath = val;
-      }
+    const val = await reader.readSecret(spec.prompt);
+    if (!val) {
+      io.stderr.write(`${spec.emptyError}\n`);
+      return false;
     }
+    spec.assign(secrets, val);
     return true;
   } catch (err) {
     io.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
@@ -259,6 +294,34 @@ async function promptMissingPlatformSecret(
   }
 }
 
+/** Formats human-readable output for a saved account + live diagnostic summary. */
+function formatAuthSetSummary(
+  data: {
+    account: WorldAccountRecord & { sessionGranularity?: string; groupJoinPolicy?: string };
+    hasCredentials?: boolean;
+    diagnostic?: { ok?: boolean; statusLabel?: string; summary?: string; fixHint?: string };
+  },
+  groupJoinPolicy?: string,
+): string {
+  const acc = data.account;
+  const lines = [
+    `✅ 已保存 ${acc.platform} 机器人账号：${acc.botLabel} (${acc.botId})`,
+    `  账号标识：${acc.name} | 凭据状态：${data.hasCredentials ? "已安全写入（不回显明文）" : "未提供凭据"}`,
+  ];
+  if (acc.sessionGranularity) lines.push(`  会话粒度：${acc.sessionGranularity}`);
+  if (acc.groupJoinPolicy || groupJoinPolicy) {
+    lines.push(`  进群默认策略：${acc.groupJoinPolicy ?? groupJoinPolicy}`);
+  }
+  if (data.diagnostic) {
+    lines.push(
+      `  探活诊断：${data.diagnostic.statusLabel ?? (data.diagnostic.ok ? "正常" : "异常")} — ${data.diagnostic.summary ?? ""}`,
+    );
+    if (data.diagnostic.fixHint) lines.push(`  修复建议：${data.diagnostic.fixHint}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** Saves platform bot credentials and runs an immediate live connection diagnostic. */
 async function runAuthSet(
   subRest: readonly string[],
   config: WorldServerRequestConfig,
@@ -381,23 +444,13 @@ async function runAuthSet(
     );
     return 0;
   }
-  const acc = res.data.account;
-  const lines = [
-    `✅ 已保存 ${acc.platform} 机器人账号：${acc.botLabel} (${acc.botId})`,
-    `  账号标识：${acc.name} | 凭据状态：${res.data.hasCredentials ? "已安全写入（不回显明文）" : "未提供凭据"}`,
-  ];
-  if (acc.sessionGranularity) lines.push(`  会话粒度：${acc.sessionGranularity}`);
-  if (acc.groupJoinPolicy || groupJoinPolicy) {
-    lines.push(`  进群默认策略：${acc.groupJoinPolicy ?? groupJoinPolicy}`);
-  }
-  if (res.data.diagnostic) {
-    lines.push(
-      `  探活诊断：${res.data.diagnostic.statusLabel ?? (res.data.diagnostic.ok ? "正常" : "异常")} — ${res.data.diagnostic.summary ?? ""}`,
-    );
-    if (res.data.diagnostic.fixHint) lines.push(`  修复建议：${res.data.diagnostic.fixHint}`);
-  }
   io.stdout.write(
-    redactSecret(`${lines.join("\n")}\n`, config.token, config.cookie, rawSecretsToRedact),
+    redactSecret(
+      formatAuthSetSummary(res.data, groupJoinPolicy),
+      config.token,
+      config.cookie,
+      rawSecretsToRedact,
+    ),
   );
   return 0;
 }

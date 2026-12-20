@@ -1,6 +1,6 @@
 /**
  * Shared types, CLI option parsing, HTTP client, and scope helpers
- * for `penguin world --server <url>`.
+ * for `penguin world [--server <url>]`.
  *
  * Strict DAG rule: MUST NOT import `./world-entry.js` or any sibling command file.
  */
@@ -83,19 +83,13 @@ export type {
   WorldWorkerRunRecord,
 };
 
-export interface ResolveWorldCliOptions {
-  env?: NodeJS.ProcessEnv;
-  cwd?: string;
-  moduleDir?: string;
-}
-
+/** Runtime IO surface injected into `runWorldCli` (streams, env, and fetch override). */
 export interface WorldCliIo {
   stdout: Pick<CliCommandStream, "write">;
   stderr: Pick<CliCommandStream, "write">;
   stdin?: NodeJS.ReadableStream & { isTTY?: boolean; setRawMode?: (mode: boolean) => void };
   cwd?: string;
   env?: NodeJS.ProcessEnv;
-  cliPath?: string | null;
   fetchImpl?: typeof fetch;
 }
 
@@ -269,6 +263,45 @@ export interface ExtractedServerFlags {
   error?: string;
 }
 
+function tryConsumeFlagArg(
+  args: readonly string[],
+  idx: number,
+  flagName: string,
+  missingError: string,
+): { matched: true; value: string; nextIdx: number; error?: string } | { matched: false } {
+  const arg = args[idx]!;
+  if (arg === flagName) {
+    if (idx + 1 >= args.length) return { matched: true, value: "", nextIdx: idx, error: missingError };
+    return { matched: true, value: args[idx + 1]!, nextIdx: idx + 1 };
+  }
+  const prefix = `${flagName}=`;
+  if (arg.startsWith(prefix)) {
+    return { matched: true, value: arg.slice(prefix.length), nextIdx: idx };
+  }
+  return { matched: false };
+}
+
+function buildExtractedServerFlags(
+  flags: { serverFlag?: string; tokenFlag?: string; cookieFlag?: string; hasServerFlag: boolean; rest: string[] },
+  env: NodeJS.ProcessEnv,
+): ExtractedServerFlags {
+  if (flags.hasServerFlag && !flags.serverFlag?.trim()) {
+    return {
+      hasServerFlag: true,
+      rest: flags.rest,
+      error: "参数 --server 不能为空，请提供 http:// 或 https:// 开头的服务端地址。",
+    };
+  }
+  const out: ExtractedServerFlags = { hasServerFlag: flags.hasServerFlag, rest: flags.rest };
+  const resolvedServer = flags.serverFlag?.trim() || env.PENGUIN_SERVER_URL?.trim();
+  const resolvedToken = flags.tokenFlag?.trim() || env.PENGUIN_AUTH_TOKEN?.trim();
+  const resolvedCookie = flags.cookieFlag?.trim() || env.PENGUIN_COOKIE?.trim();
+  if (resolvedServer) out.serverUrl = resolvedServer;
+  if (resolvedToken) out.token = resolvedToken;
+  if (resolvedCookie) out.cookie = resolvedCookie;
+  return out;
+}
+
 export function extractGlobalServerFlags(
   args: readonly string[],
   env: NodeJS.ProcessEnv,
@@ -285,68 +318,36 @@ export function extractGlobalServerFlags(
       rest.push(...args.slice(i));
       break;
     }
-    if (arg === "--server") {
+    const serverOpt = tryConsumeFlagArg(
+      args, i, "--server", "参数 --server 缺少服务端地址，例如：--server http://127.0.0.1:7369",
+    );
+    if (serverOpt.matched) {
       hasServerFlag = true;
-      if (i + 1 >= args.length) {
-        return {
-          hasServerFlag: true,
-          rest,
-          error: "参数 --server 缺少服务端地址，例如：--server http://127.0.0.1:7369",
-        };
-      }
-      serverFlag = args[i + 1]!;
-      i += 1;
-      continue;
-    }
-    if (arg.startsWith("--server=")) {
-      hasServerFlag = true;
-      serverFlag = arg.slice("--server=".length);
+      if (serverOpt.error) return { hasServerFlag: true, rest, error: serverOpt.error };
+      serverFlag = serverOpt.value;
+      i = serverOpt.nextIdx;
       continue;
     }
     const inAuthSet = rest[0] === "auth" && rest[1] === "set";
-    if (!inAuthSet && arg === "--token") {
-      if (i + 1 >= args.length) {
-        return {
-          hasServerFlag,
-          rest,
-          error: "参数 --token 缺少认证凭据。",
-        };
+    if (!inAuthSet) {
+      const tokenOpt = tryConsumeFlagArg(args, i, "--token", "参数 --token 缺少认证凭据。");
+      if (tokenOpt.matched) {
+        if (tokenOpt.error) return { hasServerFlag, rest, error: tokenOpt.error };
+        tokenFlag = tokenOpt.value;
+        i = tokenOpt.nextIdx;
+        continue;
       }
-      tokenFlag = args[i + 1]!;
-      i += 1;
+    }
+    const cookieOpt = tryConsumeFlagArg(args, i, "--cookie", "参数 --cookie 缺少 Cookie 字符串。");
+    if (cookieOpt.matched) {
+      if (cookieOpt.error) return { hasServerFlag, rest, error: cookieOpt.error };
+      cookieFlag = cookieOpt.value;
+      i = cookieOpt.nextIdx;
       continue;
     }
-    if (!inAuthSet && arg.startsWith("--token=")) {
-      tokenFlag = arg.slice("--token=".length);
-      continue;
-    }
-    if (inAuthSet && arg === "--token" && i + 1 < args.length) {
-      rest.push(arg, args[i + 1]!);
-      i += 1;
-      continue;
-    }
-    if (!inAuthSet && arg === "--prompt" && i + 1 < args.length) {
-      rest.push(arg, args[i + 1]!);
-      i += 1;
-      continue;
-    }
-    if (arg === "--cookie") {
-      if (i + 1 >= args.length) {
-        return {
-          hasServerFlag,
-          rest,
-          error: "参数 --cookie 缺少 Cookie 字符串。",
-        };
-      }
-      cookieFlag = args[i + 1]!;
-      i += 1;
-      continue;
-    }
-    if (arg.startsWith("--cookie=")) {
-      cookieFlag = arg.slice("--cookie=".length);
-      continue;
-    }
-    if (KNOWN_VALUE_OPTIONS.has(arg) && i + 1 < args.length) {
+    const passThroughPair =
+      (inAuthSet && arg === "--token") || (!inAuthSet && arg === "--prompt") || KNOWN_VALUE_OPTIONS.has(arg);
+    if (passThroughPair && i + 1 < args.length) {
       rest.push(arg, args[i + 1]!);
       i += 1;
       continue;
@@ -354,28 +355,7 @@ export function extractGlobalServerFlags(
     rest.push(arg);
   }
 
-  if (hasServerFlag && !serverFlag?.trim()) {
-    return {
-      hasServerFlag: true,
-      rest,
-      error: "参数 --server 不能为空，请提供 http:// 或 https:// 开头的服务端地址。",
-    };
-  }
-
-  const envServer = env.PENGUIN_SERVER_URL?.trim();
-  const envToken = env.PENGUIN_AUTH_TOKEN?.trim();
-  const envCookie = env.PENGUIN_COOKIE?.trim();
-  const resolvedServer = serverFlag?.trim() || envServer || undefined;
-  const resolvedToken = tokenFlag?.trim() || envToken || undefined;
-  const resolvedCookie = cookieFlag?.trim() || envCookie || undefined;
-
-  return {
-    ...(resolvedServer ? { serverUrl: resolvedServer } : {}),
-    ...(resolvedToken ? { token: resolvedToken } : {}),
-    ...(resolvedCookie ? { cookie: resolvedCookie } : {}),
-    hasServerFlag,
-    rest,
-  };
+  return buildExtractedServerFlags({ serverFlag, tokenFlag, cookieFlag, hasServerFlag, rest }, env);
 }
 
 /** Strips any embedded userinfo so error messages never leak URL credentials. */
@@ -591,15 +571,50 @@ export interface DerivedScopeParts {
   topicLabel?: string;
 }
 
+const GITHUB_SCOPE_THREAD_SEGS = new Set(["issue", "pr", "discussion", "thread", "topic"]);
+const PRIVATE_CHAT_TOKENS = new Set(["private", "dm", "c2c", "direct"]);
+
+function deriveGitHubScopeParts(parts: string[], botId?: string): DerivedScopeParts | null {
+  const kindSeg = parts[2];
+  const owner = parts[3];
+  const repo = parts[4];
+  if (!owner || !repo) return null;
+  const subSeg = parts[5];
+  const numSeg = parts[6];
+
+  if (kindSeg === "repo") {
+    const topicLabel =
+      subSeg && GITHUB_SCOPE_THREAD_SEGS.has(subSeg) && numSeg
+        ? subSeg === "discussion"
+          ? `Discussion #${numSeg}`
+          : `#${numSeg}`
+        : undefined;
+    return {
+      platform: "github",
+      ...(botId ? { botId } : {}),
+      chatKind: "group",
+      chatLabel: `${owner}/${repo}`,
+      ...(topicLabel ? { topicLabel } : {}),
+    };
+  }
+  if ((kindSeg === "group" || kindSeg === "private") && (subSeg === "thread" || subSeg === "topic") && numSeg) {
+    return {
+      platform: "github",
+      ...(botId ? { botId } : {}),
+      chatKind: kindSeg,
+      chatLabel: `${owner}/${repo}`,
+      topicLabel: `#${numSeg}`,
+    };
+  }
+  return null;
+}
+
 /**
  * Derives `platform`, `botId`, `chatKind`, `chatLabel`, and `topicLabel` from a standard
  * World `scopeKey` such as `qq/bot1/group/12345` or `telegram/tg1/group/-1001/topic/42`.
  */
 export function deriveScopeParts(scopeKey: string): DerivedScopeParts {
-  const parts = scopeKey
-    .split("/")
-    .map((p) => p.trim())
-    .filter((p) => p.length > 0);
+  const parts = scopeKey.split("/").map((p) => p.trim()).filter((p) => p.length > 0);
   if (parts.length === 0) return {};
 
   const rawPlatform = parts[0]!.toLowerCase();
@@ -611,61 +626,24 @@ export function deriveScopeParts(scopeKey: string): DerivedScopeParts {
 
   const botId = parts[1] || undefined;
   if (platform === "github") {
-    if (parts[2] === "repo" && parts[3] && parts[4]) {
-      const repoLabel = `${parts[3]}/${parts[4]}`;
-      const topicLabel =
-        (parts[5] === "issue" ||
-          parts[5] === "pr" ||
-          parts[5] === "discussion" ||
-          parts[5] === "thread" ||
-          parts[5] === "topic") &&
-        parts[6]
-          ? parts[5] === "discussion"
-            ? `Discussion #${parts[6]}`
-            : `#${parts[6]}`
-          : undefined;
-      return {
-        platform: "github",
-        ...(botId ? { botId } : {}),
-        chatKind: "group",
-        chatLabel: repoLabel,
-        ...(topicLabel ? { topicLabel } : {}),
-      };
-    }
-    if (
-      (parts[2] === "group" || parts[2] === "private") &&
-      parts[3] &&
-      parts[4] &&
-      (parts[5] === "thread" || parts[5] === "topic") &&
-      parts[6]
-    ) {
-      return {
-        platform: "github",
-        ...(botId ? { botId } : {}),
-        chatKind: parts[2] === "private" ? "private" : "group",
-        chatLabel: `${parts[3]}/${parts[4]}`,
-        topicLabel: `#${parts[6]}`,
-      };
-    }
+    const ghParts = deriveGitHubScopeParts(parts, botId);
+    if (ghParts) return ghParts;
   }
-  const kindToken = parts[2]?.toLowerCase();
-  const chatKind: WorldChatKind | undefined =
-    kindToken === "private" || kindToken === "dm" || kindToken === "c2c" || kindToken === "direct"
-      ? "private"
-      : kindToken
-        ? "group"
-        : undefined;
-  const chatLabel = parts[3] || undefined;
-  const topicLabel =
-    (parts[4] === "topic" || parts[4] === "thread") && parts[5] ? parts[5] : undefined;
 
-  return {
-    ...(platform ? { platform } : {}),
-    ...(botId ? { botId } : {}),
-    ...(chatKind ? { chatKind } : {}),
-    ...(chatLabel ? { chatLabel } : {}),
-    ...(topicLabel ? { topicLabel } : {}),
-  };
+  const kindToken = parts[2]?.toLowerCase();
+  const chatKind: WorldChatKind | undefined = kindToken
+    ? PRIVATE_CHAT_TOKENS.has(kindToken) ? "private" : "group"
+    : undefined;
+  const chatLabel = parts[3] || undefined;
+  const topicLabel = (parts[4] === "topic" || parts[4] === "thread") && parts[5] ? parts[5] : undefined;
+
+  const out: DerivedScopeParts = {};
+  if (platform) out.platform = platform;
+  if (botId) out.botId = botId;
+  if (chatKind) out.chatKind = chatKind;
+  if (chatLabel) out.chatLabel = chatLabel;
+  if (topicLabel) out.topicLabel = topicLabel;
+  return out;
 }
 
 export interface ParsedSubcommandArgs {
@@ -674,6 +652,23 @@ export interface ParsedSubcommandArgs {
   stringLists: Record<string, string[]>;
   booleans: Record<string, boolean>;
   error?: string;
+}
+
+function readSubcommandValue(
+  args: readonly string[],
+  idx: number,
+  rawName: string,
+  inlineValue: string | undefined,
+): { ok: true; value: string; nextIdx: number } | { ok: false; error: string } {
+  if (inlineValue !== undefined) return { ok: true, value: inlineValue, nextIdx: idx };
+  if (idx + 1 >= args.length) return { ok: false, error: `参数 --${rawName} 缺少值。` };
+  return { ok: true, value: args[idx + 1]!, nextIdx: idx + 1 };
+}
+
+function parseBooleanInlineValue(rawName: string, inlineValue: string | undefined): { ok: true; value: boolean } | { ok: false; error: string } {
+  if (inlineValue === undefined || inlineValue === "true" || inlineValue === "1") return { ok: true, value: true };
+  if (inlineValue === "false" || inlineValue === "0") return { ok: true, value: false };
+  return { ok: false, error: `布尔参数 --${rawName} 的值无效（仅支持 true 或 false）。` };
 }
 
 export function parseSubcommandArgs(
@@ -714,77 +709,30 @@ export function parseSubcommandArgs(
     const inlineValue = eqIdx >= 0 ? arg.slice(eqIdx + 1) : undefined;
 
     if (repeatSet.has(rawName)) {
-      let val: string;
-      if (inlineValue !== undefined) {
-        val = inlineValue;
-      } else {
-        if (i + 1 >= args.length) {
-          return {
-            positionals,
-            strings,
-            stringLists,
-            booleans,
-            error: `参数 --${rawName} 缺少值。`,
-          };
-        }
-        val = args[i + 1]!;
-        i += 1;
-      }
-      const list = stringLists[rawName] ?? [];
-      list.push(val);
-      stringLists[rawName] = list;
+      const val = readSubcommandValue(args, i, rawName, inlineValue);
+      if (!val.ok) return { positionals, strings, stringLists, booleans, error: val.error };
+      i = val.nextIdx;
+      (stringLists[rawName] ??= []).push(val.value);
       continue;
     }
-
     if (stringSet.has(rawName)) {
-      if (inlineValue !== undefined) {
-        strings[rawName] = inlineValue;
-      } else {
-        if (i + 1 >= args.length) {
-          return {
-            positionals,
-            strings,
-            stringLists,
-            booleans,
-            error: `参数 --${rawName} 缺少值。`,
-          };
-        }
-        strings[rawName] = args[i + 1]!;
-        i += 1;
-      }
+      const val = readSubcommandValue(args, i, rawName, inlineValue);
+      if (!val.ok) return { positionals, strings, stringLists, booleans, error: val.error };
+      i = val.nextIdx;
+      strings[rawName] = val.value;
       continue;
     }
-
     if (boolSet.has(rawName)) {
-      if (inlineValue === undefined || inlineValue === "true" || inlineValue === "1") {
-        booleans[rawName] = true;
-      } else if (inlineValue === "false" || inlineValue === "0") {
-        booleans[rawName] = false;
-      } else {
-        return {
-          positionals,
-          strings,
-          stringLists,
-          booleans,
-          error: `布尔参数 --${rawName} 的值无效（仅支持 true 或 false）。`,
-        };
-      }
+      const val = parseBooleanInlineValue(rawName, inlineValue);
+      if (!val.ok) return { positionals, strings, stringLists, booleans, error: val.error };
+      booleans[rawName] = val.value;
       continue;
     }
-
     if (rawName.startsWith("no-") && negSet.has(rawName.slice(3))) {
-      const target = rawName.slice(3);
-      booleans[target] = false;
+      booleans[rawName.slice(3)] = false;
       continue;
     }
-
-    return {
-      positionals,
-      strings,
-      stringLists,
-      booleans,
-      error: `未知参数：--${rawName}`,
-    };
+    return { positionals, strings, stringLists, booleans, error: `未知参数：--${rawName}` };
   }
 
   return { positionals, strings, stringLists, booleans };

@@ -1,149 +1,208 @@
 /**
- * `penguin world [args...]` — dual-mode World CLI router & standalone proxy fallback.
+ * `penguin world [args...]` — standalone World CLI entrypoint with zero-config local
+ * Penguin Server auto-discovery.
  *
- * 1. **Standalone proxy mode** (default when neither `--server` nor `PENGUIN_SERVER_URL` is set):
- *    100% transparent thin proxy to the standalone `world-im/src/cli.mjs` entrypoint, forwarding
- *    all arguments verbatim (`--help`, `demo --json`, `ls`, `binding`, `hook`, etc.) without
- *    bundling or coupling `world-im`.
+ * Server URL resolution order:
+ * 1. Explicit `--server <url>` CLI flag (highest priority)
+ * 2. `PENGUIN_SERVER_URL` environment variable
+ * 3. Automatic local Penguin Server discovery (probes `PENGUIN_WORLD_LOCAL_PORTS` or
+ *    `[PORT, 7364, 7378]` via fast HTTP GET `/api/world/status` → `/api/world/runtime/status`
+ *    → `/api/health`)
  *
- * 2. **Live Penguin Server sync mode** (when `--server <url>` or `PENGUIN_SERVER_URL` is set):
- *    Talks directly to the running Penguin Server's `/api/world/...` HTTP API so CLI queries and
- *    binding/filter changes synchronize immediately with the live Web UI and runtime.
+ * Help invocations (`penguin world`, `--help`, `-h`, `help`, `<cmd> --help`) render
+ * immediately offline without requiring a running server.
  *
  * Acyclic module layout (zero circular dependencies):
  * - `./http-client.ts`: shared types, option parsers, HTTP client, scope helpers
  * - `./formatters.ts`: human-readable output formatters
  * - `./stdin-secret.ts`: muted TTY/piped secret reader
- * - `./filter-binding-cmds.ts`: `ls`, `history`, `cursor`, `binding`/`hook`, `filter`
+ * - `./history-cursor-cmds.ts`: `ls`, `history`, `cursor`
+ * - `./binding-cmds.ts`: `binding` / `hook`
+ * - `./filter-cmds.ts`: `filter` / `filters`
  * - `./call-cmds.ts`: `call` (`send`, `reply`, `<action>`)
- * - `./ops-cmds.ts`: `status`, `sessions`, `stop`, `relay`, `ask`, `handover`, `workers`, `explain`
- * - `./auth-cmds.ts`: `auth` (`status`, `start`, `login`, `onetime`, `set`, `owners`, `claim-owner`)
- * - `./security-cmds.ts`: `controllers`, `security`, `guide`
+ * - `./ops-cmds.ts`: `status`, `sessions`, `stop`, `relay`, `ask`, `explain`
+ * - `./worker-cmds.ts`: `handover`, `workers`
+ * - `./auth-cmds.ts` & `./auth-qr.ts`: `auth` (`status`, `start`, `login`, `onetime`, `set`, `owners`, `claim-owner`)
+ * - `./security-cmds.ts`: `controllers`, `security`, `guide` / `recipes`
  * - `./approvals-cmds.ts`: `approvals`
  */
-import { spawn } from "node:child_process";
-import fs from "node:fs";
-import { createRequire } from "node:module";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { Command } from "commander";
 import type { CliCommandContext } from "@prismshadow/penguin-core/cli";
 import { runApprovalsSubcommand } from "./approvals-cmds.js";
 import { runAuthSubcommand } from "./auth-cmds.js";
+import { runBindingSubcommand } from "./binding-cmds.js";
 import { runCallSubcommand } from "./call-cmds.js";
+import { runFilterSubcommand } from "./filter-cmds.js";
 import {
-  runBindingSubcommand,
   runCursorSubcommand,
-  runFilterSubcommand,
   runHistorySubcommand,
   runLsSubcommand,
-} from "./filter-binding-cmds.js";
+} from "./history-cursor-cmds.js";
 import {
   extractGlobalServerFlags,
   normalizeServerBaseUrl,
-  type ResolveWorldCliOptions,
   type WorldCliIo,
   type WorldServerRequestConfig,
 } from "./http-client.js";
 import {
   runAskSubcommand,
   runExplainSubcommand,
-  runHandoverSubcommand,
   runRelaySubcommand,
   runSessionsSubcommand,
   runStatusSubcommand,
   runStopSubcommand,
-  runWorkersSubcommand,
 } from "./ops-cmds.js";
 import {
   runControllersSubcommand,
   runGuideSubcommand,
   runSecuritySubcommand,
 } from "./security-cmds.js";
+import { runHandoverSubcommand, runWorkersSubcommand } from "./worker-cmds.js";
 import { worldZh, type WorldMessages } from "./world.messages.js";
 
 export {
   deriveScopeParts,
   type DerivedScopeParts,
-  type ResolveWorldCliOptions,
   type WorldCliIo,
 } from "./http-client.js";
 
-/** Collects a directory and up to `depth` parent directories. */
-function ancestorDirs(startDir: string, depth: number): string[] {
-  const dirs: string[] = [];
-  let cur = path.resolve(startDir);
-  for (let i = 0; i <= depth; i += 1) {
-    dirs.push(cur);
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  return dirs;
+const DEFAULT_LOCAL_PORTS = [7364, 7378] as const;
+const LOCAL_PROBE_TIMEOUT_MS = 800;
+
+/** Options for probing a running local Penguin Server. */
+export interface DiscoverLocalServerOptions {
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }
 
-/**
- * Resolves the standalone `world-im/src/cli.mjs` entrypoint without bundling or coupling `world-im`.
- *
- * Search order:
- * 1. `WORLD_CLI_PATH` environment variable (if set and existing)
- * 2. Ancestor directories of `cwd` and this module (`world-im/src/cli.mjs`, `node_modules/world-im/src/cli.mjs`, `node_modules/world/src/cli.mjs`)
- * 3. Node module resolution for `world-im/src/cli.mjs`
- */
-export function resolveWorldCliPath(options: ResolveWorldCliOptions = {}): string | null {
-  const env = options.env ?? process.env;
-  const cwd = options.cwd ?? process.cwd();
-  const moduleDir = options.moduleDir ?? path.dirname(fileURLToPath(import.meta.url));
+/** Result of probing local candidate URLs for a running Penguin Server. */
+export interface LocalServerDiscoveryResult {
+  url: string | null;
+  probed: string[];
+}
 
-  const seen = new Set<string>();
-  const tryCandidate = (candidate: string): string | null => {
-    const resolved = path.resolve(candidate);
-    if (seen.has(resolved)) return null;
-    seen.add(resolved);
-    try {
-      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) return resolved;
-    } catch {
-      // Ignore unreadable candidates and continue searching.
+/** Parses a port number (`1..65535`) or `http(s)://` URL token into a normalized base URL. */
+function parseLocalCandidateToken(rawToken: string): string | null {
+  const token = rawToken.trim();
+  if (!token) return null;
+  if (token.startsWith("http://") || token.startsWith("https://")) {
+    const normalized = normalizeServerBaseUrl(token);
+    return "baseUrl" in normalized ? normalized.baseUrl : null;
+  }
+  if (/^\d+$/.test(token)) {
+    const port = Number(token);
+    if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+      return `http://localhost:${port}`;
     }
-    return null;
-  };
-
-  const envPath = env.WORLD_CLI_PATH?.trim();
-  if (envPath) {
-    const hit = tryCandidate(path.isAbsolute(envPath) ? envPath : path.resolve(cwd, envPath));
-    if (hit) return hit;
   }
-
-  const roots = [...ancestorDirs(cwd, 6), ...ancestorDirs(moduleDir, 6)];
-  for (const dir of roots) {
-    const sibling = tryCandidate(path.join(dir, "world-im", "src", "cli.mjs"));
-    if (sibling) return sibling;
-  }
-  for (const dir of roots) {
-    const pkgHit =
-      tryCandidate(path.join(dir, "node_modules", "world-im", "src", "cli.mjs")) ??
-      tryCandidate(path.join(dir, "node_modules", "world", "src", "cli.mjs"));
-    if (pkgHit) return pkgHit;
-  }
-
-  try {
-    const req = createRequire(import.meta.url);
-    const resolved = req.resolve("world-im/src/cli.mjs");
-    const hit = tryCandidate(resolved);
-    if (hit) return hit;
-  } catch {
-    // Standalone world-im package is optional in node_modules.
-  }
-
   return null;
 }
 
+/**
+ * Builds the deduplicated list of candidate local Penguin Server URLs in probe priority order:
+ * - When `PENGUIN_WORLD_LOCAL_PORTS` is defined, parses its comma-separated ports/URLs exclusively.
+ * - Otherwise combines `[PORT, 7364, 7378]`.
+ */
+export function resolveLocalServerCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  const pushToken = (raw: string | undefined) => {
+    if (!raw) return;
+    const url = parseLocalCandidateToken(raw);
+    if (url && !seen.has(url)) {
+      seen.add(url);
+      candidates.push(url);
+    }
+  };
+
+  if (env.PENGUIN_WORLD_LOCAL_PORTS !== undefined) {
+    for (const part of env.PENGUIN_WORLD_LOCAL_PORTS.split(",")) {
+      pushToken(part);
+    }
+    return candidates;
+  }
+
+  pushToken(env.PORT);
+  for (const port of DEFAULT_LOCAL_PORTS) {
+    pushToken(String(port));
+  }
+  return candidates;
+}
+
+/**
+ * Probes a single local URL to verify it hosts a live Penguin Server (with World plugin).
+ * Checks `/api/world/status` (200/401/403), then `/api/world/runtime/status` (200/401/403),
+ * then `/api/health` (200). Returns immediately on connection/timeout errors.
+ */
+async function probeLocalCandidate(
+  candidateUrl: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<boolean> {
+  const worldEndpoints = ["/api/world/status", "/api/world/runtime/status"];
+  for (const endpoint of worldEndpoints) {
+    try {
+      const res = await fetchImpl(`${candidateUrl}${endpoint}`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status === 200) {
+        return true;
+      }
+      if (res.status === 401 || res.status === 403) {
+        const body = await res.text().catch(() => "");
+        if (!/not served on the preview host/i.test(body)) {
+          return true;
+        }
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  try {
+    const health = await fetchImpl(`${candidateUrl}/api/health`, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return health.status === 200;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Probes local candidate ports in order and returns the first reachable Penguin Server URL.
+ */
+export async function discoverLocalPenguinServer(
+  options: DiscoverLocalServerOptions = {},
+): Promise<LocalServerDiscoveryResult> {
+  const env = options.env ?? process.env;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? LOCAL_PROBE_TIMEOUT_MS;
+  const candidates = resolveLocalServerCandidates(env);
+  const probed: string[] = [];
+
+  for (const candidate of candidates) {
+    probed.push(candidate);
+    if (await probeLocalCandidate(candidate, fetchImpl, timeoutMs)) {
+      return { url: candidate, probed };
+    }
+  }
+
+  return { url: null, probed };
+}
+
+/** Formats comprehensive Chinese usage help for `penguin world`. */
 export function formatServerHelp(): string {
   return [
-    "Penguin World 实时服务端同步模式（--server <url> 或 PENGUIN_SERVER_URL）",
+    "Penguin World 命令行工具（本机运行 Penguin Server 时自动探测连接，也可指定 --server <url> 或 PENGUIN_SERVER_URL）",
     "",
     "用法：",
-    "  penguin world --server <url> [--token <token>] [--cookie <cookie>] <子命令> [参数...]",
+    "  penguin world [--server <url>] [--token <token>] [--cookie <cookie>] <子命令> [参数...]",
     "",
     "一、主动通道（Active Pull / Active Push，无绑定解耦，不走被动过滤脚本）：",
     "  ls [scopeKey] [--json]                           列出机器人与空间，或查看单个空间能力矩阵",
@@ -170,6 +229,7 @@ export function formatServerHelp(): string {
     "              [--inbound-script <cmd>] [--outbound-script <cmd>] [--json]",
     "  binding rm <name> [--purge-history] [--json]     删除空间挂载规则（兼容别名：hook rm）",
     "  filter ls [--direction inbound|outbound] [--binding <name>] [--scope <scopeKey>] [--json]  列出双端过滤脚本规则",
+    "  filter presets [--json]                          查看内置零代码过滤脚本预设",
     "  filter set <name> --scope <scopeKey|*> --kind debounce|command  配置持久化入站/出站过滤脚本（兼容 --type）",
     "         [--direction inbound|outbound] [--binding <name>] [--on-error drop|dispatch|send]",
     "         [--window-ms <n>] [--max-wait-ms <n>] [--command <cmd>] [--args '<json>'] [--timeout-ms <n>] [--disabled] [--json]",
@@ -208,15 +268,26 @@ export function formatServerHelp(): string {
     "  approvals ls [--status pending|approved|rejected] [--json]  查看本机审批列表",
     "  approvals approve <id> [--version <n>] [--note <text>] [--json]  批准敏感操作并查看通知送达明细",
     "  approvals reject <id> [--version <n>] [--note <text>] [--json]   拒绝敏感操作",
-    "  guide [topic] [--json]                           查阅内置协作配方（onboarding/multi_group/group_timing/router_worker/cli_atoms）",
+    "  guide [topic] [--json]                           查阅内置协作配方（兼容别名：recipes）",
     "",
-    "鉴权：",
+    "连接与鉴权：",
+    "  --server <url> / PENGUIN_SERVER_URL（省略时自动探测本机运行中的 Penguin Server：PORT / 7364 / 7378）",
     "  --token <token> / PENGUIN_AUTH_TOKEN（Bearer Token 或含 '=' 的 Cookie）",
     "  --cookie <cookie> / PENGUIN_COOKIE（直接作为 Cookie 请求头发送）",
     "",
   ].join("\n");
 }
 
+/** Returns true when args represent a top-level or direct subcommand help request. */
+function isHelpInvocation(rest: readonly string[]): boolean {
+  if (rest.length === 0) return true;
+  const first = rest[0]!;
+  if (first === "--help" || first === "-h" || first === "help") return true;
+  const second = rest[1];
+  return second === "--help" || second === "-h" || second === "help";
+}
+
+/** Dispatches a parsed subcommand against the resolved Penguin Server HTTP API. */
 async function runWorldServerCommand(
   args: readonly string[],
   config: WorldServerRequestConfig,
@@ -238,6 +309,7 @@ async function runWorldServerCommand(
     case "history":
       return await runHistorySubcommand(rest, config, io);
     case "binding":
+    case "bindings":
     case "hook":
       return await runBindingSubcommand(cmd, rest, config, io, (subRest) =>
         runExplainSubcommand(subRest, config, io),
@@ -251,6 +323,7 @@ async function runWorldServerCommand(
     case "filters":
       return await runFilterSubcommand(rest, config, io);
     case "guide":
+    case "recipes":
       return await runGuideSubcommand(rest, config, io);
     case "handover":
       return await runHandoverSubcommand(rest, config, io);
@@ -288,8 +361,10 @@ async function runWorldServerCommand(
 
 /**
  * Runs `penguin world`:
- * - When `--server <url>` or `PENGUIN_SERVER_URL` is set, calls the live Penguin Server HTTP API.
- * - Otherwise, transparently spawns standalone `world-im/src/cli.mjs` via `process.execPath`.
+ * 1. Uses `--server <url>` or `PENGUIN_SERVER_URL` when explicitly provided.
+ * 2. Renders help offline immediately for empty / `--help` / `-h` / `help` / `<cmd> --help`.
+ * 3. Otherwise auto-discovers a running local Penguin Server (`PORT`, `7364`, `7378`, or
+ *    `PENGUIN_WORLD_LOCAL_PORTS`) and prints clear guidance with exit code 1 if none is found.
  */
 export async function runWorldCli(
   args: readonly string[],
@@ -300,6 +375,7 @@ export async function runWorldCli(
   messages?: WorldMessages,
 ): Promise<number> {
   const env = io.env ?? process.env;
+  const fetchImpl = io.fetchImpl ?? fetch;
   const extracted = extractGlobalServerFlags(args, env);
 
   if (extracted.error) {
@@ -319,53 +395,45 @@ export async function runWorldCli(
         baseUrl: normalized.baseUrl,
         ...(extracted.token ? { token: extracted.token } : {}),
         ...(extracted.cookie ? { cookie: extracted.cookie } : {}),
-        fetchImpl: io.fetchImpl ?? fetch,
+        fetchImpl,
       },
       io,
       messages,
     );
   }
 
-  // Standalone transparent proxy mode — 100% unchanged forwarding to `world-im/src/cli.mjs`.
-  const cliPath =
-    io.cliPath !== undefined ? io.cliPath : resolveWorldCliPath({ env, cwd: io.cwd });
-  const textGroup = messages?.world ?? worldZh.world;
+  if (isHelpInvocation(extracted.rest)) {
+    return await runWorldServerCommand(
+      extracted.rest,
+      { baseUrl: "http://127.0.0.1:7364", fetchImpl },
+      io,
+      messages,
+    );
+  }
 
-  if (!cliPath) {
-    io.stderr.write(`${textGroup.missingStandaloneCli}\n`);
+  const discovered = await discoverLocalPenguinServer({ env, fetchImpl });
+  if (!discovered.url) {
+    const textGroup = messages?.world ?? worldZh.world;
+    io.stderr.write(`${textGroup.localServerNotFound(discovered.probed)}\n`);
     return 1;
   }
 
-  return await new Promise<number>((resolve) => {
-    const child = spawn(process.execPath, [cliPath, ...args], {
-      cwd: io.cwd ?? process.cwd(),
-      env,
-      stdio: ["inherit", "pipe", "pipe"],
-    });
-
-    child.stdout.on("data", (chunk: Buffer | string) => {
-      io.stdout.write(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
-    });
-    child.stderr.on("data", (chunk: Buffer | string) => {
-      io.stderr.write(typeof chunk === "string" ? chunk : chunk.toString("utf8"));
-    });
-    child.on("error", (err: Error) => {
-      io.stderr.write(`${textGroup.launchFailed(err.message)}\n`);
-      resolve(1);
-    });
-    child.on("close", (code, signal) => {
-      if (typeof code === "number") {
-        resolve(code);
-        return;
-      }
-      resolve(signal ? 1 : 0);
-    });
-  });
+  return await runWorldServerCommand(
+    extracted.rest,
+    {
+      baseUrl: discovered.url,
+      ...(extracted.token ? { token: extracted.token } : {}),
+      ...(extracted.cookie ? { cookie: extracted.cookie } : {}),
+      fetchImpl,
+    },
+    io,
+    messages,
+  );
 }
 
 /**
- * Registers `penguin world` on a Commander node, preserving both online server sync mode
- * (`--server` / `PENGUIN_SERVER_URL`) and standalone `world-im` proxy fallback.
+ * Registers `penguin world` on a Commander node, supporting both explicit `--server` /
+ * `PENGUIN_SERVER_URL` targeting and automatic local Penguin Server discovery.
  */
 export function registerWorldCliCommand(
   world: Command,

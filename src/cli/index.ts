@@ -63,10 +63,12 @@ export default worldCliModule;
 export { worldEn, worldZh, type WorldMessages } from "./world.messages.js";
 export {
   deriveScopeParts,
+  discoverLocalPenguinServer,
   registerWorldCliCommand,
-  resolveWorldCliPath,
+  resolveLocalServerCandidates,
   runWorldCli,
   type DerivedScopeParts,
-  type ResolveWorldCliOptions,
+  type DiscoverLocalServerOptions,
+  type LocalServerDiscoveryResult,
   type WorldCliIo,
 } from "./world-entry.js";
