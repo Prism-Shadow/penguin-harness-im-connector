@@ -277,6 +277,7 @@ export class WorldPluginModule {
       worldState,
       messagingHistory,
       controller,
+      dataRoot: this.paths.root,
       credentialStorePath,
     };
     this.worldWebhooksRoutes = worldWebhookRoutes(routeDeps);

@@ -241,6 +241,7 @@ export interface WorktreeWorkersHost {
   resolveDefaultProjectAgent?: (preferredAgentId?: string) => Promise<WorldDefaultProjectAgent | null>;
   activeWatchers: Set<() => void>;
   maxConcurrentWorkers: number;
+  getMaxConcurrentWorkers?: () => number;
   sync: () => void;
   recordActivity: (input: ActivityRecordInput) => WorldActivityEntry;
   sendProactiveMessage: (args: WorldProactiveSendArgs) => Promise<WorldProactiveSendResult>;
@@ -655,6 +656,9 @@ export async function handoverScopeWithHost(
     };
   }
 
+  const effectiveMaxConcurrentWorkers = host.getMaxConcurrentWorkers
+    ? host.getMaxConcurrentWorkers()
+    : host.maxConcurrentWorkers;
   const runningWorkers = listWorkerRunsFromHost(host.worldState, { status: "running" });
   const existingScopeRunning = listWorkerRunsFromHost(host.worldState, {
     scopeKey,
@@ -686,7 +690,7 @@ export async function handoverScopeWithHost(
       worker: existingScopeRunning,
       isPassThrough: true,
       activeWorkerCount: runningWorkers.length,
-      maxConcurrentWorkers: host.maxConcurrentWorkers,
+      maxConcurrentWorkers: effectiveMaxConcurrentWorkers,
       summary,
     };
   }
@@ -694,8 +698,8 @@ export async function handoverScopeWithHost(
   const trimmedPrompt = args.prompt?.trim();
   const isSpawningNewWorker =
     !args.sessionId?.trim() || Boolean(args.repoPath?.trim()) || Boolean(trimmedPrompt);
-  if (isSpawningNewWorker && runningWorkers.length >= host.maxConcurrentWorkers) {
-    const summary = `当前运行中的后台 Worker 已达并发上限（${runningWorkers.length}/${host.maxConcurrentWorkers}），请等待现有任务完成或释放后再派发。`;
+  if (isSpawningNewWorker && runningWorkers.length >= effectiveMaxConcurrentWorkers) {
+    const summary = `当前运行中的后台 Worker 已达并发上限（${runningWorkers.length}/${effectiveMaxConcurrentWorkers}），请等待现有任务完成或释放后再派发。`;
     host.recordActivity({
       kind: "isolation",
       status: "warning",
@@ -709,7 +713,7 @@ export async function handoverScopeWithHost(
       code: "worker_concurrency_limit",
       scopeKey,
       activeWorkerCount: runningWorkers.length,
-      maxConcurrentWorkers: host.maxConcurrentWorkers,
+      maxConcurrentWorkers: effectiveMaxConcurrentWorkers,
       activeWorkers: runningWorkers,
       isPassThrough: false,
       summary,
@@ -895,7 +899,7 @@ export async function handoverScopeWithHost(
     dispatched,
     isPassThrough,
     activeWorkerCount: listWorkerRunsFromHost(host.worldState, { status: "running" }).length,
-    maxConcurrentWorkers: host.maxConcurrentWorkers,
+    maxConcurrentWorkers: effectiveMaxConcurrentWorkers,
     summary,
   };
 }

@@ -5,6 +5,8 @@
  * Strict DAG: ZERO imports from `./index.js`, `./fallbacks.js`, or sibling route modules.
  * ZERO imports from private `@prismshadow/penguin-library-*` packages.
  */
+import os from "node:os";
+import path from "node:path";
 import type { Context } from "hono";
 import {
   HttpError,
@@ -76,10 +78,22 @@ export interface WorldRouteDeps {
   messagingRepo?: LegacyMessagingRepoLike;
   messaging?: LegacyMessagingBridgeLike;
   controller?: WorldLiveController;
+  /** Optional Penguin data root directory (`<paths.root>`); used for user-editable filter preset scripts. */
+  dataRoot?: string;
   /** Optional path to the 0o600 credential store (used to locate sibling 0o600 webhook secret vault). */
   credentialStorePath?: string;
   /** Optional in-memory webhook secret overrides keyed by `github:<botId>` or account name (never logged). */
   webhookSecrets?: Map<string, string>;
+}
+
+export function resolveWorldDataRoot(deps: WorldRouteDeps): string {
+  if (deps.dataRoot?.trim()) {
+    return path.resolve(deps.dataRoot.trim());
+  }
+  if (deps.credentialStorePath?.trim()) {
+    return path.dirname(path.resolve(deps.credentialStorePath.trim()));
+  }
+  return path.join(os.tmpdir(), "penguin-world-data");
 }
 
 /** Alias preserving plural naming convention alongside `WorldRouteDeps`. */

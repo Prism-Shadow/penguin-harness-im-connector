@@ -208,7 +208,9 @@ export function buildOverview(
       recentSpeakers,
       memberToolPolicy: deps.controller
         ? deps.controller.getMemberToolPolicy(acc.platform, acc.botId)
-        : normalizeWorldMemberToolPolicy(acc.config.memberToolPolicy),
+        : typeof acc.config.memberToolPolicy === "string" && acc.config.memberToolPolicy.trim() !== ""
+          ? normalizeWorldMemberToolPolicy(acc.config.memberToolPolicy)
+          : deps.worldState.getGlobalSettings().defaultMemberToolPolicy,
     });
   }
 
@@ -919,7 +921,7 @@ export function fallbackListActiveSessions(worldState: WorldState, accountName?:
   return {
     sessions,
     activeWorkerCount: workers.filter((w) => w.status === "running").length,
-    maxConcurrentWorkers: 3,
+    maxConcurrentWorkers: worldState.getGlobalSettings().maxConcurrentWorkers,
     queuedDispatchCount: 0,
   };
 }

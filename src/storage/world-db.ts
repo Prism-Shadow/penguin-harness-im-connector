@@ -11,6 +11,11 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 export const WORLD_DB_FILENAME = "world-plugin.db";
 export const LEGACY_WEB_DB_FILENAME = "web.db";
 export const WORLD_MIGRATION_META_KEY = "migrated_from_web_db";
+export const WORLD_META_DEFAULT_MEMBER_TOOL_POLICY = "setting.default_member_tool_policy";
+export const WORLD_META_MAX_CONCURRENT_WORKERS = "setting.max_concurrent_workers";
+export const DEFAULT_WORLD_MAX_CONCURRENT_WORKERS = 3;
+export const MIN_WORLD_MAX_CONCURRENT_WORKERS = 1;
+export const MAX_WORLD_MAX_CONCURRENT_WORKERS = 20;
 
 export interface WorldDbMigrationReport {
   migrated: boolean;

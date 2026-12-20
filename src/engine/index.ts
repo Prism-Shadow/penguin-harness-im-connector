@@ -2,6 +2,7 @@
  * L4 World Engine barrel for `@penguinharness/world`.
  */
 export * from "./controller.js";
+export * from "./filter-presets.js";
 export * from "./recipes.js";
 export {
   loadCredentialVaultFile,

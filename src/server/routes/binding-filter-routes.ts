@@ -11,6 +11,10 @@
 import type { Context, Hono } from "hono";
 import { HttpError, type AppEnv } from "@prismshadow/penguin-server/plugin";
 import type { UpsertWorldInboundFilterInput } from "../../storage/index.js";
+import {
+  listWorldFilterPresets,
+  materializeWorldFilterPreset,
+} from "../../engine/index.js";
 import type {
   WorldChatKind,
   WorldHookFilterDirection,
@@ -36,6 +40,7 @@ import {
   readJson,
   readOptionalJson,
   requireString,
+  resolveWorldDataRoot,
   rethrowControllerError,
   safeDecodeParam,
   sanitizeSlug,
@@ -234,6 +239,51 @@ export function registerBindingFilterRoutes(app: Hono<AppEnv>, deps: WorldRouteD
     return c.json({ filter }, 201);
   });
 
+  app.get("/filters/presets", (c) => {
+    return c.json({ ok: true, presets: listWorldFilterPresets() });
+  });
+
+  app.post("/filters/from-preset", async (c) => {
+    const body = await readJson(c);
+    const presetId = requireString(body, "presetId", { minLen: 1, maxLen: 80 }).trim();
+    const scopeKey = requireString(body, "scopeKey", { minLen: 1, maxLen: 240 }).trim();
+    const name = optionalString(body, "name", { maxLen: 120 })?.trim() || undefined;
+    const enabled = optionalBoolean(body, "enabled") ?? true;
+    const rawWindowMs = (body as { windowMs?: unknown }).windowMs;
+    let windowMs: number | undefined;
+    if (rawWindowMs !== undefined) {
+      if (typeof rawWindowMs !== "number" || !Number.isFinite(rawWindowMs) || rawWindowMs <= 0) {
+        throw badRequest("windowMs 必须为正整数毫秒。");
+      }
+      windowMs = Math.floor(rawWindowMs);
+    }
+
+    let materialized: ReturnType<typeof materializeWorldFilterPreset>;
+    try {
+      materialized = materializeWorldFilterPreset({
+        presetId,
+        dataRoot: resolveWorldDataRoot(deps),
+        scopeKey,
+        ...(name ? { name } : {}),
+        enabled,
+        ...(windowMs !== undefined ? { windowMs } : {}),
+      });
+    } catch (err) {
+      const e = err as Error & { statusCode?: number; code?: string };
+      throw new HttpError(e.statusCode ?? 400, e.code ?? "invalid_filter_preset", e.message);
+    }
+
+    const filter = persistFilterRule(deps, materialized.ruleInput);
+    return c.json(
+      {
+        ok: true,
+        filter,
+        scriptPath: materialized.scriptPath,
+      },
+      201,
+    );
+  });
+
   app.delete("/filters/:name", (c) => {
     const name = safeDecodeParam(c.req.param("name")).trim();
     if (!name) throw badRequest("name 不能为空。");
@@ -248,7 +298,8 @@ export function registerBindingFilterRoutes(app: Hono<AppEnv>, deps: WorldRouteD
   const queryScopeMessages = async (c: Context<AppEnv>, scopeKey: string) => {
     const limitRaw = c.req.query("limit");
     const sinceRaw = c.req.query("since");
-    const sinceSeqRaw = c.req.query("sinceSeq") ?? c.req.query("sinceId");
+    const sinceSeqRaw =
+      c.req.query("sinceSeq") ?? c.req.query("afterSeq") ?? c.req.query("sinceId");
     const beforeSeqRaw = c.req.query("beforeSeq") ?? c.req.query("beforeId");
     const limit = limitRaw !== undefined ? Number(limitRaw) : 30;
     const sinceMs = sinceRaw !== undefined ? Number(sinceRaw) : undefined;

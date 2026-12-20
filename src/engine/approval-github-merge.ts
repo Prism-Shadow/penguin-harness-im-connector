@@ -147,14 +147,30 @@ export async function executeGitHubPrMerge(
         allBindings.find((b) => b.name === approval.payload.bindingName);
       const prUrlSuffix = `/${owner}/${repo}/pull/${prNumber}`.toLowerCase();
       const workerRuns = port.worldState.listWorkerRuns();
+      const matchesSamePr = (w: { scopeKey?: string; prUrl?: string }): boolean => {
+        if (w.scopeKey === effectiveScopeKey) return true;
+        if (typeof w.prUrl === "string" && w.prUrl.toLowerCase().endsWith(prUrlSuffix)) return true;
+        if (w.scopeKey) {
+          const wp = parseGitHubScopePath(w.scopeKey);
+          if (
+            wp &&
+            wp.owner.toLowerCase() === owner.toLowerCase() &&
+            wp.repo.toLowerCase() === repo.toLowerCase() &&
+            wp.number === prNumber
+          ) {
+            return true;
+          }
+        }
+        return false;
+      };
       const matchedWorker =
-        workerRuns.find((w) => w.scopeKey === effectiveScopeKey) ??
-        workerRuns.find((w) => typeof w.prUrl === "string" && w.prUrl.toLowerCase().endsWith(prUrlSuffix)) ??
+        workerRuns.find((w) => matchesSamePr(w) && Boolean(w.worktreePath)) ??
+        workerRuns.find((w) => matchesSamePr(w)) ??
         (approval.sessionId ? workerRuns.find((w) => w.sessionId === approval.sessionId) : undefined) ??
         (prBinding?.sessionId ? workerRuns.find((w) => w.sessionId === prBinding.sessionId) : undefined);
 
       const targetWorkerSessionId =
-        matchedWorker?.sessionId ?? prBinding?.sessionId ?? approval.sessionId;
+        matchedWorker?.sessionId ?? approval.sessionId ?? prBinding?.sessionId;
       let reopenedWorkerSessionId: string | undefined;
 
       if (targetWorkerSessionId) {

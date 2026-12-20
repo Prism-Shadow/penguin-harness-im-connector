@@ -1198,9 +1198,14 @@ export function getMemberToolPolicyFromState(
   platform?: WorldPlatform,
   botId?: string,
 ): WorldMemberToolPolicy {
-  if (!platform || !botId) return "chat_only";
+  const globalDefault = worldState.getGlobalSettings().defaultMemberToolPolicy;
+  if (!platform || !botId) return globalDefault;
   const acc = worldState.listAccounts().find((a) => a.platform === platform && a.botId === botId);
-  return normalizeWorldMemberToolPolicy(acc?.config?.memberToolPolicy);
+  const explicit = acc?.config?.memberToolPolicy;
+  if (typeof explicit === "string" && explicit.trim() !== "") {
+    return normalizeWorldMemberToolPolicy(explicit);
+  }
+  return globalDefault;
 }
 
 export function setAccountMemberToolPolicyWithHost(

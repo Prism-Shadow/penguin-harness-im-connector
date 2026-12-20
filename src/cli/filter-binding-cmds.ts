@@ -98,7 +98,7 @@ export async function runHistorySubcommand(
   io: Pick<WorldCliIo, "stdout" | "stderr">,
 ): Promise<number> {
   const parsed = parseSubcommandArgs(rest, {
-    stringFlags: ["limit", "since", "since-seq", "before-seq", "scope"],
+    stringFlags: ["limit", "since", "since-seq", "after-seq", "before-seq", "scope"],
     booleanFlags: ["json"],
   });
   if (parsed.booleans.help) {
@@ -137,10 +137,11 @@ export async function runHistorySubcommand(
     }
     query.set("since", String(Math.floor(since)));
   }
-  if (parsed.strings["since-seq"] !== undefined) {
-    const sinceSeq = Number(parsed.strings["since-seq"]);
+  const rawSinceSeq = parsed.strings["since-seq"] ?? parsed.strings["after-seq"];
+  if (rawSinceSeq !== undefined) {
+    const sinceSeq = Number(rawSinceSeq);
     if (!Number.isInteger(sinceSeq) || sinceSeq < 0) {
-      io.stderr.write("参数 --since-seq 必须为非负整数。\n");
+      io.stderr.write("参数 --since-seq / --after-seq 必须为非负整数。\n");
       return 1;
     }
     query.set("sinceSeq", String(sinceSeq));

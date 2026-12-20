@@ -5,11 +5,21 @@
  */
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { ensureWorldSchema } from "./world-db.js";
+import {
+  DEFAULT_WORLD_MAX_CONCURRENT_WORKERS,
+  MAX_WORLD_MAX_CONCURRENT_WORKERS,
+  MIN_WORLD_MAX_CONCURRENT_WORKERS,
+  WORLD_META_DEFAULT_MEMBER_TOOL_POLICY,
+  WORLD_META_MAX_CONCURRENT_WORKERS,
+  ensureWorldSchema,
+  getWorldMeta,
+  setWorldMeta,
+} from "./world-db.js";
 import {
   normalizeWorldGroupJoinPolicy,
   normalizeWorldHookFilterDirection,
   normalizeWorldHookFilterOnError,
+  normalizeWorldMemberToolPolicy,
   normalizeWorldSessionGranularity,
   normalizeWorldTurnProgressMode,
   type WorldAccountRecord,
@@ -28,6 +38,7 @@ import {
   type WorldHookFilterRule,
   type WorldInboundFilterKind,
   type WorldInboundFilterRule,
+  type WorldMemberToolPolicy,
   WorldOnMode,
   WorldPlatform,
   type WorldQuestionOption,
@@ -370,6 +381,16 @@ export type ResolveApprovalGuardedResult =
       status: "accepted";
       approval: WorldApprovalRecord;
     };
+
+export interface WorldGlobalSettings {
+  defaultMemberToolPolicy: WorldMemberToolPolicy;
+  maxConcurrentWorkers: number;
+}
+
+export interface PatchWorldGlobalSettingsInput {
+  defaultMemberToolPolicy?: WorldMemberToolPolicy;
+  maxConcurrentWorkers?: number;
+}
 
 export type WorldState = WorldStateRepo;
 
@@ -1475,5 +1496,54 @@ export class WorldStateRepo {
       .prepare("DELETE FROM world_questions WHERE id = ?")
       .run(id.trim());
     return Number(res.changes ?? 0) > 0;
+  }
+
+  // ---- Global Plugin Settings (`world_meta`) ----
+
+  hasPersistedMaxConcurrentWorkers(): boolean {
+    this.ensureSchema();
+    const raw = getWorldMeta(this.db, WORLD_META_MAX_CONCURRENT_WORKERS);
+    if (raw === null) return false;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed);
+  }
+
+  getGlobalSettings(fallbackMaxConcurrentWorkers?: number): WorldGlobalSettings {
+    this.ensureSchema();
+    const rawPolicy = getWorldMeta(this.db, WORLD_META_DEFAULT_MEMBER_TOOL_POLICY);
+    const defaultMemberToolPolicy = normalizeWorldMemberToolPolicy(rawPolicy);
+
+    const rawMax = getWorldMeta(this.db, WORLD_META_MAX_CONCURRENT_WORKERS);
+    const parsedMax = rawMax !== null ? Number(rawMax) : Number.NaN;
+    const fallback =
+      typeof fallbackMaxConcurrentWorkers === "number" && Number.isFinite(fallbackMaxConcurrentWorkers)
+        ? fallbackMaxConcurrentWorkers
+        : DEFAULT_WORLD_MAX_CONCURRENT_WORKERS;
+    const effective = Number.isFinite(parsedMax) ? parsedMax : fallback;
+    const maxConcurrentWorkers = Math.max(
+      MIN_WORLD_MAX_CONCURRENT_WORKERS,
+      Math.min(MAX_WORLD_MAX_CONCURRENT_WORKERS, Math.floor(effective)),
+    );
+
+    return {
+      defaultMemberToolPolicy,
+      maxConcurrentWorkers,
+    };
+  }
+
+  patchGlobalSettings(patch: PatchWorldGlobalSettingsInput): WorldGlobalSettings {
+    this.ensureSchema();
+    if (patch.defaultMemberToolPolicy !== undefined) {
+      const normalized = normalizeWorldMemberToolPolicy(patch.defaultMemberToolPolicy);
+      setWorldMeta(this.db, WORLD_META_DEFAULT_MEMBER_TOOL_POLICY, normalized);
+    }
+    if (patch.maxConcurrentWorkers !== undefined && Number.isFinite(patch.maxConcurrentWorkers)) {
+      const clamped = Math.max(
+        MIN_WORLD_MAX_CONCURRENT_WORKERS,
+        Math.min(MAX_WORLD_MAX_CONCURRENT_WORKERS, Math.floor(patch.maxConcurrentWorkers)),
+      );
+      setWorldMeta(this.db, WORLD_META_MAX_CONCURRENT_WORKERS, String(clamped));
+    }
+    return this.getGlobalSettings();
   }
 }

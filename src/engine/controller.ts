@@ -2,6 +2,7 @@
  * World Live Controller — L4 live runtime orchestrator for `@penguinharness/world`.
  * Delegates cohesive subsystems via narrow ports to sibling `src/engine/*` modules.
  */
+import { userText } from "@prismshadow/penguin-core";
 import { randomUUID } from "node:crypto";
 import type { UpsertWorldInboundFilterInput } from "../storage/index.js";
 import { buildScopeCapabilityMatrix, checkBindingCompatibility, evaluateExplain, getPlatformManifest, getScopePromptExamples, getSetupGuides, redactDiagnosticSecrets, type BindingCompatibilityInput, type BuildScopeCapabilityMatrixInput } from "../capabilities/index.js";
@@ -15,7 +16,7 @@ import { compilePersistedInboundRule, compilePersistedOutboundRule, evaluateOutb
 import { buildExternalInboundRecords, extractDiscordSlashCommand, extractStopCallback, handleDiscordSlashCommandWithHost, handleStopCallbackFrame, handleTextApprovalCommand, handleUnifiedControlCommand, isUnifiedControlCommand, relaySessionWithHost, type ImCommandsPort } from "./im-commands.js";
 import { callScopeActionWithHost, getAccountTurnProgressModeFromState, getMemberToolPolicyFromState, getScopeHistoryWithHost, grantAccountControllerWithHost, isTrustedControllerInState, listBotControllersFromState, listBotRecentSpeakersWithHost, manageScopeBindingWithHost, revokeAccountControllerWithHost, sendProactiveMessageWithHost, setAccountMemberToolPolicyWithHost, setAccountSecuritySettingsWithHost, setAccountSessionGranularityWithHost, setAccountTurnProgressModeWithHost, splitScopeToIndependentSessionWithHost, type AccountSettingsPort, type ProactiveOpsPort } from "./proactive-ops.js";
 import { answerQuestionWithHost, askUserWithHost, extractQuestionCallback, handleQuestionCallbackFrame, listQuestionsFromState, matchQuestionOption, type QuestionsPort, type WorldAnswerQuestionArgs, type WorldAnswerQuestionResult, type WorldAskUserArgs, type WorldAskUserResult } from "./questions.js";
-import { asNonEmptyString, computeAccountFingerprint, createInboundDeliveryRecord, createProactiveDeliveryRecord, createRotatedSessionWithHost, deliverOutboundWithHost, handleTransportStatusChangeWithHost, isNoReplyText, isSensitiveOrControlText, loadWorldImRuntime, MAX_ACTIVITY_ENTRIES, MAX_DEDUPE_ENTRIES, mergeStagedAttachments, mountWorldBotReceiver, normalizePlatformFrame, notifyTrustedOwnerOfNewGroupWithHost, PLATFORM_LABELS, recordInboundHistoryWithHost, recordQQBotStatePermissionsInMap, resolveScopeAndBindings, routeFrameThroughWorldReceiver, safeActivityPreview, transitionDeliveryRecord, tryAutoSessionWithHost, tryRecordDiscoveredScopeWithHost, WorldControllerError, type ActiveSessionTurn, type ActivityRecordInput, type AutoSessionPort, type DeliverOutboundArgs, type DeliveryPort, type DiscoveryPort, type MountedReceiverEntry, type NormalizedFrame, type ObservedNativeUsage, type ScopePlatformPermissionState, type TransportStatusPort, type WorldActiveSessionsSummary, type WorldActivityFilter, type WorldDeliveryFilter, type WorldImModule, type WorldIngestRequest, type WorldIngestResult, type WorldLiveControllerDeps, type WorldManageBindingArgs, type WorldManageBindingResult, type WorldOutboxFilter, type WorldProactiveSendArgs, type WorldProactiveSendResult, type WorldReplyLease, type WorldScopeActionArgs, type WorldScopeActionResult, type WorldSessionRecord, type WorldSplitIndependentResult } from "./runtime-bridge.js";
+import { asNonEmptyString, computeAccountFingerprint, createInboundDeliveryRecord, createProactiveDeliveryRecord, createRotatedSessionWithHost, deliverOutboundWithHost, dispatchRunnerTask, handleTransportStatusChangeWithHost, isNoReplyText, isSensitiveOrControlText, loadWorldImRuntime, MAX_ACTIVITY_ENTRIES, MAX_DEDUPE_ENTRIES, mergeStagedAttachments, mountWorldBotReceiver, normalizePlatformFrame, notifyTrustedOwnerOfNewGroupWithHost, PLATFORM_LABELS, recordInboundHistoryWithHost, recordQQBotStatePermissionsInMap, resolveScopeAndBindings, routeFrameThroughWorldReceiver, safeActivityPreview, transitionDeliveryRecord, tryAutoSessionWithHost, tryRecordDiscoveredScopeWithHost, WorldControllerError, type ActiveSessionTurn, type ActivityRecordInput, type AutoSessionPort, type DeliverOutboundArgs, type DeliveryPort, type DiscoveryPort, type MountedReceiverEntry, type NormalizedFrame, type ObservedNativeUsage, type ScopePlatformPermissionState, type TransportStatusPort, type WorldActiveSessionsSummary, type WorldActivityFilter, type WorldDeliveryFilter, type WorldImModule, type WorldIngestRequest, type WorldIngestResult, type WorldLiveControllerDeps, type WorldManageBindingArgs, type WorldManageBindingResult, type WorldOutboxFilter, type WorldProactiveSendArgs, type WorldProactiveSendResult, type WorldReplyLease, type WorldScopeActionArgs, type WorldScopeActionResult, type WorldSessionRecord, type WorldSplitIndependentResult } from "./runtime-bridge.js";
 import { abortScopeTurnWithHost, applyPassiveInboundFiltersWithPort, attachPersistentOutputHook, deduplicateBindingsByScopeSession, dispatchInboundToBindings, dispatchToSession, listActiveSessionsSummaryWithHost, type DeferredScopeLatest, type TurnDispatcherPort } from "./turn-dispatcher.js";
 import { getWorkerRunFromHost, handoverScopeWithHost, listWorkerRunsFromHost, type WorktreeWorkersHost, type WorldHandoverScopeArgs, type WorldHandoverScopeResult, type WorldWorkerRunView } from "./worktree-workers.js";
 
@@ -64,7 +65,7 @@ export class WorldLiveController {
   private readonly inFlightAccountSessions = new Map<string, Promise<string | null>>();
   private readonly dispatchedEventSessions = new Set<string>();
   private queuedDispatchCount = 0;
-  private readonly maxConcurrentWorkers: number;
+  private readonly defaultMaxConcurrentWorkers: number;
   private readonly botCredentialPresence = new Map<string, boolean>();
   private readonly botDiagnostics = new Map<string, WorldDiagnosticResult>();
   private readonly scopePlatformPermissions = new Map<string, ScopePlatformPermissionState>();
@@ -90,7 +91,7 @@ export class WorldLiveController {
     this.now = deps.now ?? (() => Date.now());
     this.log = deps.log ?? (() => {});
     this.oneTimeAuthManager = new OneTimeAuthTokenManager(this.now);
-    this.maxConcurrentWorkers =
+    this.defaultMaxConcurrentWorkers =
       typeof deps.maxConcurrentWorkers === "number" &&
       Number.isFinite(deps.maxConcurrentWorkers) &&
       deps.maxConcurrentWorkers >= 1
@@ -209,6 +210,10 @@ export class WorldLiveController {
     };
   }
 
+  getMaxConcurrentWorkers(): number {
+    return this.deps.worldState.getGlobalSettings(this.defaultMaxConcurrentWorkers).maxConcurrentWorkers;
+  }
+
   private getWorkersHost(): WorktreeWorkersHost {
     return {
       worldState: this.deps.worldState,
@@ -219,7 +224,8 @@ export class WorldLiveController {
       ...(this.deps.createSession ? { createSession: this.deps.createSession } : {}),
       ...(this.deps.resolveDefaultProjectAgent ? { resolveDefaultProjectAgent: this.deps.resolveDefaultProjectAgent } : {}),
       activeWatchers: this.activeWatchers,
-      maxConcurrentWorkers: this.maxConcurrentWorkers,
+      maxConcurrentWorkers: this.getMaxConcurrentWorkers(),
+      getMaxConcurrentWorkers: () => this.getMaxConcurrentWorkers(),
       sync: this.syncRef,
       recordActivity: this.recordActivityRef,
       sendProactiveMessage: (args) => this.sendProactiveMessage(args),
@@ -239,6 +245,31 @@ export class WorldLiveController {
       createRotatedSession: this.createRotatedSessionRef,
       deliverOutbound: this.deliverOutboundRef,
       bumpInbound: this.bumpInbound,
+      dispatchWorkerRebase: async (args) => {
+        if (this.deps.runner.ensureLoaded) {
+          await this.deps.runner.ensureLoaded(args.sessionId).catch(() => {});
+        }
+        try {
+          const existingRun = this.deps.worldState.findWorkerRun(args.sessionId);
+          if (existingRun) {
+            this.deps.worldState.upsertWorkerRun({
+              sessionId: existingRun.sessionId,
+              scopeKey: existingRun.scopeKey,
+              status: "running",
+              summary: `PR ${args.owner}/${args.repo}#${args.prNumber} 合并冲突，正在自动执行 rebase 修复`,
+            });
+          }
+        } catch {
+          // Best-effort worker status update
+        }
+        await dispatchRunnerTask(
+          this.deps.runner,
+          args.sessionId,
+          [userText(args.prompt)],
+          { queueIfBusy: true },
+        );
+        return true;
+      },
     };
   }
 
@@ -299,7 +330,7 @@ export class WorldLiveController {
       lastObservedUsageBySession: this.lastObservedUsageBySession,
       scopePlatformPermissions: this.scopePlatformPermissions,
       outbox: this.outbox,
-      maxConcurrentWorkers: this.maxConcurrentWorkers,
+      maxConcurrentWorkers: this.getMaxConcurrentWorkers(),
       getQueuedDispatchCount: () => this.queuedDispatchCount,
       now: this.now,
       log: this.log,
@@ -337,7 +368,7 @@ export class WorldLiveController {
       deferredScopes: this.deferredScopes,
       programmaticInboundFilters: this.programmaticInboundFilters,
       getPersistedInboundRules: () => this.persistedInboundRules,
-      maxConcurrentWorkers: this.maxConcurrentWorkers,
+      maxConcurrentWorkers: this.getMaxConcurrentWorkers(),
       isOnline: () => this.online,
       now: this.now,
       log: this.log,
@@ -564,7 +595,7 @@ export class WorldLiveController {
       lastEventAt: this.lastEventAt,
       queuedDispatchCount: this.queuedDispatchCount,
       activeWorkerCount: this.listWorkerRuns({ status: "running" }).length,
-      maxConcurrentWorkers: this.maxConcurrentWorkers,
+      maxConcurrentWorkers: this.getMaxConcurrentWorkers(),
     };
   }
 

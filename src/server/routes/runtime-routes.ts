@@ -267,7 +267,7 @@ export function registerRuntimeRoutes(
       lastEventAt: null,
       queuedDispatchCount: 0,
       activeWorkerCount: deps.worldState.listWorkerRuns({ status: "running" }).length,
-      maxConcurrentWorkers: 3,
+      maxConcurrentWorkers: deps.worldState.getGlobalSettings().maxConcurrentWorkers,
     };
     return c.json(fallback);
   });
