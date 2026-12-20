@@ -1,59 +1,52 @@
 /**
- * World 3-Tier Trusted Identity, Security Settings, Approvals & Native IM Approval Cards.
+ * World Local Approvals Creation, Guarded Resolution & Side-Effect Executors.
  *
  * Responsibilities:
- * - Narrow `ApprovalsPort` containing ONLY fields/callbacks required by approvals & trust settings
- * - 3-tier trusted identity resolution, controller grant/revoke, security/progress/granularity settings,
- *   and recent speaker listing
- * - Approval creation (`cross_group_share`, `group_reopen`, `file_send`, `github_pr_merge`, natural intent)
- * - Guarded resolution (`resolveApprovalWithGuardUsingHost`) & side-effect executors (`executeApprovalWithHost`)
- * - Native IM approval card delivery & post-resolution card freeze (Telegram/Discord)
+ * - Approval interaction parsers & natural-language intent detection
+ * - Approval request creators (`cross_group_share`, `group_reopen`, `file_send`, `github_pr_merge`, natural)
+ * - Guarded resolution (`resolveApprovalGuarded`) with optimistic view-version & idempotency checks
+ * - Side-effect execution (`executeApproval`) and native IM button callback verification
+ * - Re-exports native IM approval cards from `./approval-cards.js`
  *
- * ZERO imports from `../world-live-controller.js` or `./questions.js`.
+ * ZERO imports from `controller.ts` or `questions.ts`.
  */
-import { randomUUID } from "node:crypto";
 import path from "node:path";
-import type { MessagingHistory, WorldState } from "../storage/index.js";
-import type { ResolveApprovalGuardedResult } from "../storage/index.js";
+import type { MessagingHistory, ResolveApprovalGuardedResult, WorldState } from "../storage/index.js";
 import type {
   WorldTransportOutboundRequest,
   WorldTransportSupervisor,
 } from "../transports/index.js";
 import {
-  buildGitHubScopeKey,
   parseGitHubScopePath,
   type WorldActivityEntry,
   type WorldApprovalDeliveryResult,
   type WorldApprovalEffect,
   type WorldApprovalRecord,
   type WorldBindingRecord,
-  type WorldChatKind,
-  type WorldOutboundButton,
   type WorldOutboxReceipt,
-  type WorldPlatform,
 } from "../shared/vocabulary.js";
+import { isTrustedController, listBotControllers } from "./account-settings.js";
+import {
+  dispatchNativeApprovalCard,
+  maybeAutoDispatchApprovalCard,
+  trackApprovalCardMessage,
+  updateDispatchedApprovalCards,
+  type TrackedApprovalCard,
+  type WorldNativeApprovalCardResult,
+} from "./approval-cards.js";
 import {
   buildGitHubMergeConflictRebasePrompt,
   executeGitHubPrMerge,
 } from "./approval-github-merge.js";
 import {
-  getAccountTurnProgressModeFromState,
-  getMemberToolPolicyFromState,
-  grantAccountControllerWithHost,
-  isTrustedControllerInState,
-  listBotControllersFromState,
-  listBotRecentSpeakersWithHost,
-  revokeAccountControllerWithHost,
-  setAccountMemberToolPolicyWithHost,
-  setAccountSecuritySettingsWithHost,
-  setAccountSessionGranularityWithHost,
-  setAccountTurnProgressModeWithHost,
-  type AccountSettingsPort,
-} from "./proactive-ops.js";
+  detectApprovalIntent,
+  extractApprovalInteraction,
+  type ParsedApprovalInteraction,
+} from "./approval-parsers.js";
 import {
   asNonEmptyString,
-  isRecord,
-  isWorldPlatform,
+  firstString,
+  omitUndefined,
   parseScopeKey,
   PLATFORM_LABELS,
   WorldControllerError,
@@ -65,18 +58,15 @@ import {
 } from "./runtime-bridge.js";
 
 export {
-  getAccountTurnProgressModeFromState,
-  getMemberToolPolicyFromState,
-  grantAccountControllerWithHost,
-  isTrustedControllerInState,
-  listBotControllersFromState,
-  listBotRecentSpeakersWithHost,
-  revokeAccountControllerWithHost,
-  setAccountMemberToolPolicyWithHost,
-  setAccountSecuritySettingsWithHost,
-  setAccountSessionGranularityWithHost,
-  setAccountTurnProgressModeWithHost,
-  type AccountSettingsPort,
+  buildGitHubMergeConflictRebasePrompt,
+  detectApprovalIntent,
+  dispatchNativeApprovalCard,
+  extractApprovalInteraction,
+  maybeAutoDispatchApprovalCard,
+  updateDispatchedApprovalCards,
+  type ParsedApprovalInteraction,
+  type TrackedApprovalCard,
+  type WorldNativeApprovalCardResult,
 };
 
 // ---- Public Types ----
@@ -118,50 +108,12 @@ export interface WorldApprovalRequestResult {
   approval: WorldApprovalRecord;
 }
 
-export interface WorldNativeApprovalCardResult {
-  ok: boolean;
-  dispatched: boolean;
-  scopeKey?: string;
-  platform?: WorldPlatform;
-  messageId?: string;
-  receipt?: WorldOutboxReceipt;
-  reason: string;
-}
-
 export type WorldResolveGuardedOutcome =
   | { status: "not_found" }
   | { status: "duplicate"; approval: WorldApprovalRecord; effect?: WorldApprovalEffect }
   | { status: "stale_view"; approval: WorldApprovalRecord; currentViewVersion: number; reason: string }
   | { status: "already_resolved"; approval: WorldApprovalRecord; reason: string }
   | { status: "accepted"; approval: WorldApprovalRecord; effect: WorldApprovalEffect };
-
-export interface TrackedApprovalCard {
-  platform: "telegram" | "discord";
-  botId: string;
-  scopeKey: string;
-  chatKind: WorldChatKind;
-  chatId: string;
-  threadId?: string;
-  messageId: string;
-}
-
-export interface ParsedApprovalInteraction {
-  interactionId: string;
-  approvalId: string;
-  decision: "approved" | "rejected";
-  viewVersion?: number;
-  resolvedBy: string;
-  note?: string;
-  scopeKey?: string;
-  senderId?: string;
-  botId?: string;
-  chatKind?: WorldChatKind;
-  chatId?: string;
-  threadId?: string;
-  cardMessageId?: string;
-  callbackQueryId?: string;
-  isNativeButton?: boolean;
-}
 
 // ---- Narrow Port ----
 
@@ -181,7 +133,6 @@ export interface ApprovalsPort {
   ) => Promise<{ sessionId: string }>;
   deliverOutbound: (args: DeliverOutboundArgs) => Promise<WorldOutboxReceipt>;
   bumpInbound: (nowMs: number) => void;
-  /** Optional best-effort hook to auto-dispatch a rebase prompt to an associated Worker Session on 405/409 merge conflict. */
   dispatchWorkerRebase?: (args: {
     sessionId: string;
     scopeKey: string;
@@ -193,17 +144,7 @@ export interface ApprovalsPort {
   }) => Promise<boolean> | boolean;
 }
 
-export { buildGitHubMergeConflictRebasePrompt };
-
 // ---- Internal Shared Helpers ----
-
-const APPROVAL_CALLBACK_RE = /^(?:world_appr:)?(approve|reject|confirm):([A-Za-z0-9_-]+)(?::v(\d+))?$/i;
-
-function parseDecisionValue(raw: unknown): "approved" | "rejected" | null {
-  if (raw === "approve" || raw === "approved" || raw === "confirm") return "approved";
-  if (raw === "reject" || raw === "rejected" || raw === "deny") return "rejected";
-  return null;
-}
 
 function findPreferredScopeBinding(
   allBindings: readonly WorldBindingRecord[],
@@ -215,25 +156,6 @@ function findPreferredScopeBinding(
   );
 }
 
-function trackApprovalCardMessage(
-  map: Map<string, TrackedApprovalCard[]>,
-  approvalId: string,
-  card: TrackedApprovalCard,
-): void {
-  const list = map.get(approvalId) ?? [];
-  const exists = list.some(
-    (c) =>
-      c.platform === card.platform &&
-      c.botId === card.botId &&
-      c.chatId === card.chatId &&
-      c.messageId === card.messageId,
-  );
-  if (!exists) {
-    list.push(card);
-    map.set(approvalId, list);
-  }
-}
-
 function formatGroupNotifyFailure(transportError: string | undefined, kind: "reopen" | "share"): string {
   if (/主动消息|主动在群聊内发言|proactive/i.test(transportError ?? "")) {
     return kind === "reopen"
@@ -241,388 +163,6 @@ function formatGroupNotifyFailure(transportError: string | undefined, kind: "reo
       : "未开启 QQ 群主动发言开关，未发送进群通知（共享已生效，不影响在群里 @ 机器人正常聊天）";
   }
   return transportError ?? (kind === "reopen" ? "群通知未能实时送达（新会话已生效）" : "未能实时送达进群通知（共享已生效）");
-}
-
-// ---- Pure Parsers & Intent Detection ----
-
-export function extractApprovalInteraction(req: WorldIngestRequest): ParsedApprovalInteraction | null {
-  const { frame, platform } = req;
-
-  if (frame.type === "interaction.created") {
-    const approvalId = asNonEmptyString(frame.approvalId);
-    const decision = parseDecisionValue(frame.decision ?? frame.action);
-    if (!approvalId || !decision) return null;
-    const vvRaw = frame.viewVersion;
-    const viewVersion = typeof vvRaw === "number" && Number.isFinite(vvRaw) ? Math.floor(vvRaw) : undefined;
-    const senderId = asNonEmptyString(frame.senderId) ?? asNonEmptyString(frame.operatorId);
-    const resolvedBy = asNonEmptyString(frame.senderLabel) ?? asNonEmptyString(frame.sender) ?? senderId ?? "platform_user";
-    const note = asNonEmptyString(frame.note);
-    return {
-      interactionId: asNonEmptyString(frame.interactionId) ?? asNonEmptyString(req.interactionId) ?? `int_${randomUUID().slice(0, 12)}`,
-      approvalId,
-      decision,
-      ...(viewVersion !== undefined ? { viewVersion } : {}),
-      resolvedBy,
-      ...(note ? { note } : {}),
-      ...(req.scopeKey ? { scopeKey: req.scopeKey } : {}),
-      ...(senderId ? { senderId } : {}),
-      ...(req.botId ? { botId: req.botId } : {}),
-    };
-  }
-
-  if (platform === "telegram" && isRecord(frame.callback_query)) {
-    const cq = frame.callback_query;
-    const cbMatch = APPROVAL_CALLBACK_RE.exec(asNonEmptyString(cq.data) ?? "");
-    if (!cbMatch) return null;
-    const decision = parseDecisionValue(cbMatch[1]!.toLowerCase());
-    const approvalId = cbMatch[2]!;
-    const viewVersion = cbMatch[3] ? Number(cbMatch[3]) : undefined;
-    if (!approvalId || !decision) return null;
-
-    const from = isRecord(cq.from) ? cq.from : {};
-    const senderId = from.id != null ? String(from.id) : undefined;
-    const resolvedBy = asNonEmptyString(from.first_name) ?? asNonEmptyString(from.username) ?? senderId ?? "telegram_user";
-    const msg = isRecord(cq.message) ? cq.message : {};
-    const chat = isRecord(msg.chat) ? msg.chat : {};
-    const chatKind: WorldChatKind = chat.type === "private" ? "private" : "group";
-    const chatId = chat.id != null ? String(chat.id) : undefined;
-    const threadId = msg.message_thread_id != null ? String(msg.message_thread_id) : undefined;
-    const cardMessageId = msg.message_id != null ? String(msg.message_id) : undefined;
-    const callbackQueryId = cq.id != null ? String(cq.id) : undefined;
-    const botId = req.botId?.trim() || (req.scopeKey ? req.scopeKey.split("/")[1] : undefined) || "default";
-    const scopeKey =
-      req.scopeKey ??
-      (chatId
-        ? threadId
-          ? `telegram/${botId}/${chatKind}/${chatId}/topic/${threadId}`
-          : `telegram/${botId}/${chatKind}/${chatId}`
-        : undefined);
-    return {
-      interactionId: callbackQueryId ?? asNonEmptyString(req.interactionId) ?? `tg_cb_${randomUUID().slice(0, 10)}`,
-      approvalId,
-      decision,
-      ...(viewVersion !== undefined ? { viewVersion } : {}),
-      resolvedBy,
-      ...(scopeKey ? { scopeKey } : {}),
-      ...(senderId ? { senderId } : {}),
-      botId,
-      chatKind,
-      ...(chatId ? { chatId } : {}),
-      ...(threadId ? { threadId } : {}),
-      ...(cardMessageId ? { cardMessageId } : {}),
-      ...(callbackQueryId ? { callbackQueryId } : {}),
-      isNativeButton: true,
-    };
-  }
-
-  if (platform === "discord" && asNonEmptyString(frame.t) === "INTERACTION_CREATE") {
-    const d = isRecord(frame.d) ? frame.d : frame;
-    const data = isRecord(d.data) ? d.data : {};
-    const customId = asNonEmptyString(data.custom_id) ?? "";
-    let approvalId = asNonEmptyString(data.approvalId);
-    let decision = parseDecisionValue(data.decision);
-    let viewVersion =
-      typeof data.viewVersion === "number" && Number.isFinite(data.viewVersion)
-        ? Math.floor(data.viewVersion)
-        : undefined;
-    const cidMatch = APPROVAL_CALLBACK_RE.exec(customId);
-    if (cidMatch) {
-      decision = decision ?? parseDecisionValue(cidMatch[1]!.toLowerCase());
-      approvalId = approvalId ?? cidMatch[2]!;
-      if (viewVersion === undefined && cidMatch[3]) viewVersion = Number(cidMatch[3]);
-    }
-    if (!approvalId || !decision) return null;
-    const actor = isRecord(d.member) && isRecord(d.member.user) ? d.member.user : isRecord(d.user) ? d.user : {};
-    const senderId = actor.id != null ? String(actor.id) : undefined;
-    const resolvedBy = asNonEmptyString(actor.username) ?? senderId ?? "discord_user";
-    const chatKind: WorldChatKind = d.guild_id != null ? "group" : "private";
-    const chatId = d.channel_id != null ? String(d.channel_id) : undefined;
-    const threadId = d.thread_id != null ? String(d.thread_id) : undefined;
-    const msg = isRecord(d.message) ? d.message : null;
-    const cardMessageId = msg?.id != null ? String(msg.id) : undefined;
-    const botId = req.botId?.trim() || (req.scopeKey ? req.scopeKey.split("/")[1] : undefined) || "default";
-    const scopeKey =
-      req.scopeKey ??
-      (chatId
-        ? threadId
-          ? `discord/${botId}/${chatKind}/${chatId}/thread/${threadId}`
-          : `discord/${botId}/${chatKind}/${chatId}`
-        : undefined);
-    return {
-      interactionId: asNonEmptyString(d.id) ?? asNonEmptyString(req.interactionId) ?? `dc_int_${randomUUID().slice(0, 10)}`,
-      approvalId,
-      decision,
-      ...(viewVersion !== undefined ? { viewVersion } : {}),
-      resolvedBy,
-      ...(scopeKey ? { scopeKey } : {}),
-      ...(senderId ? { senderId } : {}),
-      botId,
-      chatKind,
-      ...(chatId ? { chatId } : {}),
-      ...(threadId ? { threadId } : {}),
-      ...(cardMessageId ? { cardMessageId } : {}),
-      isNativeButton: /^world_appr:/i.test(customId),
-    };
-  }
-
-  if (platform === "feishu") {
-    const header = isRecord(frame.header) ? frame.header : {};
-    const event = isRecord(frame.event) ? frame.event : frame;
-    const value = isRecord(event.action) && isRecord(event.action.value) ? event.action.value : null;
-    if (value && (header.event_type === "card.action.trigger" || value.approvalId)) {
-      const approvalId = asNonEmptyString(value.approvalId);
-      const decision = parseDecisionValue(value.decision ?? value.action);
-      if (!approvalId || !decision) return null;
-      const vvRaw = value.viewVersion;
-      const viewVersion = typeof vvRaw === "number" && Number.isFinite(vvRaw) ? Math.floor(vvRaw) : undefined;
-      const operator = isRecord(event.operator) ? event.operator : {};
-      const resolvedBy = asNonEmptyString(operator.open_id) ?? asNonEmptyString(operator.user_id) ?? "feishu_user";
-      const interactionId =
-        asNonEmptyString(header.event_id) ??
-        asNonEmptyString(event.token) ??
-        asNonEmptyString(req.interactionId) ??
-        `fs_int_${randomUUID().slice(0, 10)}`;
-      return {
-        interactionId,
-        approvalId,
-        decision,
-        ...(viewVersion !== undefined ? { viewVersion } : {}),
-        resolvedBy,
-        ...(req.scopeKey ? { scopeKey: req.scopeKey } : {}),
-      };
-    }
-  }
-
-  return null;
-}
-
-export function detectApprovalIntent(
-  text: string,
-  chatKind: WorldChatKind,
-  isNewCommand: boolean,
-  authorizedReopen: boolean,
-): "group_reopen" | "cross_group_share" | "file_send" | null {
-  if (isNewCommand && chatKind === "group" && !authorizedReopen) return "group_reopen";
-  if (/申请共享|跨群共享|请让.*共享会话|一起共享会话|同步到.*群/.test(text)) return "cross_group_share";
-  if (/申请发送文件|发送文件到|请把.*发到本群|把.*文件.*发到|发送附件/.test(text)) return "file_send";
-  if (
-    chatKind === "group" &&
-    /请求重开授权|申请重开|重开会话|我们重新开个对话|重新开个对话|重新开一个会话|开启新会话/.test(text)
-  ) {
-    return "group_reopen";
-  }
-  return null;
-}
-
-// ---- Native IM Approval Card Delivery & Freeze ----
-
-export function resolveAutoApprovalCardTargetScope(
-  port: Pick<ApprovalsPort, "worldState" | "transportSupervisor">,
-  approval: WorldApprovalRecord,
-): string | null {
-  const payloadPlatform = isWorldPlatform(approval.payload.platform) ? approval.payload.platform : undefined;
-  const payloadBotId = asNonEmptyString(approval.payload.botId);
-  const sourceParsed = approval.sourceScopeKey
-    ? parseScopeKey(approval.sourceScopeKey, payloadPlatform ?? "qq", payloadBotId ?? "default")
-    : null;
-  const preferredPlatform = payloadPlatform ?? sourceParsed?.platform;
-  const preferredBotId = payloadBotId ?? sourceParsed?.botId;
-
-  const allBindings = port.worldState.listBindings();
-  const candidateBots: Array<{ platform: "telegram" | "discord"; botId: string }> = [];
-  if ((preferredPlatform === "telegram" || preferredPlatform === "discord") && preferredBotId) {
-    candidateBots.push({ platform: preferredPlatform, botId: preferredBotId });
-  }
-  for (const acc of port.worldState.listAccounts().filter((a) => a.enabled)) {
-    if (acc.platform !== "telegram" && acc.platform !== "discord") continue;
-    if (!candidateBots.some((b) => b.platform === acc.platform && b.botId === acc.botId)) {
-      candidateBots.push({ platform: acc.platform, botId: acc.botId });
-    }
-  }
-
-  for (const bot of candidateBots) {
-    const controllers = listBotControllersFromState(port.worldState, bot.platform, bot.botId);
-    if (controllers.length === 0) continue;
-
-    for (const ctrl of controllers) {
-      if (ctrl.sourceScopeKey) {
-        const parsed = parseScopeKey(ctrl.sourceScopeKey, bot.platform, bot.botId);
-        if ((parsed.platform === "telegram" || parsed.platform === "discord") && parsed.chatKind === "private") {
-          return ctrl.sourceScopeKey;
-        }
-      }
-    }
-
-    const dmBinding = allBindings.find((b) => {
-      if (!b.enabled || b.platform !== bot.platform || b.botId !== bot.botId || b.chatKind !== "private") return false;
-      const parsed = parseScopeKey(b.scopeKey, b.platform, b.botId, "private");
-      return controllers.some((c) => c.senderId === parsed.chatId);
-    });
-    if (dmBinding) return dmBinding.scopeKey;
-
-    if (bot.platform === "telegram" && port.transportSupervisor.getTransport("telegram", bot.botId)) {
-      const numericCtrl = controllers.find((c) => /^-?\d+$/.test(c.senderId.trim()));
-      if (numericCtrl) return `telegram/${bot.botId}/private/${numericCtrl.senderId.trim()}`;
-    }
-  }
-  return null;
-}
-
-export async function dispatchNativeApprovalCardWithHost(
-  port: Pick<
-    ApprovalsPort,
-    "worldState" | "messagingHistory" | "transportSupervisor" | "approvalCardMessages" | "now" | "deliverOutbound"
-  >,
-  approval: WorldApprovalRecord,
-  opts?: { targetScopeKey?: string },
-): Promise<WorldNativeApprovalCardResult> {
-  const targetScopeKey = opts?.targetScopeKey?.trim() || resolveAutoApprovalCardTargetScope(port, approval);
-  if (!targetScopeKey) {
-    return { ok: false, dispatched: false, reason: "未找到可用的 Telegram 或 Discord 私聊/目标空间，无法发送原生交互审批卡片。" };
-  }
-  const firstSeg = targetScopeKey.split("/")[0];
-  if (firstSeg !== "telegram" && firstSeg !== "discord") {
-    return { ok: false, dispatched: false, scopeKey: targetScopeKey, reason: `原生交互审批按钮卡片仅支持 Telegram 或 Discord 空间（当前目标：${targetScopeKey}）。` };
-  }
-
-  const parsed = parseScopeKey(targetScopeKey, firstSeg);
-  const existingBinding = port.worldState.listBindings().find((b) => b.enabled && b.scopeKey === targetScopeKey);
-  const nowIso = new Date(port.now()).toISOString();
-  const cardBinding: WorldBindingRecord = existingBinding ?? {
-    name: `approval-card:${parsed.platform}:${parsed.botId}`,
-    scopeKey: targetScopeKey,
-    sessionId: approval.sessionId ?? "approval_card",
-    botId: parsed.botId,
-    platform: parsed.platform,
-    chatKind: parsed.chatKind,
-    chatLabel:
-      parsed.chatKind === "private"
-        ? `${PLATFORM_LABELS[parsed.platform]} 私聊`
-        : `${PLATFORM_LABELS[parsed.platform]} 群聊 ${parsed.chatId}`,
-    ...(parsed.threadId ? { topicLabel: parsed.threadId } : {}),
-    on: "off",
-    observe: false,
-    back: "send",
-    emit: "final",
-    split: false,
-    markdown: true,
-    retainHistory: port.messagingHistory.getPolicy(targetScopeKey).retain,
-    allowProactiveTool: true,
-    syncDesktopOutput: false,
-    enabled: true,
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  };
-
-  const version = approval.viewVersion ?? 1;
-  const buttons: WorldOutboundButton[][] = [
-    [
-      { label: "✅ 批准", callbackData: `world_appr:approve:${approval.id}:v${version}`, style: "success" },
-      { label: "❌ 拒绝", callbackData: `world_appr:reject:${approval.id}:v${version}`, style: "danger" },
-    ],
-  ];
-  const cardText = [
-    `🔐 本机审批确认（${approval.kindLabel} · v${version}）`,
-    `标题：${approval.title}`,
-    `摘要：${approval.summary}`,
-    `影响：${approval.impact}`,
-    `审批编号：${approval.id}`,
-  ].join("\n");
-
-  const receipt = await port.deliverOutbound({
-    binding: cardBinding,
-    chatId: parsed.chatId,
-    ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
-    text: cardText,
-    markdown: true,
-    lease: null,
-    buttons,
-    activitySummary: `已向 ${PLATFORM_LABELS[parsed.platform]}「${cardBinding.chatLabel}」推送原生审批按钮卡片`,
-  });
-
-  if (receipt.transportDelivered === false) {
-    return {
-      ok: false,
-      dispatched: false,
-      scopeKey: targetScopeKey,
-      platform: parsed.platform,
-      receipt,
-      reason: receipt.transportError ?? "原生审批卡片发送失败。",
-    };
-  }
-  if (receipt.remoteMessageId) {
-    trackApprovalCardMessage(port.approvalCardMessages, approval.id, {
-      platform: firstSeg,
-      botId: parsed.botId,
-      scopeKey: targetScopeKey,
-      chatKind: parsed.chatKind,
-      chatId: parsed.chatId,
-      ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
-      messageId: receipt.remoteMessageId,
-    });
-  }
-  return { ok: true, dispatched: true, scopeKey: targetScopeKey, platform: parsed.platform, ...(receipt.remoteMessageId ? { messageId: receipt.remoteMessageId } : {}), receipt, reason: "已推送原生交互审批卡片。" };
-}
-
-export async function maybeAutoDispatchApprovalCardWithHost(
-  port: Pick<
-    ApprovalsPort,
-    "worldState" | "messagingHistory" | "transportSupervisor" | "approvalCardMessages" | "now" | "log" | "deliverOutbound"
-  >,
-  approval: WorldApprovalRecord,
-): Promise<void> {
-  if (approval.status !== "pending") return;
-  const targetScopeKey = resolveAutoApprovalCardTargetScope(port, approval);
-  if (!targetScopeKey) return;
-  const firstSeg = targetScopeKey.split("/")[0];
-  if (firstSeg !== "telegram" && firstSeg !== "discord") return;
-  const parsed = parseScopeKey(targetScopeKey, firstSeg);
-  if (!port.transportSupervisor.getTransport(firstSeg, parsed.botId)) return;
-  try {
-    await dispatchNativeApprovalCardWithHost(port, approval, { targetScopeKey });
-  } catch (err) {
-    port.log(
-      `[world] auto approval card dispatch failed for ${approval.id}: ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
-}
-
-export async function updateDispatchedApprovalCardsWithHost(
-  port: Pick<ApprovalsPort, "transportSupervisor" | "approvalCardMessages" | "log">,
-  approval: WorldApprovalRecord,
-  effect: WorldApprovalEffect | undefined,
-  extraCard?: TrackedApprovalCard,
-): Promise<void> {
-  if (extraCard) trackApprovalCardMessage(port.approvalCardMessages, approval.id, extraCard);
-  const tracked = [...(port.approvalCardMessages.get(approval.id) ?? [])];
-  if (tracked.length === 0) return;
-
-  const updatedText = [
-    approval.status === "approved" ? `✅ 已批准：${approval.title}` : `❌ 已拒绝：${approval.title}`,
-    ...(approval.resolvedBy ? [`处理人：${approval.resolvedBy}`] : []),
-    ...(effect?.summary ? [`结果：${effect.summary}`] : []),
-    `审批编号：${approval.id}（v${approval.viewVersion ?? 1}）`,
-  ].join("\n");
-
-  for (const card of tracked) {
-    if (!port.transportSupervisor.getTransport(card.platform, card.botId)) continue;
-    try {
-      await port.transportSupervisor.callAction(card.platform, card.botId, {
-        scopeKey: card.scopeKey,
-        chatId: card.chatId,
-        chatKind: card.chatKind,
-        ...(card.threadId ? { threadId: card.threadId } : {}),
-        action: card.platform === "telegram" ? "telegram.message.edit" : "discord.message.edit",
-        args: { messageId: card.messageId, text: updatedText, clearButtons: true },
-        eventId: card.messageId,
-      });
-    } catch (err) {
-      port.log(
-        `[world] failed to edit approval card (${card.platform}:${card.messageId}): ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-  port.approvalCardMessages.delete(approval.id);
 }
 
 // ---- Approval Request Creators ----
@@ -633,11 +173,11 @@ function recordAndNotifyApproval(
   activity: Omit<ActivityRecordInput, "kind" | "status" | "detail">,
 ): WorldApprovalRecord {
   port.recordActivity({ kind: "approval", status: "warning", ...activity, detail: approval.summary });
-  void maybeAutoDispatchApprovalCardWithHost(port, approval);
+  void maybeAutoDispatchApprovalCard(port, approval);
   return approval;
 }
 
-export function requestCrossGroupShareWithHost(
+export function requestCrossGroupShare(
   port: ApprovalsPort,
   sourceScopeKey: string,
   opts: WorldRequestCrossGroupShareOptions = {},
@@ -702,7 +242,7 @@ export function requestCrossGroupShareWithHost(
   return { approval };
 }
 
-export function requestGroupReopenApprovalWithHost(
+export function requestGroupReopenApproval(
   port: ApprovalsPort,
   scopeKey: string,
   opts: WorldRequestGroupReopenOptions = {},
@@ -744,7 +284,7 @@ export function requestGroupReopenApprovalWithHost(
   return { approval };
 }
 
-export function requestFileSendApprovalWithHost(
+export function requestFileSendApproval(
   port: ApprovalsPort,
   scopeKey: string,
   opts: WorldRequestFileSendOptions = {},
@@ -791,7 +331,7 @@ export function requestFileSendApprovalWithHost(
   return { approval };
 }
 
-export function requestGitHubPrMergeWithHost(
+export function requestGitHubPrMerge(
   port: ApprovalsPort,
   scopeKey: string,
   opts: WorldRequestGitHubPrMergeOptions = {},
@@ -847,7 +387,7 @@ export function requestGitHubPrMergeWithHost(
   return { approval };
 }
 
-export function createNaturalApprovalWithHost(
+export function createNaturalApproval(
   port: ApprovalsPort,
   kind: "group_reopen" | "cross_group_share" | "file_send",
   binding: WorldBindingRecord,
@@ -956,7 +496,6 @@ async function executeGroupReopen(
     threadId: parsed.threadId,
     text: "主人已批准单群重开授权，已自动切换至全新会话（原会话记录已保留）。",
     markdown: anchor.markdown,
-    lease: null,
   });
   const deliveredOk = receipt.transportDelivered !== false;
   const failReason = !deliveredOk ? formatGroupNotifyFailure(receipt.transportError, "reopen") : undefined;
@@ -1026,7 +565,6 @@ async function executeCrossGroupShare(
       threadId: parsed.threadId,
       text: `主人已批准跨群共享，本群已挂载至新的共享会话（${srcLabel} ↔ ${tgtLabel}）。`,
       markdown: b.markdown,
-      lease: null,
     });
     lastReceiptId = r.id;
     const ok = r.transportDelivered !== false;
@@ -1069,19 +607,24 @@ async function executeCrossGroupShare(
   };
 }
 
-export async function executeApprovalWithHost(
+function inferApprovalFileKind(
+  payload: Record<string, unknown>,
+  fileName: string | undefined,
+  filePath: string | undefined,
+): "image" | "file" | "voice" {
+  const rawKind = firstString(payload.fileKind, payload.kind);
+  if (rawKind === "image" || rawKind === "voice" || rawKind === "file") return rawKind;
+  const target = fileName ?? filePath ?? "";
+  if (/\.(png|jpe?g|gif|webp|bmp)$/i.test(target)) return "image";
+  if (/\.(ogg|opus|mp3|wav|amr|m4a)$/i.test(target)) return "voice";
+  return "file";
+}
+
+async function executeFileSendApproval(
   port: ApprovalsPort,
   approval: WorldApprovalRecord,
+  allBindings: WorldBindingRecord[],
 ): Promise<WorldApprovalEffect> {
-  if (approval.status !== "approved") {
-    return { applied: false, kind: approval.kind, summary: "已拒绝该请求，未执行外部操作。" };
-  }
-  const allBindings = port.worldState.listBindings();
-  if (approval.kind === "group_reopen") return executeGroupReopen(port, approval, allBindings);
-  if (approval.kind === "cross_group_share") return executeCrossGroupShare(port, approval, allBindings);
-  if (approval.kind === "github_pr_merge") return executeGitHubPrMerge(port, approval, allBindings);
-
-  // file_send
   const scopeKey = approval.targetScopeKey ?? approval.sourceScopeKey;
   const binding =
     allBindings.find((b) => b.scopeKey === scopeKey) ??
@@ -1098,18 +641,10 @@ export async function executeApprovalWithHost(
   );
   const filePath = asNonEmptyString(approval.payload.filePath);
   const fileName = asNonEmptyString(approval.payload.fileName) ?? (filePath ? path.basename(filePath) : undefined);
-  const rawKind = asNonEmptyString(approval.payload.fileKind ?? approval.payload.kind);
-  const fileKind: "image" | "file" | "voice" =
-    rawKind === "image" || rawKind === "voice" || rawKind === "file"
-      ? rawKind
-      : /\.(png|jpe?g|gif|webp|bmp)$/i.test(fileName ?? filePath ?? "")
-        ? "image"
-        : /\.(ogg|opus|mp3|wav|amr|m4a)$/i.test(fileName ?? filePath ?? "")
-          ? "voice"
-          : "file";
+  const fileKind = inferApprovalFileKind(approval.payload, fileName, filePath);
   const mimeType = asNonEmptyString(approval.payload.mimeType);
   const outboundAttachments: WorldTransportOutboundRequest["attachments"] = filePath
-    ? [{ kind: fileKind, filePath, ...(fileName ? { fileName } : {}), ...(mimeType ? { mimeType } : {}) }]
+    ? [omitUndefined({ kind: fileKind, filePath, fileName, mimeType })]
     : undefined;
   const fileNote = fileName ?? asNonEmptyString(approval.payload.requestText) ?? approval.title;
   const nowIso = new Date(port.now()).toISOString();
@@ -1132,30 +667,45 @@ export async function executeApprovalWithHost(
     createdAt: nowIso,
     updatedAt: nowIso,
   };
-  const receipt = await port.deliverOutbound({
-    binding: effectiveBinding,
-    chatId: parsed.chatId,
-    threadId: parsed.threadId,
-    text: `主人已批准文件发送请求，已投递：${fileNote}`,
-    markdown: binding?.markdown ?? true,
-    lease: null,
-    ...(outboundAttachments ? { attachments: outboundAttachments } : {}),
-    ...(outboundAttachments
-      ? { activitySummary: `已批准并上传文件至 ${PLATFORM_LABELS[effectiveBinding.platform]}「${effectiveBinding.chatLabel}」：${fileNote}` }
-      : {}),
-  });
+  const receipt = await port.deliverOutbound(
+    omitUndefined<DeliverOutboundArgs>({
+      binding: effectiveBinding,
+      chatId: parsed.chatId,
+      threadId: parsed.threadId,
+      text: `主人已批准文件发送请求，已投递：${fileNote}`,
+      markdown: binding?.markdown ?? true,
+      attachments: outboundAttachments,
+      activitySummary: outboundAttachments
+        ? `已批准并上传文件至 ${PLATFORM_LABELS[effectiveBinding.platform]}「${effectiveBinding.chatLabel}」：${fileNote}`
+        : undefined,
+    }),
+  );
+  const uploaded = Boolean(receipt.transportDelivered && receipt.attachments?.length);
   return {
     applied: true,
     kind: "file_send",
-    summary:
-      receipt.transportDelivered && receipt.attachments && receipt.attachments.length > 0
-        ? `已批准并完成外部群聊文件上传与投递（${fileNote}）。`
-        : "已批准并完成外部群聊文件投递。",
+    summary: uploaded ? `已批准并完成外部群聊文件上传与投递（${fileNote}）。` : "已批准并完成外部群聊文件投递。",
     receiptId: receipt.id,
   };
 }
 
-export async function resolveApprovalWithGuardUsingHost(
+/** Executes the approved side effect (`group_reopen`, `cross_group_share`, `github_pr_merge`, or `file_send`). */
+export async function executeApproval(
+  port: ApprovalsPort,
+  approval: WorldApprovalRecord,
+): Promise<WorldApprovalEffect> {
+  if (approval.status !== "approved") {
+    return { applied: false, kind: approval.kind, summary: "已拒绝该请求，未执行外部操作。" };
+  }
+  const allBindings = port.worldState.listBindings();
+  if (approval.kind === "group_reopen") return executeGroupReopen(port, approval, allBindings);
+  if (approval.kind === "cross_group_share") return executeCrossGroupShare(port, approval, allBindings);
+  if (approval.kind === "github_pr_merge") return executeGitHubPrMerge(port, approval, allBindings);
+  return executeFileSendApproval(port, approval, allBindings);
+}
+
+/** Resolves an approval with view-version & interaction idempotency guard, then executes side effects. */
+export async function resolveApprovalGuarded(
   port: ApprovalsPort,
   id: string,
   input: { decision: "approved" | "rejected"; resolvedBy: string; note?: string; viewVersion?: number; interactionId?: string },
@@ -1167,7 +717,7 @@ export async function resolveApprovalWithGuardUsingHost(
   }
   if (guarded.status === "stale_view" || guarded.status === "already_resolved") return guarded;
 
-  const effect = await executeApprovalWithHost(port, guarded.approval);
+  const effect = await executeApproval(port, guarded.approval);
   if (input.interactionId) {
     port.worldState.recordInteractionReceipt(input.interactionId, guarded.approval.id, input.decision, effect);
   }
@@ -1179,10 +729,85 @@ export async function resolveApprovalWithGuardUsingHost(
     summary: `审批已${guarded.approval.status === "approved" ? "批准" : "拒绝"}：${guarded.approval.title}`,
     detail: effect.summary,
   });
-  await updateDispatchedApprovalCardsWithHost(port, guarded.approval, effect);
+  await updateDispatchedApprovalCards(port, guarded.approval, effect);
   return { status: "accepted", approval: guarded.approval, effect };
 }
 
+function guardNativeApprovalButton(
+  port: ApprovalsPort,
+  req: WorldIngestRequest,
+  interaction: ParsedApprovalInteraction,
+  existingApproval: WorldApprovalRecord | null,
+  fallbackScope: string,
+): WorldIngestResult | null {
+  if (!interaction.isNativeButton) return null;
+  const checkBotId =
+    firstString(interaction.botId, req.botId, existingApproval?.payload.botId, fallbackScope.split("/")[1]) ?? "default";
+  const senderId = interaction.senderId?.trim();
+  const controllers = listBotControllers(port.worldState, req.platform, checkBotId);
+  const isTrusted = senderId ? isTrustedController(port.worldState, req.platform, checkBotId, senderId) : false;
+  const isDmOwner =
+    interaction.chatKind === "private" &&
+    Boolean(senderId) &&
+    controllers.length === 0 &&
+    port.worldState.listBindings().some(
+      (b) =>
+        b.enabled &&
+        b.platform === req.platform &&
+        b.botId === checkBotId &&
+        b.chatKind === "private" &&
+        parseScopeKey(b.scopeKey, b.platform, b.botId, "private").chatId === senderId,
+    );
+  if (isTrusted || isDmOwner) return null;
+
+  const denyMsg = "权限不足：仅获授权的可信主人或私聊主人可点击审批按钮，该审批仍保持待确认状态。";
+  port.recordActivity({
+    kind: "approval",
+    status: "warning",
+    platform: req.platform,
+    scopeKey: fallbackScope,
+    summary: `已拦截未授权审批按钮点击（${interaction.resolvedBy}）`,
+    detail: denyMsg,
+  });
+  if (req.platform === "telegram" && interaction.callbackQueryId && port.transportSupervisor.getTransport("telegram", checkBotId)) {
+    void port.transportSupervisor
+      .callAction("telegram", checkBotId, omitUndefined({
+        scopeKey: fallbackScope, chatId: interaction.chatId ?? "0", chatKind: interaction.chatKind ?? ("group" as const),
+        threadId: interaction.threadId, action: "telegram.callback.answer",
+        args: { callbackQueryId: interaction.callbackQueryId, text: denyMsg, showAlert: true },
+      }))
+      .catch(() => {});
+  }
+  return omitUndefined<WorldIngestResult>({
+    outcome: "denied", reason: denyMsg, scopeKey: fallbackScope,
+    eventId: interaction.interactionId, approval: existingApproval ?? undefined,
+  });
+}
+
+function buildApprovalIngestResult(
+  port: ApprovalsPort,
+  outcome: WorldResolveGuardedOutcome,
+  interaction: ParsedApprovalInteraction,
+  scopeKey: string,
+  nowMs: number,
+): WorldIngestResult {
+  if (outcome.status === "not_found") {
+    return { outcome: "conflict", conflictCode: "not_found", reason: "未找到对应的审批请求。", scopeKey, eventId: interaction.interactionId };
+  }
+  if (outcome.status === "duplicate") {
+    return omitUndefined<WorldIngestResult>({
+      outcome: "duplicate", duplicate: true, reason: "重复交互已幂等返回上次处理结果，未重复执行副作用。",
+      scopeKey, eventId: interaction.interactionId, approval: outcome.approval, effect: outcome.effect,
+    });
+  }
+  if (outcome.status === "stale_view" || outcome.status === "already_resolved") {
+    return { outcome: "conflict", conflictCode: outcome.status, reason: outcome.reason, scopeKey, eventId: interaction.interactionId, approval: outcome.approval };
+  }
+  port.bumpInbound(nowMs);
+  return { outcome: "approval_resolved", scopeKey, eventId: interaction.interactionId, approval: outcome.approval, effect: outcome.effect };
+}
+
+/** Handles inbound Telegram/Discord/Feishu approval button clicks with strict trusted-owner checks. */
 export async function handleApprovalInteractionFrame(
   port: ApprovalsPort,
   req: WorldIngestRequest,
@@ -1190,89 +815,25 @@ export async function handleApprovalInteractionFrame(
   nowMs: number,
 ): Promise<WorldIngestResult> {
   const existingApproval = port.worldState.findApproval(interaction.approvalId);
-  const fallbackScope =
-    interaction.scopeKey ?? existingApproval?.sourceScopeKey ?? `${req.platform}/${req.botId ?? "default"}`;
-
-  if (interaction.isNativeButton) {
-    const checkBotId =
-      interaction.botId ?? req.botId ?? asNonEmptyString(existingApproval?.payload.botId) ?? (fallbackScope.split("/")[1] || "default");
-    const senderId = interaction.senderId?.trim();
-    const controllers = listBotControllersFromState(port.worldState, req.platform, checkBotId);
-    const isTrusted = senderId ? isTrustedControllerInState(port.worldState, req.platform, checkBotId, senderId) : false;
-    const isDmOwner =
-      interaction.chatKind === "private" &&
-      Boolean(senderId) &&
-      controllers.length === 0 &&
-      port.worldState.listBindings().some((b) => {
-        if (!b.enabled || b.platform !== req.platform || b.botId !== checkBotId || b.chatKind !== "private") return false;
-        return parseScopeKey(b.scopeKey, b.platform, b.botId, "private").chatId === senderId;
-      });
-
-    if (!isTrusted && !isDmOwner) {
-      const denyMsg = "权限不足：仅获授权的可信主人或私聊主人可点击审批按钮，该审批仍保持待确认状态。";
-      port.recordActivity({
-        kind: "approval",
-        status: "warning",
-        platform: req.platform,
-        scopeKey: fallbackScope,
-        summary: `已拦截未授权审批按钮点击（${interaction.resolvedBy}）`,
-        detail: denyMsg,
-      });
-      if (req.platform === "telegram" && interaction.callbackQueryId && port.transportSupervisor.getTransport("telegram", checkBotId)) {
-        void port.transportSupervisor
-          .callAction("telegram", checkBotId, {
-            scopeKey: fallbackScope,
-            chatId: interaction.chatId ?? "0",
-            chatKind: interaction.chatKind ?? "group",
-            ...(interaction.threadId ? { threadId: interaction.threadId } : {}),
-            action: "telegram.callback.answer",
-            args: { callbackQueryId: interaction.callbackQueryId, text: denyMsg, showAlert: true },
-          })
-          .catch(() => {});
-      }
-      return {
-        outcome: "denied",
-        reason: denyMsg,
-        scopeKey: fallbackScope,
-        eventId: interaction.interactionId,
-        ...(existingApproval ? { approval: existingApproval } : {}),
-      };
-    }
-  }
+  const fallbackScope = interaction.scopeKey ?? existingApproval?.sourceScopeKey ?? `${req.platform}/${req.botId ?? "default"}`;
+  const denied = guardNativeApprovalButton(port, req, interaction, existingApproval, fallbackScope);
+  if (denied) return denied;
 
   if ((req.platform === "telegram" || req.platform === "discord") && interaction.cardMessageId && interaction.chatId) {
-    trackApprovalCardMessage(port.approvalCardMessages, interaction.approvalId, {
-      platform: req.platform,
-      botId: interaction.botId ?? req.botId ?? "default",
-      scopeKey: fallbackScope,
-      chatKind: interaction.chatKind ?? "private",
-      chatId: interaction.chatId,
-      ...(interaction.threadId ? { threadId: interaction.threadId } : {}),
-      messageId: interaction.cardMessageId,
-    });
+    trackApprovalCardMessage(port.approvalCardMessages, interaction.approvalId, omitUndefined({
+      platform: req.platform, botId: interaction.botId ?? req.botId ?? "default", scopeKey: fallbackScope,
+      chatKind: interaction.chatKind ?? ("private" as const), chatId: interaction.chatId,
+      threadId: interaction.threadId, messageId: interaction.cardMessageId,
+    }));
   }
 
-  const outcome = await resolveApprovalWithGuardUsingHost(port, interaction.approvalId, {
-    decision: interaction.decision,
-    resolvedBy: interaction.resolvedBy,
-    ...(interaction.note ? { note: interaction.note } : {}),
-    ...(interaction.viewVersion !== undefined ? { viewVersion: interaction.viewVersion } : {}),
-    interactionId: interaction.interactionId,
-  });
+  const outcome = await resolveApprovalGuarded(port, interaction.approvalId, omitUndefined({
+    decision: interaction.decision, resolvedBy: interaction.resolvedBy, note: interaction.note,
+    viewVersion: interaction.viewVersion, interactionId: interaction.interactionId,
+  }));
   const resolvedFallbackScope =
     interaction.scopeKey ??
     (outcome.status !== "not_found" ? outcome.approval.sourceScopeKey : undefined) ??
     `${req.platform}/${req.botId ?? "default"}`;
-
-  if (outcome.status === "not_found") {
-    return { outcome: "conflict", conflictCode: "not_found", reason: "未找到对应的审批请求。", scopeKey: resolvedFallbackScope, eventId: interaction.interactionId };
-  }
-  if (outcome.status === "duplicate") {
-    return { outcome: "duplicate", duplicate: true, reason: "重复交互已幂等返回上次处理结果，未重复执行副作用。", scopeKey: resolvedFallbackScope, eventId: interaction.interactionId, approval: outcome.approval, ...(outcome.effect ? { effect: outcome.effect } : {}) };
-  }
-  if (outcome.status === "stale_view" || outcome.status === "already_resolved") {
-    return { outcome: "conflict", conflictCode: outcome.status, reason: outcome.reason, scopeKey: resolvedFallbackScope, eventId: interaction.interactionId, approval: outcome.approval };
-  }
-  port.bumpInbound(nowMs);
-  return { outcome: "approval_resolved", scopeKey: resolvedFallbackScope, eventId: interaction.interactionId, approval: outcome.approval, effect: outcome.effect };
+  return buildApprovalIngestResult(port, outcome, interaction, resolvedFallbackScope, nowMs);
 }

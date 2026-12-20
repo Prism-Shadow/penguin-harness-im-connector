@@ -1,0 +1,302 @@
+/**
+ * World Per-Session FIFO Queue Guard, Turn Abort & Active Session Telemetry.
+ *
+ * Responsibilities:
+ * - Strict Per-Session FIFO serialization (`runInSessionFifoQueue`) guaranteeing
+ *   a failed prior turn never jams subsequent queued turns
+ * - `/stop` abort orchestration (`abortScopeTurn`)
+ * - Active session summary & IM status formatters (`listActiveSessionsSummary`,
+ *   `formatScopeStatusMessage`, `formatActiveSessionsMessage`)
+ */
+import { computeScopeIsolation } from "../capabilities/index.js";
+import {
+  normalizeWorldSessionGranularity,
+  type WorldAccountRecord,
+  type WorldBindingRecord,
+  type WorldPlatform,
+  type WorldStopTurnResult,
+  type WorldWorkerRunRecord,
+} from "../shared/vocabulary.js";
+import {
+  asNonEmptyString,
+  isWorldPlatform,
+  parseScopeKey,
+  PLATFORM_LABELS,
+  prioritizeExactPassThroughBindings,
+  type WorldActiveSessionsSummary,
+  type WorldActiveSessionSummaryItem,
+} from "./runtime-bridge.js";
+import type { TurnDispatcherPort } from "./turn-progress.js";
+
+/** Serializes async work per `sessionId` in strict FIFO order without jamming on prior errors. */
+export async function runInSessionFifoQueue<T>(
+  port: Pick<TurnDispatcherPort, "sessionDispatchChains" | "adjustQueuedDispatchCount">,
+  sessionId: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  const prevChain = port.sessionDispatchChains.get(sessionId);
+  let releaseSlot!: () => void;
+  const currentSlot = new Promise<void>((resolve) => {
+    releaseSlot = resolve;
+  });
+  port.sessionDispatchChains.set(sessionId, currentSlot);
+
+  if (prevChain) {
+    port.adjustQueuedDispatchCount(1);
+    try {
+      await prevChain;
+    } catch {
+      // Swallow prior turn errors so a failed turn NEVER jams subsequent queued turns.
+    } finally {
+      port.adjustQueuedDispatchCount(-1);
+    }
+  }
+
+  try {
+    return await work();
+  } finally {
+    releaseSlot();
+    if (port.sessionDispatchChains.get(sessionId) === currentSlot) {
+      port.sessionDispatchChains.delete(sessionId);
+    }
+  }
+}
+
+export function isPassThroughBinding(
+  acc: WorldAccountRecord | undefined,
+  binding: Pick<WorldBindingRecord, "enabled" | "sessionId"> | undefined,
+): boolean {
+  if (!acc || !binding?.enabled) return false;
+  const granularity = acc.sessionGranularity ?? normalizeWorldSessionGranularity(acc.config.sessionGranularity);
+  const accSessionId = acc.accountSessionId ?? asNonEmptyString(acc.config.accountSessionId);
+  return granularity === "per_account" && Boolean(accSessionId) && binding.sessionId !== accSessionId;
+}
+
+/** Aborts the active runner turn and cleans up watchers for the resolved session of `scopeKey`. */
+export async function abortScopeTurn(
+  port: Pick<TurnDispatcherPort, "worldState" | "runner" | "activeTurnsBySession" | "log" | "recordActivity">,
+  scopeKey: string,
+  opts?: { sessionId?: string; actor?: string; reason?: string },
+): Promise<WorldStopTurnResult> {
+  const trimmedScope = scopeKey.trim();
+  const allBindings = port.worldState.listBindings();
+  const enabledForScope = prioritizeExactPassThroughBindings(
+    port.worldState,
+    allBindings.filter((b) => b.enabled && b.scopeKey === trimmedScope),
+  );
+
+  let targetSessionId = opts?.sessionId?.trim() || enabledForScope[0]?.sessionId;
+  if (!targetSessionId && trimmedScope) {
+    for (const turn of port.activeTurnsBySession.values()) {
+      if (turn.scopeKey === trimmedScope) {
+        targetSessionId = turn.sessionId;
+        break;
+      }
+    }
+  }
+  if (!targetSessionId && trimmedScope) {
+    const firstSeg = trimmedScope.split("/")[0];
+    if (isWorldPlatform(firstSeg)) {
+      const parsed = parseScopeKey(trimmedScope, firstSeg);
+      const acc = port.worldState
+        .listAccounts()
+        .find((a) => a.enabled && a.platform === parsed.platform && a.botId === parsed.botId);
+      targetSessionId = acc?.accountSessionId ?? asNonEmptyString(acc?.config?.accountSessionId);
+    }
+  }
+  if (!targetSessionId && trimmedScope) {
+    targetSessionId = allBindings.find((b) => b.scopeKey === trimmedScope)?.sessionId;
+  }
+
+  if (!targetSessionId) {
+    return { ok: true, scopeKey: trimmedScope, aborted: false, summary: "当前空间尚未绑定活跃会话，暂无可中止的任务。" };
+  }
+
+  const activeTurn = port.activeTurnsBySession.get(targetSessionId);
+  let runnerAborted = false;
+  try {
+    runnerAborted = Boolean(port.runner.abortTask?.(targetSessionId));
+  } catch (err) {
+    port.log(`[world] runner.abortTask failed for session=${targetSessionId}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  const hadActiveTurn = Boolean(activeTurn && !activeTurn.aborted);
+  if (activeTurn) {
+    activeTurn.aborted = true;
+    try {
+      activeTurn.forceFinish();
+    } catch {
+      // ignore cleanup error
+    }
+  }
+
+  const aborted = runnerAborted || hadActiveTurn;
+  const effectiveScope = trimmedScope || activeTurn?.scopeKey || "";
+  const firstSeg = effectiveScope.split("/")[0];
+  const platform = isWorldPlatform(firstSeg) ? firstSeg : undefined;
+  const summary = aborted
+    ? `⏹ 已中止当前正在执行的任务（会话 ${targetSessionId}），会话上下文已完整保留，您可以直接发送下一条消息。`
+    : `当前会话（${targetSessionId}）没有正在执行的任务。`;
+
+  port.recordActivity({
+    kind: "action",
+    status: aborted ? "warning" : "info",
+    ...(platform ? { platform } : {}),
+    ...(effectiveScope ? { scopeKey: effectiveScope } : {}),
+    sessionId: targetSessionId,
+    summary: aborted
+      ? `已中止会话 ${targetSessionId} 的进行中任务${opts?.actor ? `（操作人：${opts.actor}）` : ""}`
+      : `收到中止指令，但会话 ${targetSessionId} 当前处于空闲状态`,
+    ...(opts?.reason ? { detail: opts.reason } : {}),
+  });
+
+  return { ok: true, scopeKey: effectiveScope, sessionId: targetSessionId, aborted, summary };
+}
+
+/** Lists active enabled bindings enriched with live turn progress and worker metadata. */
+export function listActiveSessionsSummary(
+  port: Pick<
+    TurnDispatcherPort,
+    "worldState" | "activeTurnsBySession" | "listWorkerRuns" | "maxConcurrentWorkers" | "getQueuedDispatchCount" | "now"
+  >,
+  filter?: { accountName?: string; platform?: WorldPlatform; botId?: string },
+): WorldActiveSessionsSummary {
+  const accountByBot = new Map<string, WorldAccountRecord>();
+  for (const acc of port.worldState.listAccounts()) {
+    const k = `${acc.platform}:${acc.botId}`;
+    if (!accountByBot.has(k) || acc.enabled) accountByBot.set(k, acc);
+  }
+
+  let filterPlatform = filter?.platform;
+  let filterBotId = filter?.botId?.trim() || undefined;
+  if (filter?.accountName?.trim()) {
+    const acc = port.worldState.findAccount(filter.accountName.trim());
+    if (!acc) {
+      return {
+        sessions: [],
+        activeWorkerCount: port.listWorkerRuns({ status: "running" }).length,
+        maxConcurrentWorkers: port.maxConcurrentWorkers,
+        queuedDispatchCount: port.getQueuedDispatchCount(),
+      };
+    }
+    filterPlatform = acc.platform;
+    filterBotId = acc.botId;
+  }
+
+  const workers = port.listWorkerRuns();
+  const workerBySession = new Map<string, WorldWorkerRunRecord>();
+  const workerByScope = new Map<string, WorldWorkerRunRecord>();
+  for (const w of workers) {
+    if (!workerBySession.has(w.sessionId)) workerBySession.set(w.sessionId, w);
+    if (!workerByScope.has(w.scopeKey) || w.status === "running") workerByScope.set(w.scopeKey, w);
+  }
+
+  const nowMs = port.now();
+  const sessions: WorldActiveSessionSummaryItem[] = port.worldState
+    .listBindings()
+    .filter((b) => b.enabled && (!filterPlatform || b.platform === filterPlatform) && (!filterBotId || b.botId === filterBotId))
+    .map((b) => {
+      const turn = port.activeTurnsBySession.get(b.sessionId);
+      const running = Boolean(turn && !turn.aborted);
+      const worker = workerBySession.get(b.sessionId) ?? workerByScope.get(b.scopeKey);
+      return {
+        bindingName: b.name,
+        scopeKey: b.scopeKey,
+        sessionId: b.sessionId,
+        platform: b.platform,
+        platformLabel: PLATFORM_LABELS[b.platform],
+        botId: b.botId,
+        chatKind: b.chatKind,
+        chatLabel: b.chatLabel,
+        ...(b.topicLabel ? { topicLabel: b.topicLabel } : {}),
+        on: b.on,
+        back: b.back,
+        isPassThrough: isPassThroughBinding(accountByBot.get(`${b.platform}:${b.botId}`), b),
+        activeTurn: running,
+        ...(running && turn
+          ? {
+              activeTurnElapsedMs: Math.max(0, nowMs - turn.startedAtMs),
+              activeTurnStepCount: turn.stepCount,
+              ...(turn.lastTool ? { activeTurnLastTool: turn.lastTool } : {}),
+            }
+          : {}),
+        ...(worker
+          ? {
+              workerStatus: worker.status,
+              ...(worker.branch ? { workerBranch: worker.branch } : {}),
+              ...(worker.prUrl ? { prUrl: worker.prUrl } : {}),
+            }
+          : {}),
+      };
+    });
+
+  return {
+    sessions,
+    activeWorkerCount: workers.filter((w) => w.status === "running").length,
+    maxConcurrentWorkers: port.maxConcurrentWorkers,
+    queuedDispatchCount: port.getQueuedDispatchCount(),
+  };
+}
+
+export function formatScopeStatusMessage(
+  port: Pick<
+    TurnDispatcherPort,
+    "worldState" | "activeTurnsBySession" | "lastObservedUsageBySession" | "listWorkerRuns" | "maxConcurrentWorkers" | "getQueuedDispatchCount" | "now"
+  >,
+  scopeKey: string,
+  primary: WorldBindingRecord | undefined,
+  fallbackChatLabel: string,
+  fallbackTopicLabel?: string,
+): string {
+  const allBindings = port.worldState.listBindings();
+  const firstSeg = scopeKey.split("/")[0];
+  const platform: WorldPlatform = primary?.platform ?? (isWorldPlatform(firstSeg) ? firstSeg : "qq");
+  const botId = primary?.botId ?? (scopeKey.split("/")[1] || "default");
+  const acc = port.worldState.listAccounts().find((a) => a.platform === platform && a.botId === botId);
+  const isPassThrough = isPassThroughBinding(acc, primary);
+  const isolation = computeScopeIsolation(scopeKey, allBindings, []);
+  const activeTurn = primary ? port.activeTurnsBySession.get(primary.sessionId) : undefined;
+  const turnRunning = Boolean(activeTurn && !activeTurn.aborted);
+  const elapsedMs = turnRunning && activeTurn ? Math.max(0, port.now() - activeTurn.startedAtMs) : 0;
+  const activeWorkers = port.listWorkerRuns().filter((w) => w.status === "running").length;
+  const observedUsage = primary ? port.lastObservedUsageBySession.get(primary.sessionId) : undefined;
+  const chatLabel = primary?.chatLabel ?? fallbackChatLabel;
+  const topicLabel = primary?.topicLabel ?? fallbackTopicLabel;
+
+  const lines = [
+    `📊 空间状态：${chatLabel}${topicLabel ? ` / ${topicLabel}` : ""}`,
+    `• 空间标识：${scopeKey}`,
+    primary
+      ? `• 绑定会话：${primary.sessionId}（${primary.enabled ? "已启用" : "已暂停"}，唤醒=${primary.on}，回发=${primary.back}）`
+      : "• 绑定会话：未绑定",
+    `• 隔离/路由：${isolation.label}${isPassThrough ? " · Pass-Through 直通模式" : ""}`,
+    turnRunning && activeTurn
+      ? `• 当前任务：运行中（已耗时 ${elapsedMs}ms / ${(elapsedMs / 1000).toFixed(1)}s${activeTurn.stepCount > 0 ? `，步骤 ${activeTurn.stepCount}` : ""}${activeTurn.lastTool ? `，最近工具 ${activeTurn.lastTool}` : ""}）`
+      : "• 当前任务：空闲",
+    `• 排队消息数：${port.getQueuedDispatchCount()}`,
+    `• 活跃 Worker：${activeWorkers} / ${port.maxConcurrentWorkers}`,
+  ];
+  if (observedUsage) {
+    const parts = [
+      observedUsage.inputTokens !== undefined ? `输入 ${observedUsage.inputTokens}` : "",
+      observedUsage.outputTokens !== undefined ? `输出 ${observedUsage.outputTokens}` : "",
+      observedUsage.totalTokens !== undefined ? `总计 ${observedUsage.totalTokens}` : "",
+    ].filter(Boolean);
+    if (parts.length > 0) lines.push(`• 原生用量（实测）：${parts.join(" / ")} tokens`);
+  }
+  return lines.join("\n");
+}
+
+export function formatActiveSessionsMessage(summary: WorldActiveSessionsSummary): string {
+  const header = `📋 活跃绑定会话列表（共 ${summary.sessions.length} 项 · 活跃 Worker ${summary.activeWorkerCount} / ${summary.maxConcurrentWorkers} · 排队消息 ${summary.queuedDispatchCount}）`;
+  if (summary.sessions.length === 0) return `${header}\n当前该机器人暂无已启用的绑定会话。`;
+  const lines = summary.sessions.slice(0, 20).map((s, idx) => {
+    const tags = [
+      ...(s.isPassThrough ? ["Pass-Through直通"] : []),
+      s.activeTurn ? `运行中 ${((s.activeTurnElapsedMs ?? 0) / 1000).toFixed(1)}s` : "空闲",
+      ...(s.workerStatus ? [`Worker:${s.workerStatus}${s.workerBranch ? `@${s.workerBranch}` : ""}`] : []),
+    ];
+    return `${idx + 1}. ${s.chatLabel}${s.topicLabel ? ` / ${s.topicLabel}` : ""} → 会话 ${s.sessionId} [${tags.join(" · ")}]\n   scope: ${s.scopeKey}${s.prUrl ? `\n   PR: ${s.prUrl}` : ""}`;
+  });
+  return [header, ...lines].join("\n");
+}

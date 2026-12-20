@@ -821,13 +821,12 @@ async function createLiveHarness(opts: {
 }
 
 describe("WorldLiveController end-to-end closed loop", () => {
-  it("loads real world-im runtime v1, negotiates features, and reports live status via HTTP", async () => {
+  it("initializes built-in native protocol v1, reports native features, and exposes live status via HTTP", async () => {
     const { client, controller } = await createLiveHarness();
 
     const status = controller.status();
     expect(status.online).toBe(true);
     expect(status.worldProtocolMajor).toBe(1);
-    expect(status.worldRuntimePath).toContain("runtime.mjs");
     expect(status.worldFeatures).toEqual(
       expect.arrayContaining([
         "scopes",
@@ -836,6 +835,8 @@ describe("WorldLiveController end-to-end closed loop", () => {
         "feishu.receiver",
         "telegram.receiver",
         "discord.receiver",
+        "wechat.receiver",
+        "github.receiver",
       ]),
     );
 
@@ -852,7 +853,7 @@ describe("WorldLiveController end-to-end closed loop", () => {
     expect(ov.runtime?.worldProtocolMajor).toBe(1);
   });
 
-  it("ingests authentic QQ, Feishu topic, Telegram topic, and Discord thread frames through real world-im runtime and produces valid External IM Envelopes", async () => {
+  it("ingests authentic QQ, Feishu topic, Telegram topic, and Discord thread frames through built-in native normalizers and produces valid External IM Envelopes", async () => {
     const { client, taskCalls } = await createLiveHarness();
 
     // Create bindings for all 4 platforms.
@@ -930,13 +931,11 @@ describe("WorldLiveController end-to-end closed loop", () => {
     expect(qqRes.status).toBe(200);
     const qqOut = (await qqRes.json()) as {
       outcome: string;
-      viaWorldRuntime: boolean;
       receipts: WorldOutboxReceipt[];
     };
     expect(qqOut.outcome).toBe("dispatched");
-    expect(qqOut.viaWorldRuntime).toBe(true);
     expect(qqOut.receipts).toHaveLength(1);
-    expect(qqOut.receipts[0]!.viaWorldRuntime).toBe(true);
+    expect(qqOut.receipts[0]!.platform).toBe("qq");
 
     // 2. Feishu schema 2.0 topic message
     const fsRes = await client.post("/api/world/runtime/ingest", {
@@ -961,10 +960,10 @@ describe("WorldLiveController end-to-end closed loop", () => {
       },
     });
     expect(fsRes.status).toBe(200);
-    const fsOut = (await fsRes.json()) as { outcome: string; viaWorldRuntime: boolean; receipts: WorldOutboxReceipt[] };
+    const fsOut = (await fsRes.json()) as { outcome: string; receipts: WorldOutboxReceipt[] };
     expect(fsOut.outcome).toBe("dispatched");
-    expect(fsOut.viaWorldRuntime).toBe(true);
-    expect(fsOut.receipts[0]!.viaWorldRuntime).toBe(true);
+    expect(fsOut.receipts).toHaveLength(1);
+    expect(fsOut.receipts[0]!.platform).toBe("feishu");
 
     // 3. Telegram forum topic message with entity mention
     const tgRes = await client.post("/api/world/runtime/ingest", {
@@ -984,10 +983,10 @@ describe("WorldLiveController end-to-end closed loop", () => {
       },
     });
     expect(tgRes.status).toBe(200);
-    const tgOut = (await tgRes.json()) as { outcome: string; viaWorldRuntime: boolean; receipts: WorldOutboxReceipt[] };
+    const tgOut = (await tgRes.json()) as { outcome: string; receipts: WorldOutboxReceipt[] };
     expect(tgOut.outcome).toBe("dispatched");
-    expect(tgOut.viaWorldRuntime).toBe(true);
-    expect(tgOut.receipts[0]!.viaWorldRuntime).toBe(true);
+    expect(tgOut.receipts).toHaveLength(1);
+    expect(tgOut.receipts[0]!.platform).toBe("telegram");
 
     // 4. Discord thread message with mention
     const dcRes = await client.post("/api/world/runtime/ingest", {
@@ -1008,10 +1007,10 @@ describe("WorldLiveController end-to-end closed loop", () => {
       },
     });
     expect(dcRes.status).toBe(200);
-    const dcOut = (await dcRes.json()) as { outcome: string; viaWorldRuntime: boolean; receipts: WorldOutboxReceipt[] };
+    const dcOut = (await dcRes.json()) as { outcome: string; receipts: WorldOutboxReceipt[] };
     expect(dcOut.outcome).toBe("dispatched");
-    expect(dcOut.viaWorldRuntime).toBe(true);
-    expect(dcOut.receipts[0]!.viaWorldRuntime).toBe(true);
+    expect(dcOut.receipts).toHaveLength(1);
+    expect(dcOut.receipts[0]!.platform).toBe("discord");
 
     // Verify ALL 4 envelopes parse cleanly with the real Web UI External IM Bubble parser!
     expect(taskCalls).toHaveLength(4);
@@ -1433,7 +1432,7 @@ describe("WorldLiveController end-to-end closed loop", () => {
     expect(restoredStatus.worldProtocolMajor).toBe(1);
     expect(restoredStatus.bindingCount).toBe(1);
     expect(restoredStatus.activeReceivers).toHaveLength(1);
-    expect(restoredStatus.activeReceivers[0]!.viaWorldRuntime).toBe(true);
+    expect(restoredStatus.activeReceivers[0]!.connection).toBe("ready");
 
     // Immediately ingest a frame on the fresh controller — ZERO re-pairing or re-binding!
     const res = await freshController.ingestFrame({
@@ -1446,13 +1445,12 @@ describe("WorldLiveController end-to-end closed loop", () => {
       },
     });
     expect(res.outcome).toBe("dispatched");
-    expect(res.viaWorldRuntime).toBe(true);
     expect(res.receipts).toHaveLength(1);
-    expect(res.receipts![0]!.viaWorldRuntime).toBe(true);
+    expect(res.receipts![0]!.platform).toBe("qq");
     expect(taskCalls).toHaveLength(1);
   });
 
-  it("checks Platform/Consumer compatibility with live world-im and preserves Message Chain parts end-to-end", async () => {
+  it("checks Platform/Consumer compatibility natively and preserves Message Chain parts end-to-end", async () => {
     const { client, taskCalls } = await createLiveHarness();
 
     // 1. Hard-incompatible board binding -> 422
@@ -2518,7 +2516,7 @@ describe("WorldLiveController end-to-end closed loop", () => {
     expect(outbox).toHaveLength(1);
     expect(outbox[0]!.text).toBe("最终桌面结论：发布已就绪");
     expect(outbox[0]!.sessionId).toBe("sess-main");
-    expect(outbox[0]!.viaWorldRuntime).toBe(true);
+    expect(outbox[0]!.platform).toBe("telegram");
 
     const deliveries = controller.getDeliveries({ scopeKey });
     expect(deliveries).toHaveLength(1);

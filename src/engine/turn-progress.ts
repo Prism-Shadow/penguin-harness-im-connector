@@ -1,0 +1,438 @@
+/**
+ * World Turn Progress Feedback (`reaction` / `live_edit`), Usage Telemetry & Shared Turn Port.
+ *
+ * Responsibilities:
+ * - Narrow `TurnDispatcherPort` and `DeferredScopeLatest` shared across turn modules
+ * - Reaction progress feedback (`👀` -> `✅`) via `fireTurnProgressReaction`
+ * - `live_edit` placeholder controller with throttled step updates, Stop button (`wstop:`),
+ *   in-place final reply editing, and clean delete/fallback on `OutboundFilter` drop or `NO_REPLY`
+ * - Observed native token usage recording (`recordObservedUsage`)
+ *
+ * ZERO imports from `controller.ts` or sibling turn modules.
+ */
+import { randomUUID } from "node:crypto";
+import type { AmspRecord } from "@prismshadow/penguin-core";
+import type { MessagingHistory, WorldState } from "../storage/index.js";
+import type { WorldTransportSupervisor } from "../transports/index.js";
+import type {
+  WorldActivityEntry,
+  WorldBindingRecord,
+  WorldDeliveryRecord,
+  WorldDeliveryState,
+  WorldInboundFilterFn,
+  WorldOutboundFilterContext,
+  WorldOutboundFilterDecision,
+  WorldOutboxReceipt,
+  WorldPlatform,
+  WorldSessionTriggerOrigin,
+  WorldTurnProgressMode,
+  WorldWorkerRunRecord,
+} from "../shared/vocabulary.js";
+import type {
+  CompiledPersistedInboundRule,
+  DeferredScopeBuffer,
+} from "./hook-filters.js";
+import {
+  isRecord,
+  MAX_OUTBOX_ENTRIES,
+  PLATFORM_LABELS,
+  safeActivityPreview,
+  type ActiveSessionTurn,
+  type ActivityRecordInput,
+  type DeliverOutboundArgs,
+  type NormalizedFrame,
+  type ObservedNativeUsage,
+  type WorldIngestRequest,
+  type WorldSessionChannelsPort,
+  type WorldTaskRunnerPort,
+} from "./runtime-bridge.js";
+
+// ---- Shared Turn Subsystem Types ----
+
+export interface DeferredScopeLatest {
+  req: WorldIngestRequest;
+  normalized: NormalizedFrame;
+  wakingBindings: WorldBindingRecord[];
+  autoCreatedSession: boolean;
+}
+
+export interface TurnDispatcherPort {
+  worldState: WorldState;
+  messagingHistory: MessagingHistory;
+  runner: WorldTaskRunnerPort;
+  channels: WorldSessionChannelsPort;
+  transportSupervisor: WorldTransportSupervisor;
+  outbox: WorldOutboxReceipt[];
+  deliveries: WorldDeliveryRecord[];
+  activeWatchers: Set<() => void>;
+  activeInboundSessions: Map<string, number>;
+  activeTriggerBySession: Map<string, WorldSessionTriggerOrigin>;
+  activeTurnsBySession: Map<string, ActiveSessionTurn>;
+  stopCallbackSessionAliases: Map<string, string>;
+  lastObservedUsageBySession: Map<string, ObservedNativeUsage>;
+  sessionDispatchChains: Map<string, Promise<void>>;
+  dispatchedEventSessions: Set<string>;
+  deferredScopes: Map<string, DeferredScopeBuffer<DeferredScopeLatest>>;
+  programmaticInboundFilters: Map<string, WorldInboundFilterFn>;
+  getPersistedInboundRules: () => CompiledPersistedInboundRule[];
+  maxConcurrentWorkers: number;
+  isOnline: () => boolean;
+  now: () => number;
+  log: (line: string) => void;
+  getQueuedDispatchCount: () => number;
+  adjustQueuedDispatchCount: (delta: number) => void;
+  bumpOutbound: (deliveredAt: string) => void;
+  recordActivity: (input: ActivityRecordInput) => WorldActivityEntry;
+  isTrustedController: (platform: WorldPlatform, botId: string, senderId?: string) => boolean;
+  getAccountTurnProgressMode: (platform?: WorldPlatform, botId?: string) => WorldTurnProgressMode;
+  isDesktopOutputSyncEnabled: (binding: WorldBindingRecord) => boolean;
+  computeAccountFingerprint: (binding: Pick<WorldBindingRecord, "platform" | "botId">) => string;
+  createDeliveryRecord: (
+    binding: WorldBindingRecord,
+    eventId: string,
+    req: WorldIngestRequest,
+  ) => WorldDeliveryRecord;
+  transitionDelivery: (
+    record: WorldDeliveryRecord,
+    state: WorldDeliveryState,
+    reason: string,
+    extra?: { receiptId?: string; chatLabel?: string },
+  ) => void;
+  deliverOutbound: (args: DeliverOutboundArgs) => Promise<WorldOutboxReceipt>;
+  evaluateOutboundFilters: (
+    ctx: WorldOutboundFilterContext,
+    primaryOverride?: Pick<WorldBindingRecord, "name" | "outboundFilter"> | null,
+  ) => Promise<WorldOutboundFilterDecision>;
+  buildExternalInboundRecords: (
+    binding: WorldBindingRecord,
+    frame: NormalizedFrame,
+  ) => Promise<AmspRecord[] | null>;
+  rememberDispatchedEventSession: (key: string) => void;
+  listWorkerRuns: (filter?: { scopeKey?: string; status?: string }) => WorldWorkerRunRecord[];
+}
+
+export interface LiveEditPlaceholderController {
+  sendInitial: () => Promise<void>;
+  updateProgressStep: (stepCount: number, toolName: string, startedAtMs: number) => void;
+  tryCompleteInPlace: (args: {
+    singleText: string;
+    fresh: WorldBindingRecord;
+    deliveryRecord: WorldDeliveryRecord;
+    replyIdForOrigin?: string;
+    effectiveMarkdown: boolean;
+    renamedDisplayOnly: boolean;
+    delivered: WorldOutboxReceipt[];
+  }) => Promise<boolean>;
+  finalizeSuppressed: (reason: "outbound_drop" | "no_reply") => Promise<void>;
+  finalizeAfterPieces: () => Promise<void>;
+  finalizeOnCleanup: (aborted: boolean, finishMode: "completed" | "aborted" | "error" | "timeout") => void;
+}
+
+// ---- Small Cohesive Helpers ----
+
+export function deduplicateBindingsByScopeSession(
+  bindings: WorldBindingRecord[],
+): WorldBindingRecord[] {
+  const seen = new Set<string>();
+  const out: WorldBindingRecord[] = [];
+  for (const b of bindings) {
+    const key = `${b.scopeKey}::${b.sessionId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(b);
+  }
+  return out;
+}
+
+/** Sends a best-effort emoji reaction (`👀` / `✅`) on the originating IM message. */
+export function fireTurnProgressReaction(
+  port: Pick<TurnDispatcherPort, "transportSupervisor" | "recordActivity">,
+  binding: WorldBindingRecord,
+  frame: NormalizedFrame,
+  targetMessageId: string,
+  emoji: string,
+): void {
+  const activeTransport = port.transportSupervisor.getTransport(binding.platform, binding.botId);
+  if (activeTransport) {
+    void port.transportSupervisor
+      .callAction(binding.platform, binding.botId, {
+        scopeKey: binding.scopeKey,
+        chatId: frame.chatId,
+        chatKind: binding.chatKind,
+        ...(frame.threadId ? { threadId: frame.threadId } : {}),
+        action: "reaction.add",
+        args: { emoji, content: emoji, messageId: targetMessageId },
+        eventId: targetMessageId,
+      })
+      .catch(() => {});
+    return;
+  }
+  port.recordActivity({
+    kind: "action",
+    status: "info",
+    platform: binding.platform,
+    scopeKey: binding.scopeKey,
+    chatLabel: binding.chatLabel,
+    sessionId: binding.sessionId,
+    summary: `已为 ${PLATFORM_LABELS[binding.platform]}「${binding.chatLabel}」标记进度表情 ${emoji}`,
+    detail: `reaction.add(${emoji}) -> ${targetMessageId}`,
+  });
+}
+
+/** Builds a Telegram/Discord callback payload (`<= 64` bytes) pointing to `sessionId`. */
+export function buildStopCallbackData(
+  aliases: Map<string, string>,
+  sessionId: string,
+): string {
+  const direct = `wstop:${sessionId}`;
+  if (Buffer.byteLength(direct, "utf8") <= 64) return direct;
+  const shortToken = randomUUID().replace(/-/g, "").slice(0, 12);
+  aliases.set(shortToken, sessionId);
+  if (aliases.size > 1_000) {
+    const oldest = aliases.keys().next().value;
+    if (oldest !== undefined) aliases.delete(oldest);
+  }
+  return `wstop:${shortToken}`;
+}
+
+export function recordObservedUsage(
+  usageMap: Map<string, ObservedNativeUsage>,
+  now: () => number,
+  sessionId: string,
+  candidate: unknown,
+): void {
+  if (!isRecord(candidate)) return;
+  const pickNum = (...keys: string[]): number | undefined => {
+    for (const k of keys) {
+      const v = candidate[k];
+      if (typeof v === "number" && Number.isFinite(v) && v >= 0) return Math.floor(v);
+    }
+    return undefined;
+  };
+  const inputTokens = pickNum("inputTokens", "input_tokens", "promptTokens", "prompt_tokens");
+  const outputTokens = pickNum("outputTokens", "output_tokens", "completionTokens", "completion_tokens");
+  const totalTokens = pickNum("totalTokens", "total_tokens");
+  if (inputTokens === undefined && outputTokens === undefined && totalTokens === undefined) return;
+  usageMap.set(sessionId, {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    observedAt: new Date(now()).toISOString(),
+  });
+}
+
+// ---- `live_edit` Placeholder Controller ----
+
+function recordInPlaceLiveEditReceipt(args: {
+  port: TurnDispatcherPort;
+  frame: NormalizedFrame;
+  placeholderMsgId: string;
+  singleText: string;
+  fresh: WorldBindingRecord;
+  deliveryRecord: WorldDeliveryRecord;
+  replyIdForOrigin?: string;
+  effectiveMarkdown: boolean;
+  renamedDisplayOnly: boolean;
+  delivered: WorldOutboxReceipt[];
+}): void {
+  const {
+    port,
+    frame,
+    placeholderMsgId,
+    singleText,
+    fresh,
+    deliveryRecord,
+    replyIdForOrigin,
+    effectiveMarkdown,
+    renamedDisplayOnly,
+    delivered,
+  } = args;
+  const nowMs = port.now();
+  const receiptId = `out_${randomUUID().slice(0, 12)}`;
+  const receipt: WorldOutboxReceipt = {
+    id: receiptId,
+    scopeKey: fresh.scopeKey,
+    platform: fresh.platform,
+    botId: fresh.botId,
+    chatId: frame.chatId,
+    ...(frame.threadId ? { threadId: frame.threadId } : {}),
+    ...(replyIdForOrigin ? { replyToMessageId: replyIdForOrigin } : {}),
+    sessionId: fresh.sessionId,
+    text: singleText,
+    markdown: effectiveMarkdown,
+    deliveredAt: new Date(nowMs).toISOString(),
+    transportDelivered: true,
+    remoteMessageId: placeholderMsgId,
+  };
+  port.outbox.push(receipt);
+  while (port.outbox.length > MAX_OUTBOX_ENTRIES) port.outbox.shift();
+  port.bumpOutbound(receipt.deliveredAt);
+  port.recordActivity({
+    kind: "outbound",
+    status: "ok",
+    platform: fresh.platform,
+    scopeKey: fresh.scopeKey,
+    chatLabel: fresh.chatLabel,
+    sessionId: fresh.sessionId,
+    summary: `已通过实时编辑向 ${PLATFORM_LABELS[fresh.platform]}「${fresh.chatLabel}」送达最终回复`,
+    ...(safeActivityPreview(singleText) ? { detail: safeActivityPreview(singleText) } : {}),
+    at: receipt.deliveredAt,
+  });
+  if (port.messagingHistory.getPolicy(fresh.scopeKey).retain) {
+    port.messagingHistory.append(
+      {
+        scopeKey: fresh.scopeKey,
+        eventId: receiptId,
+        platform: fresh.platform,
+        senderId: `bot:${fresh.botId}`,
+        senderLabel: "机器人回复",
+        direction: "outbound",
+        body: singleText,
+        createdAtMs: nowMs,
+      },
+      nowMs,
+    );
+  }
+  delivered.push(receipt);
+  port.transitionDelivery(
+    deliveryRecord,
+    "delivered",
+    renamedDisplayOnly
+      ? `群显示名已变更为「${fresh.chatLabel}」，已原地编辑更新最终回复。`
+      : "已原地编辑进度消息为最终回复并移除停止按钮。",
+    { receiptId: receipt.id, chatLabel: fresh.chatLabel },
+  );
+}
+
+/** Manages a serialized `live_edit` progress message lifecycle on Telegram and Discord. */
+export function createLiveEditPlaceholderController(
+  port: TurnDispatcherPort,
+  binding: WorldBindingRecord,
+  frame: NormalizedFrame,
+  runSessionId: string,
+  enabled: boolean,
+): LiveEditPlaceholderController {
+  let placeholderMsgId: string | null = null;
+  let placeholderFinalized = false;
+  let lastProgressEditAtMs = 0;
+  let editChain: Promise<void> = Promise.resolve();
+
+  const editBestEffort = (text: string, clearButtons: boolean): Promise<boolean> => {
+    if (!placeholderMsgId) return Promise.resolve(false);
+    if (binding.platform !== "telegram" && binding.platform !== "discord") return Promise.resolve(false);
+    const msgId = placeholderMsgId;
+    const action = binding.platform === "telegram" ? "telegram.message.edit" : "discord.message.edit";
+    const op = editChain
+      .catch(() => {})
+      .then(async () => {
+        const res = await port.transportSupervisor.callAction(binding.platform, binding.botId, {
+          scopeKey: binding.scopeKey,
+          chatId: frame.chatId,
+          chatKind: binding.chatKind,
+          ...(frame.threadId ? { threadId: frame.threadId } : {}),
+          action,
+          args: { messageId: msgId, text, ...(clearButtons ? { clearButtons: true } : {}) },
+          eventId: msgId,
+        });
+        return res.ok;
+      })
+      .catch(() => false);
+    editChain = op.then(() => {});
+    return op;
+  };
+
+  const deleteBestEffort = (): Promise<boolean> => {
+    if (!placeholderMsgId) return Promise.resolve(false);
+    if (binding.platform !== "telegram" && binding.platform !== "discord") return Promise.resolve(false);
+    const msgId = placeholderMsgId;
+    const action = binding.platform === "telegram" ? "telegram.message.delete" : "discord.message.delete";
+    const op = editChain
+      .catch(() => {})
+      .then(async () => {
+        const res = await port.transportSupervisor.callAction(binding.platform, binding.botId, {
+          scopeKey: binding.scopeKey,
+          chatId: frame.chatId,
+          chatKind: binding.chatKind,
+          ...(frame.threadId ? { threadId: frame.threadId } : {}),
+          action,
+          args: { messageId: msgId },
+          eventId: msgId,
+        });
+        return res.ok;
+      })
+      .catch(() => false);
+    editChain = op.then(() => {});
+    return op;
+  };
+
+  return {
+    sendInitial: async () => {
+      if (!enabled) return;
+      try {
+        const replyId = binding.back === "reply" ? (frame.replyToMessageId ?? frame.eventId) : undefined;
+        const stopBtnData = buildStopCallbackData(port.stopCallbackSessionAliases, runSessionId);
+        const res = await port.transportSupervisor.sendMessage(binding.platform, binding.botId, {
+          scopeKey: binding.scopeKey,
+          chatKind: binding.chatKind,
+          chatId: frame.chatId,
+          ...(frame.threadId ? { threadId: frame.threadId } : {}),
+          ...(replyId ? { replyToMessageId: replyId } : {}),
+          text: "⏳ 正在处理中…",
+          markdown: false,
+          mode: replyId ? "reply" : "send",
+          buttons: [[{ label: "⏹ 停止", callbackData: stopBtnData, style: "danger" }]],
+        });
+        if (res.ok && res.remoteMessageId) placeholderMsgId = res.remoteMessageId;
+      } catch {
+        // Best-effort placeholder; never block main turn execution.
+      }
+    },
+
+    updateProgressStep: (stepCount, toolName, startedAtMs) => {
+      if (!placeholderMsgId || placeholderFinalized) return;
+      const now = port.now();
+      if (lastProgressEditAtMs !== 0 && now - lastProgressEditAtMs < 1_500) return;
+      lastProgressEditAtMs = now;
+      const elapsedSec = Math.max(0, Math.round((now - startedAtMs) / 1000));
+      void editBestEffort(`⏳ 正在处理中…（第 ${stepCount} 步 · ${toolName} · 已耗时 ${elapsedSec}s）`, false);
+    },
+
+    tryCompleteInPlace: async (completeArgs) => {
+      if (!placeholderMsgId || placeholderFinalized) return false;
+      const maxEditChars = completeArgs.fresh.platform === "discord" ? 2_000 : 4_000;
+      if (completeArgs.singleText.length > maxEditChars) return false;
+      const editedOk = await editBestEffort(completeArgs.singleText, true);
+      if (!editedOk) return false;
+      placeholderFinalized = true;
+      recordInPlaceLiveEditReceipt({ port, frame, placeholderMsgId, ...completeArgs });
+      return true;
+    },
+
+    finalizeSuppressed: async (reason) => {
+      if (!placeholderMsgId || placeholderFinalized) return;
+      placeholderFinalized = true;
+      const deleted = await deleteBestEffort();
+      if (!deleted) {
+        const fallbackText =
+          reason === "outbound_drop" ? "🔇 已由出站规则静默拦截" : "🔇 本轮无需回复";
+        await editBestEffort(fallbackText, true);
+      }
+    },
+
+    finalizeAfterPieces: async () => {
+      if (!placeholderMsgId || placeholderFinalized) return;
+      placeholderFinalized = true;
+      await editBestEffort("✅ 已完成", true);
+    },
+
+    finalizeOnCleanup: (aborted, finishMode) => {
+      if (!placeholderMsgId || placeholderFinalized) return;
+      placeholderFinalized = true;
+      if (aborted || finishMode === "aborted") {
+        void editBestEffort("⏹ 已停止处理。", true);
+      } else if (finishMode === "completed") {
+        void editBestEffort("✅ 已完成", true);
+      }
+    },
+  };
+}

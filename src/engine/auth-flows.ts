@@ -1,42 +1,28 @@
 /**
- * World Auth Vault, One-Time Submit Tokens, First-Owner Claim & Staged Diagnostics.
+ * World Auth Vault, One-Time Submit Tokens, First-Owner Claim & Auth Flow Challenges.
  *
  * Responsibilities:
- * - Credential vault file persistence (`0o600` atomic write, load, legacy merge, secret masking)
+ * - Re-exported L1 credential & webhook secret vault helpers (`0o600` atomic writes)
  * - `getWorldAuthChallengeKind`, `buildWorldAuthChallenge` (CLI-first three-surface guides)
  * - 5-minute single-use `OneTimeAuthTokenManager` (zero secrets stored)
  * - First-message pending owner claims (`listPendingOwnerClaims`, `claimFirstOwner`)
- * - Staged 5-step diagnostics (`testAccountConnection`, `testAccountConnectionLive`)
+ * - Re-exports staged local & live protocol probes from `./auth-probes.js`
  *
- * ZERO imports from `../world-live-controller.js`.
+ * ZERO imports from `controller.ts`.
  */
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { WorldState } from "../storage/index.js";
-import {
-  DIAGNOSTIC_STAGE_LABELS,
-  diagnoseBotSetupFallback,
-  extractKnownSecrets,
-  PLATFORM_SETUP_GUIDES,
-  redactDiagnosticSecrets,
-  sanitizeDiagnosticResult,
-} from "../capabilities/index.js";
-import type {
-  WorldTransportCredentials,
-  WorldTransportProbeResult,
-  WorldTransportSupervisor,
-} from "../transports/index.js";
+import { PLATFORM_SETUP_GUIDES } from "../capabilities/index.js";
+import type { WorldTransportSupervisor } from "../transports/index.js";
 import {
   normalizeWorldControllers,
   normalizeWorldSessionGranularity,
-  type WorldAccountTestRequest,
   type WorldAuthAccountSummary,
   type WorldAuthChallenge,
   type WorldAuthChallengeKind,
   type WorldBindingRecord,
   type WorldChatKind,
   type WorldDiagnosticResult,
-  type WorldDiagnosticStage,
-  type WorldDiagnosticStep,
   type WorldOneTimeAuthSubmit,
   type WorldPendingOwnerClaim,
   type WorldPlatform,
@@ -44,20 +30,24 @@ import {
   type WorldTrustedControllerRecord,
 } from "../shared/vocabulary.js";
 import {
-  isRecord,
   isWorldPlatform,
   parseScopeKey,
   PLATFORM_LABELS,
   sanitizeSlug,
   sha256Hex,
-  STEP_STATUS_LABELS,
   WorldControllerError,
   type MountedReceiverEntry,
   type WorldCreateSessionArgs,
   type WorldDefaultProjectAgent,
-  type WorldImModule,
   type WorldSessionRecord,
 } from "./runtime-bridge.js";
+import {
+  testAccountConnection,
+  testLiveConnection,
+  type AuthProbeHost,
+} from "./auth-probes.js";
+
+export { testAccountConnection, testLiveConnection, type AuthProbeHost };
 
 export const ONETIME_AUTH_TTL_MS = 5 * 60_000;
 
@@ -269,7 +259,6 @@ export function buildWorldAuthChallenge(
     };
   }
 
-  // feishu
   return {
     platform: "feishu",
     platformLabel,
@@ -371,18 +360,14 @@ export class OneTimeAuthTokenManager {
   }
 }
 
-// ---- Auth Status, First-Owner Claim & Staged Diagnostics ----
+// ---- Auth Status & First-Owner Claim ----
 
-export interface AuthVaultHost {
+export interface AuthVaultHost extends AuthProbeHost {
   worldState: WorldState;
   transportSupervisor: WorldTransportSupervisor;
   mounted: Map<string, MountedReceiverEntry>;
   botDiagnostics: Map<string, WorldDiagnosticResult>;
-  getWorldMod: () => WorldImModule | null;
-  isOnline: () => boolean;
-  now: () => number;
   getObservedServerOrigin: () => string | undefined;
-  hasBotCredentials: (platform: WorldPlatform, botId: string) => boolean;
   getTransportStatus: (platform: WorldPlatform, botId: string) => WorldTransportStatusInfo;
   listBotControllers: (platform: WorldPlatform, botId: string) => WorldTrustedControllerRecord[];
   grantAccountController: (
@@ -395,7 +380,8 @@ export interface AuthVaultHost {
   sync: () => void;
 }
 
-export function listPendingOwnerClaimsFromHost(host: AuthVaultHost): WorldPendingOwnerClaim[] {
+/** Lists unclaimed bots' recent real speakers prioritized by private chat first. */
+export function listPendingOwnerClaims(host: AuthVaultHost): WorldPendingOwnerClaim[] {
   const accounts = host.worldState.listAccounts();
   const discoveredByScope = new Map(
     host.worldState.listDiscoveredScopes().map((d) => [d.scopeKey, d]),
@@ -450,7 +436,8 @@ export function listPendingOwnerClaimsFromHost(host: AuthVaultHost): WorldPendin
   });
 }
 
-export function getAuthStatusFromHost(host: AuthVaultHost): WorldAuthStatusResponse {
+/** Summarizes connected bot accounts, pending owner claims, and per-platform auth status. */
+export function getAuthStatus(host: AuthVaultHost): WorldAuthStatusResponse {
   const accounts: WorldAuthAccountSummary[] = host.worldState.listAccounts().map((acc) => {
     const ts = host.getTransportStatus(acc.platform, acc.botId);
     const controllers = host.listBotControllers(acc.platform, acc.botId);
@@ -472,7 +459,7 @@ export function getAuthStatusFromHost(host: AuthVaultHost): WorldAuthStatusRespo
     };
   });
 
-  const pendingOwners = listPendingOwnerClaimsFromHost(host);
+  const pendingOwners = listPendingOwnerClaims(host);
   const platforms: WorldAuthPlatformSummary[] = WORLD_AUTH_PLATFORMS.map((platform) => {
     const matching = accounts.filter((a) => a.platform === platform);
     return {
@@ -488,7 +475,8 @@ export function getAuthStatusFromHost(host: AuthVaultHost): WorldAuthStatusRespo
   return { accounts, pendingOwners, platforms };
 }
 
-export function startAuthFlowFromHost(
+/** Initiates a platform auth challenge with a single-use 5-minute submission link. */
+export function startAuthFlow(
   host: AuthVaultHost,
   platform: WorldPlatform,
   opts?: { serverUrl?: string },
@@ -505,7 +493,7 @@ export function startAuthFlowFromHost(
     ...baseChallenge,
     oneTimeUrl: oneTime.url,
   };
-  const existingAccounts = getAuthStatusFromHost(host).accounts.filter(
+  const existingAccounts = getAuthStatus(host).accounts.filter(
     (a) => a.platform === platform,
   );
   return {
@@ -515,7 +503,8 @@ export function startAuthFlowFromHost(
   };
 }
 
-export async function claimFirstOwnerWithHost(
+/** Grants trusted owner control to a speaker and optionally auto-binds their private chat. */
+export async function claimFirstOwner(
   host: AuthVaultHost,
   input: WorldClaimFirstOwnerInput,
 ): Promise<WorldClaimFirstOwnerResult> {
@@ -630,391 +619,4 @@ export async function claimFirstOwnerWithHost(
     ...(sessionId ? { sessionId } : {}),
     summary,
   };
-}
-
-export function testAccountConnectionWithHost(
-  host: AuthVaultHost,
-  req: WorldAccountTestRequest,
-): WorldDiagnosticResult {
-  const key = `${req.platform}:${req.botId}`;
-  const hasCredentials = host.hasBotCredentials(req.platform, req.botId);
-  const receiverEntry = host.mounted.get(key);
-  const receiverReady = Boolean(host.isOnline() && receiverEntry?.connection === "ready");
-  const hasBindings = host.worldState
-    .listBindings()
-    .some((b) => b.enabled && b.platform === req.platform && b.botId === req.botId);
-  const discoveredCount = host.worldState
-    .listDiscoveredScopes()
-    .filter((d) => d.platform === req.platform && d.botId === req.botId).length;
-  const knownSecrets = [
-    ...extractKnownSecrets(req.credentials),
-    ...(req.credentials?.privateKeyPem ? [req.credentials.privateKeyPem] : []),
-    ...(req.credentials?.webhookSecret ? [req.credentials.webhookSecret] : []),
-  ];
-
-  const worldMod = host.getWorldMod();
-  let result: WorldDiagnosticResult | null = null;
-  const hasWorldImManifest = Boolean(
-    worldMod?.getManifest?.(req.platform) ?? worldMod?.manifests?.[req.platform],
-  );
-  if (typeof worldMod?.diagnoseBotSetup === "function" && hasWorldImManifest) {
-    try {
-      const external = worldMod.diagnoseBotSetup({
-        platform: req.platform,
-        botId: req.botId,
-        ...(req.credentials ? { credentials: req.credentials } : {}),
-        hasCredentials,
-        receiverReady,
-        now: host.now,
-      });
-      if (
-        external &&
-        typeof external === "object" &&
-        Array.isArray(external.steps) &&
-        external.steps.length > 0 &&
-        typeof external.copyText === "string"
-      ) {
-        result = sanitizeDiagnosticResult(
-          {
-            ...external,
-            platform: req.platform,
-            botId: req.botId,
-          },
-          knownSecrets,
-        );
-      }
-    } catch {
-      // Fall back to deterministic built-in 5-stage diagnostic cleanly.
-    }
-  }
-
-  if (!result) {
-    result = diagnoseBotSetupFallback(req, {
-      hasCredentials,
-      receiverReady,
-      hasBindings,
-      discoveredCount,
-      now: host.now,
-    });
-  }
-
-  host.botDiagnostics.set(key, result);
-  return result;
-}
-
-export async function testAccountConnectionLiveWithHost(
-  host: AuthVaultHost,
-  req: WorldAccountTestRequest,
-): Promise<WorldDiagnosticResult> {
-  const key = `${req.platform}:${req.botId}`;
-  const savedAccount = host.worldState
-    .listAccounts()
-    .find((a) => a.platform === req.platform && a.botId === req.botId);
-  const savedCfg = savedAccount?.config ?? {};
-  const apiBaseUrl =
-    req.apiBaseUrl?.trim() ||
-    (typeof savedCfg.apiBaseUrl === "string" && savedCfg.apiBaseUrl.trim() !== ""
-      ? savedCfg.apiBaseUrl.trim()
-      : undefined);
-  const gatewayUrl =
-    req.gatewayUrl?.trim() ||
-    (typeof savedCfg.gatewayUrl === "string" && savedCfg.gatewayUrl.trim() !== ""
-      ? savedCfg.gatewayUrl.trim()
-      : undefined);
-
-  const shouldLiveProbe =
-    req.liveProbe === true ||
-    savedCfg.liveTransport === true ||
-    Boolean(req.apiBaseUrl?.trim() || req.gatewayUrl?.trim());
-
-  if (!shouldLiveProbe) {
-    const localRes: WorldDiagnosticResult = {
-      ...testAccountConnectionWithHost(host, req),
-      probeMode: "local",
-    };
-    host.botDiagnostics.set(key, localRes);
-    return localRes;
-  }
-
-  const probe: WorldTransportProbeResult = await host.transportSupervisor.probeAccount({
-    ...req,
-    ...(apiBaseUrl ? { apiBaseUrl } : {}),
-    ...(gatewayUrl ? { gatewayUrl } : {}),
-  });
-
-  const knownSecrets = [
-    ...extractKnownSecrets(req.credentials),
-    ...(req.credentials?.privateKeyPem ? [req.credentials.privateKeyPem] : []),
-    ...(req.credentials?.webhookSecret ? [req.credentials.webhookSecret] : []),
-  ];
-  const nowMs = host.now();
-  const checkedAt = new Date(nowMs).toISOString();
-  const referenceId = `diag_${nowMs.toString(36)}_${randomUUID().slice(0, 6)}`;
-  const hasBindings = host.worldState
-    .listBindings()
-    .some((b) => b.enabled && b.platform === req.platform && b.botId === req.botId);
-  const discoveredCount = host.worldState
-    .listDiscoveredScopes()
-    .filter((d) => d.platform === req.platform && d.botId === req.botId).length;
-  const liveStatus = host.transportSupervisor.getStatus(req.platform, req.botId);
-
-  const permWarnings = probe.permissionWarnings ?? [];
-  let credStep: WorldDiagnosticStep;
-  let permStep: WorldDiagnosticStep;
-  let connStep: WorldDiagnosticStep;
-  let recvStep: WorldDiagnosticStep;
-  let sendStep: WorldDiagnosticStep;
-
-  if (!probe.ok) {
-    if (probe.stage === "credential.verify") {
-      credStep = {
-        stage: "credential.verify",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["credential.verify"],
-        status: "failed",
-        detail: probe.detail,
-        ...(probe.fixHint ? { fixHint: probe.fixHint } : {}),
-      };
-      permStep = {
-        stage: "permission.check",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["permission.check"],
-        status: "skipped",
-        detail: "远端密钥校验未通过，已跳过权限检查。",
-      };
-      connStep = {
-        stage: "connection.start",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["connection.start"],
-        status: "skipped",
-        detail: "等待远端密钥校验通过后再连接平台服务。",
-      };
-      recvStep = {
-        stage: "message.receive",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["message.receive"],
-        status: "skipped",
-        detail: "等待前序步骤通过后再检查消息接收。",
-      };
-      sendStep = {
-        stage: "message.send",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["message.send"],
-        status: "skipped",
-        detail: "等待前序步骤通过后再检查消息发送。",
-      };
-    } else if (probe.stage === "permission.check") {
-      credStep = {
-        stage: "credential.verify",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["credential.verify"],
-        status: "passed",
-        detail: probe.identityLabel
-          ? `远端凭证认证通过（${probe.identityLabel}）。`
-          : "远端凭证认证通过。",
-      };
-      permStep = {
-        stage: "permission.check",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["permission.check"],
-        status: "failed",
-        detail: probe.detail,
-        ...(probe.fixHint ? { fixHint: probe.fixHint } : {}),
-      };
-      connStep = {
-        stage: "connection.start",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["connection.start"],
-        status: "skipped",
-        detail: "权限检查未通过，暂未启动实时连接。",
-      };
-      recvStep = {
-        stage: "message.receive",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["message.receive"],
-        status: "skipped",
-        detail: "等待权限检查通过后再检查消息接收。",
-      };
-      sendStep = {
-        stage: "message.send",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["message.send"],
-        status: "skipped",
-        detail: "等待权限检查通过后再检查消息发送。",
-      };
-    } else {
-      credStep = {
-        stage: "credential.verify",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["credential.verify"],
-        status: "passed",
-        detail: probe.identityLabel
-          ? `远端凭证认证通过（${probe.identityLabel}）。`
-          : "远端凭证认证通过。",
-      };
-      permStep = {
-        stage: "permission.check",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["permission.check"],
-        status: permWarnings.length > 0 ? "warning" : "passed",
-        detail: permWarnings.length > 0 ? permWarnings.join(" ") : "基础平台权限探测通过。",
-      };
-      connStep = {
-        stage: "connection.start",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["connection.start"],
-        status: "failed",
-        detail: probe.detail,
-        ...(probe.fixHint ? { fixHint: probe.fixHint } : {}),
-      };
-      recvStep = {
-        stage: "message.receive",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["message.receive"],
-        status: "skipped",
-        detail: "等待连接探测通过后再检查消息接收。",
-      };
-      sendStep = {
-        stage: "message.send",
-        stageLabel: DIAGNOSTIC_STAGE_LABELS["message.send"],
-        status: "skipped",
-        detail: "等待连接探测通过后再检查消息发送。",
-      };
-    }
-  } else {
-    credStep = {
-      stage: "credential.verify",
-      stageLabel: DIAGNOSTIC_STAGE_LABELS["credential.verify"],
-      status: "passed",
-      detail: probe.identityLabel
-        ? `远端协议认证通过，机器人身份：${probe.identityLabel}。`
-        : probe.detail,
-    };
-    permStep =
-      permWarnings.length > 0
-        ? {
-            stage: "permission.check",
-            stageLabel: DIAGNOSTIC_STAGE_LABELS["permission.check"],
-            status: "warning",
-            detail: permWarnings.join(" "),
-            ...(probe.fixHint ? { fixHint: probe.fixHint } : {}),
-          }
-        : {
-            stage: "permission.check",
-            stageLabel: DIAGNOSTIC_STAGE_LABELS["permission.check"],
-            status: "passed",
-            detail: "平台权限检查通过。",
-          };
-    connStep = {
-      stage: "connection.start",
-      stageLabel: DIAGNOSTIC_STAGE_LABELS["connection.start"],
-      status: "passed",
-      detail:
-        liveStatus.mode === "live" && liveStatus.state === "connected"
-          ? "实时长连接/轮询通道已在线运行。"
-          : probe.detail,
-    };
-    recvStep = {
-      stage: "message.receive",
-      stageLabel: DIAGNOSTIC_STAGE_LABELS["message.receive"],
-      status: "passed",
-      detail: hasBindings
-        ? "实时入站通道已就绪，已关联的群聊/私聊可正常接收消息。"
-        : discoveredCount > 0
-          ? `实时入站通道已就绪，已自动发现 ${discoveredCount} 个待关联聊天。`
-          : "实时入站探测通过：保存并上线后，去群里发一句话即可自动发现聊天。",
-    };
-    sendStep = {
-      stage: "message.send",
-      stageLabel: DIAGNOSTIC_STAGE_LABELS["message.send"],
-      status: "passed",
-      detail:
-        req.platform === "qq" || req.platform === "wechat"
-          ? "实时回发接口探测就绪（受平台窗口限制，默认原处安全回复）。"
-          : "实时回发接口探测就绪，关联 AI 对话后即可按规则回复或主动发送。",
-    };
-  }
-
-  const steps: WorldDiagnosticStep[] = [credStep, permStep, connStep, recvStep, sendStep];
-  const firstFailed = steps.find((s) => s.status === "failed");
-  const firstWarning = steps.find((s) => s.status === "warning");
-
-  let ok: boolean;
-  let status: WorldDiagnosticResult["status"];
-  let statusLabel: string;
-  let stage: WorldDiagnosticStage;
-  let stageLabel: string;
-  let title: string;
-  let summary: string;
-  let fixHint: string | undefined;
-
-  if (firstFailed) {
-    ok = false;
-    status = "error";
-    statusLabel = "需要处理";
-    stage = firstFailed.stage;
-    stageLabel = firstFailed.stageLabel;
-    title = `${firstFailed.stageLabel}未通过`;
-    summary = firstFailed.detail;
-    fixHint = firstFailed.fixHint;
-  } else if (firstWarning) {
-    ok = true;
-    status = "warning";
-    statusLabel = "配置待完善";
-    stage = firstWarning.stage;
-    stageLabel = firstWarning.stageLabel;
-    title = `${firstWarning.stageLabel}待确认`;
-    summary = firstWarning.detail;
-    fixHint = firstWarning.fixHint;
-  } else {
-    ok = true;
-    status = "healthy";
-    statusLabel = "连接健康";
-    stage = "message.send";
-    stageLabel = DIAGNOSTIC_STAGE_LABELS["message.send"];
-    title = "5 项实网探测全部通过";
-    summary = probe.identityLabel
-      ? `已通过远端协议实测（${probe.identityLabel}），密钥、权限与实时收发通道均就绪。`
-      : "已通过远端协议实测，密钥、权限与实时收发通道均就绪。";
-  }
-
-  const probedIdentityId = probe.identityLabel
-    ? /\((\d{6,22})\)\s*$/.exec(probe.identityLabel.trim())?.[1]
-    : undefined;
-  const effectiveBotId =
-    (!req.botId || req.botId === "discord-pending") && probedIdentityId
-      ? probedIdentityId
-      : req.botId;
-  const effectiveKey = `${req.platform}:${effectiveBotId}`;
-
-  const lines = [
-    `[Penguin 机器人实时协议诊断]`,
-    `诊断编号: ${referenceId}`,
-    `探测模式: 实网协议探测 (live)`,
-    `平台: ${PLATFORM_SETUP_GUIDES[req.platform]?.displayName ?? PLATFORM_LABELS[req.platform]} (${req.platform})`,
-    `机器人编号: ${effectiveBotId}`,
-    ...(probe.identityLabel ? [`机器人身份: ${probe.identityLabel}`] : []),
-    `结果: ${statusLabel} · ${title}`,
-    `检查时间: ${checkedAt}`,
-    ...steps.map(
-      (s, i) => `${i + 1}. [${STEP_STATUS_LABELS[s.status]}] ${s.stageLabel}：${s.detail}`,
-    ),
-    ...(fixHint ? [`建议处理: ${fixHint}`] : []),
-  ];
-
-  const sanitized = sanitizeDiagnosticResult(
-    {
-      ok,
-      platform: req.platform,
-      botId: effectiveBotId,
-      status,
-      statusLabel,
-      stage,
-      stageLabel,
-      title,
-      summary,
-      ...(fixHint ? { fixHint } : {}),
-      checkedAt,
-      referenceId,
-      steps,
-      copyText: lines.join("\n"),
-      probeMode: "live",
-      ...(probe.identityLabel
-        ? { identityLabel: redactDiagnosticSecrets(probe.identityLabel, knownSecrets) }
-        : {}),
-    },
-    knownSecrets,
-  );
-
-  host.botDiagnostics.set(effectiveKey, sanitized);
-  if (effectiveKey !== key) {
-    host.botDiagnostics.set(key, sanitized);
-  }
-  return sanitized;
 }
