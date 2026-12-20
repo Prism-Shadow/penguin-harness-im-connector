@@ -1,0 +1,166 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@prismshadow/penguin-core": [
+        "../penguin-world-plugin-host/packages/core/src/index.ts",
+        "../penguin-harness/packages/core/src/index.ts"
+      ],
+      "@prismshadow/penguin-core/*": [
+        "../penguin-world-plugin-host/packages/core/src/*",
+        "../penguin-harness/packages/core/src/*"
+      ],
+      "@prismshadow/penguin-server/plugin": [
+        "../penguin-world-plugin-host/packages/server/src/plugin/index.ts",
+        "../penguin-harness/packages/server/src/plugin/index.ts"
+      ],
+      "@prismshadow/penguin-server/api": [
+        "../penguin-world-plugin-host/packages/server/src/api/types.ts",
+        "../penguin-harness/packages/server/src/api/types.ts"
+      ],
+      "@prismshadow/penguin-server/*": [
+        "../penguin-world-plugin-host/packages/server/src/*",
+        "../penguin-harness/packages/server/src/*"
+      ],
+      "@prismshadow/penguin-hmr": [
+        "../penguin-world-plugin-host/packages/hmr/src/index.ts",
+        "../penguin-harness/packages/hmr/src/index.ts"
+      ],
+      "@prismshadow/penguin-hmr/*": [
+        "../penguin-world-plugin-host/packages/hmr/src/*",
+        "../penguin-harness/packages/hmr/src/*"
+      ],
+      "@prismshadow/penguin-library-agent": [
+        "../penguin-world-plugin-host/library/agent/src/index.ts",
+        "../penguin-harness/library/agent/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-agent/*": [
+        "../penguin-world-plugin-host/library/agent/src/*",
+        "../penguin-harness/library/agent/src/*"
+      ],
+      "@prismshadow/penguin-library-auth": [
+        "../penguin-world-plugin-host/library/auth/src/index.ts",
+        "../penguin-harness/library/auth/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-auth/*": [
+        "../penguin-world-plugin-host/library/auth/src/*",
+        "../penguin-harness/library/auth/src/*"
+      ],
+      "@prismshadow/penguin-library-cli": [
+        "../penguin-world-plugin-host/library/cli/src/index.ts",
+        "../penguin-harness/library/cli/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-cli/*": [
+        "../penguin-world-plugin-host/library/cli/src/*",
+        "../penguin-harness/library/cli/src/*"
+      ],
+      "@prismshadow/penguin-library-db": [
+        "../penguin-world-plugin-host/library/db/src/index.ts",
+        "../penguin-harness/library/db/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-db/*": [
+        "../penguin-world-plugin-host/library/db/src/*",
+        "../penguin-harness/library/db/src/*"
+      ],
+      "@prismshadow/penguin-library-http": [
+        "../penguin-world-plugin-host/library/http/src/index.ts",
+        "../penguin-harness/library/http/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-http/*": [
+        "../penguin-world-plugin-host/library/http/src/*",
+        "../penguin-harness/library/http/src/*"
+      ],
+      "@prismshadow/penguin-library-machine": [
+        "../penguin-world-plugin-host/library/machine/src/index.ts",
+        "../penguin-harness/library/machine/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-machine/*": [
+        "../penguin-world-plugin-host/library/machine/src/*",
+        "../penguin-harness/library/machine/src/*"
+      ],
+      "@prismshadow/penguin-library-messaging": [
+        "../penguin-world-plugin-host/library/messaging/src/index.ts",
+        "../penguin-harness/library/messaging/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-messaging/*": [
+        "../penguin-world-plugin-host/library/messaging/src/*",
+        "../penguin-harness/library/messaging/src/*"
+      ],
+      "@prismshadow/penguin-library-observability": [
+        "../penguin-world-plugin-host/library/observability/src/index.ts",
+        "../penguin-harness/library/observability/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-observability/*": [
+        "../penguin-world-plugin-host/library/observability/src/*",
+        "../penguin-harness/library/observability/src/*"
+      ],
+      "@prismshadow/penguin-library-platform": [
+        "../penguin-world-plugin-host/library/platform/src/index.ts",
+        "../penguin-harness/library/platform/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-platform/*": [
+        "../penguin-world-plugin-host/library/platform/src/*",
+        "../penguin-harness/library/platform/src/*"
+      ],
+      "@prismshadow/penguin-library-plugin/*": [
+        "../penguin-world-plugin-host/library/plugin/src/*",
+        "../penguin-harness/library/plugin/src/*"
+      ],
+      "@prismshadow/penguin-library-project": [
+        "../penguin-world-plugin-host/library/project/src/index.ts",
+        "../penguin-harness/library/project/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-project/*": [
+        "../penguin-world-plugin-host/library/project/src/*",
+        "../penguin-harness/library/project/src/*"
+      ],
+      "@prismshadow/penguin-library-sandbox/*": [
+        "../penguin-world-plugin-host/library/sandbox/src/*",
+        "../penguin-harness/library/sandbox/src/*"
+      ],
+      "@prismshadow/penguin-library-session": [
+        "../penguin-world-plugin-host/library/session/src/index.ts",
+        "../penguin-harness/library/session/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-session/*": [
+        "../penguin-world-plugin-host/library/session/src/*",
+        "../penguin-harness/library/session/src/*"
+      ],
+      "@prismshadow/penguin-library-setting": [
+        "../penguin-world-plugin-host/library/setting/src/index.ts",
+        "../penguin-harness/library/setting/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-setting/*": [
+        "../penguin-world-plugin-host/library/setting/src/*",
+        "../penguin-harness/library/setting/src/*"
+      ],
+      "@prismshadow/penguin-library-trace": [
+        "../penguin-world-plugin-host/library/trace/src/index.ts",
+        "../penguin-harness/library/trace/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-trace/*": [
+        "../penguin-world-plugin-host/library/trace/src/*",
+        "../penguin-harness/library/trace/src/*"
+      ],
+      "@prismshadow/penguin-library-workbench": [
+        "../penguin-world-plugin-host/library/workbench/src/index.ts",
+        "../penguin-harness/library/workbench/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-workbench/*": [
+        "../penguin-world-plugin-host/library/workbench/src/*",
+        "../penguin-harness/library/workbench/src/*"
+      ]
+    }
+  },
+  "include": [
+    "src/index.ts",
+    "src/shared",
+    "src/storage",
+    "src/transports",
+    "src/capabilities",
+    "src/engine",
+    "src/agent",
+    "src/server"
+  ],
+  "exclude": ["src/web", "src/cli", "test", "legacy-preview", "dist", "node_modules"]
+}

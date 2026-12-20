@@ -1,0 +1,50 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": false,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "declaration": true,
+    "sourceMap": true,
+    "noEmit": true,
+    "paths": {
+      "@prismshadow/penguin-core": [
+        "../penguin-world-plugin-host/packages/core/src/index.ts",
+        "../penguin-harness/packages/core/src/index.ts"
+      ],
+      "@prismshadow/penguin-core/*": [
+        "../penguin-world-plugin-host/packages/core/src/*",
+        "../penguin-harness/packages/core/src/*"
+      ],
+      "@prismshadow/penguin-server/plugin": [
+        "../penguin-world-plugin-host/packages/server/src/plugin/index.ts",
+        "../penguin-harness/packages/server/src/plugin/index.ts"
+      ],
+      "@prismshadow/penguin-server/api": [
+        "../penguin-world-plugin-host/packages/server/src/api/types.ts",
+        "../penguin-harness/packages/server/src/api/types.ts"
+      ],
+      "@prismshadow/penguin-library-cli": [
+        "../penguin-world-plugin-host/library/cli/src/index.ts",
+        "../penguin-harness/library/cli/src/index.ts"
+      ],
+      "@prismshadow/penguin-library-cli/*": [
+        "../penguin-world-plugin-host/library/cli/src/*",
+        "../penguin-harness/library/cli/src/*"
+      ]
+    }
+  },
+  "include": ["src", "test"],
+  "exclude": ["src/web", "test/web", "legacy-preview", "dist", "node_modules"]
+}
