@@ -405,13 +405,13 @@ export function WorldTreeView(props: WorldTreeViewProps) {
   );
 
   return (
-    <div ref={containerRef} className="flex min-h-0 flex-1 flex-col">
+    <div ref={containerRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {isNarrow ? (
-        <div className="flex min-h-[380px] flex-1 flex-col border-t border-line">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-line">
           {st.mobileShowDetail && detailContent ? detailColumn : treeColumn}
         </div>
       ) : (
-        <div className="flex min-h-[380px] flex-1 w-full overflow-hidden border-t border-line">
+        <div className="flex min-h-0 flex-1 w-full overflow-hidden border-t border-line">
           <SplitPane
             size={st.paneWidth}
             min={220}

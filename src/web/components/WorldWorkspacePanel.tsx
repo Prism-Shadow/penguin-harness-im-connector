@@ -170,7 +170,7 @@ function WorkspaceBody({
       );
     }
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <WorldSimpleView
           overview={ws.overview}
           initialSelectedScopeKey={ws.selectedScopeKey}
@@ -192,7 +192,7 @@ function WorkspaceBody({
 
   if (ws.subView === "tree" && !isEmptyWorkspace) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <WorkspaceActiveSubView ws={ws} sessionId={sessionId} />
       </div>
     );
@@ -224,7 +224,7 @@ export function WorldWorkspacePanel({
   const { pendingCount: inboxPendingCount } = partitionInboxItems(ws.overview);
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 p-3">
+    <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden p-3">
       <WorldWorkspaceHeader
         overview={ws.overview}
         selectedScopeKey={ws.selectedScopeKey}

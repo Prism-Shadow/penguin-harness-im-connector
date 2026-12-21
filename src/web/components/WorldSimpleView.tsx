@@ -277,13 +277,13 @@ function SimpleRightPane({ props, st, isNarrow }: {
   ) : undefined;
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-3">
-      {isNarrow && (
-        <div className="mb-3 border-b border-line pb-2 text-xs">
-          <TextAction onClick={() => st.setMobileShowDetail(false)}>← 返回列表</TextAction>
-        </div>
-      )}
-      <div className="flex flex-1 flex-col gap-5">
+    <div className="h-full min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-3">
+      <div className="flex min-h-full flex-col gap-5">
+        {isNarrow && (
+          <div className="-mb-2 border-b border-line pb-2 text-xs">
+            <TextAction onClick={() => st.setMobileShowDetail(false)}>← 返回列表</TextAction>
+          </div>
+        )}
         {headerName && <EntityHeader name={headerName} level={2} meta={headerMeta} />}
         <SimpleDetailActions props={props} st={st} />
         <RuledSection title="跟 AI 说一声" level={2}>
@@ -338,8 +338,8 @@ export function WorldSimpleView(props: WorldSimpleViewProps) {
 
   const hasSearch = Boolean(st.searchQuery.trim());
   const leftPane = (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className="border-b border-line p-2">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="shrink-0 border-b border-line p-2">
         <SearchInput
           variant="panel" size="sm" icon value={st.searchQuery} onChange={st.setSearchQuery}
           placeholder="搜索机器人或群聊…" aria-label="搜索机器人或群聊"
@@ -359,13 +359,13 @@ export function WorldSimpleView(props: WorldSimpleViewProps) {
   const rightPane = <SimpleRightPane props={props} st={st} isNarrow={isNarrow} />;
 
   return (
-    <div ref={containerRef} className="flex min-h-0 flex-1 flex-col">
+    <div ref={containerRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {isNarrow ? (
-        <div className="flex min-h-[380px] flex-1 flex-col border-t border-line">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-line">
           {st.mobileShowDetail ? rightPane : leftPane}
         </div>
       ) : (
-        <div className="flex min-h-[380px] w-full flex-1 overflow-hidden border-t border-line">
+        <div className="flex min-h-0 w-full flex-1 overflow-hidden border-t border-line">
           <SplitPane
             size={st.paneWidth} min={220} max={360} onResize={st.setPaneWidth}
             label="调整列表宽度" first={leftPane} second={rightPane} className="h-full w-full min-h-0"
