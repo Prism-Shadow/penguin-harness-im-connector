@@ -380,11 +380,13 @@ async function pollPrReviewCommentsOnce(
   repo: string,
   repoFullName: string,
   signal: AbortSignal,
+  sinceIso?: string,
 ): Promise<void> {
   const headers: Record<string, string> = {};
   const prevEtag = ctx.reviewCommentEtagByRepo.get(repoFullName);
   if (prevEtag) headers["If-None-Match"] = prevEtag;
-  const url = `${ctx.apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/comments?sort=updated&direction=desc&per_page=30`;
+  const sinceParam = sinceIso ? `&since=${encodeURIComponent(sinceIso)}` : "";
+  const url = `${ctx.apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/comments?sort=updated&direction=desc&per_page=30${sinceParam}`;
 
   try {
     const res = await ctx.auth.fetchWithAuth(url, { headers, signal });
@@ -509,6 +511,61 @@ export async function pollRepoOnce(
     selfSlug,
     signal,
   });
-  await pollPrReviewCommentsOnce(ctx, owner, repo, repoFullName, signal);
+  await pollPrReviewCommentsOnce(ctx, owner, repo, repoFullName, signal, sinceIso);
   await pollRepoDiscussions(ctx.getDiscussionsContext(), owner, repo, repoFullName, signal);
+}
+
+/**
+ * Collects missed GitHub Issues, Issue/PR comments, and PR review comments updated since `sinceIso`
+ * into an offline catch-up batch (strictly deduplicated against persisted `seenIds`).
+ */
+export async function collectRepoCatchUpOnce(
+  ctx: GitHubPollerContext,
+  repoFullName: string,
+  sinceIso: string,
+  offlineDurationMs: number,
+  signal: AbortSignal,
+): Promise<WorldTransportInboundPayload[]> {
+  const parsed = parseRepoSlug(repoFullName);
+  if (!parsed) return [];
+  const { owner, repo } = parsed;
+  const repoBase = `${ctx.apiBaseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const selfSlug = ctx.auth.getSelfSlug() ?? undefined;
+  const collected: WorldTransportInboundPayload[] = [];
+  const collectCtx: GitHubPollerContext = {
+    ...ctx,
+    isStopped: () => false,
+    onInbound: (payload) => {
+      const createdRaw = typeof payload.frame.createdAt === "string" ? Date.parse(payload.frame.createdAt) : Number.NaN;
+      const offlineAgeMs = Number.isFinite(createdRaw)
+        ? Math.max(0, Date.now() - createdRaw)
+        : Math.max(0, offlineDurationMs);
+      collected.push({
+        ...payload,
+        isOfflineCatchUp: true,
+        offlineAgeMs,
+      });
+    },
+  };
+
+  await pollRepoIssuesOnce(collectCtx, {
+    owner,
+    repo,
+    repoFullName,
+    repoBase,
+    sinceIso,
+    selfSlug,
+    signal,
+  });
+  await pollRepoCommentsOnce(collectCtx, {
+    owner,
+    repo,
+    repoFullName,
+    repoBase,
+    sinceIso,
+    selfSlug,
+    signal,
+  });
+  await pollPrReviewCommentsOnce(collectCtx, owner, repo, repoFullName, signal, sinceIso);
+  return collected;
 }

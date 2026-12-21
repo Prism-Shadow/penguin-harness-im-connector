@@ -9,6 +9,7 @@ import type {
   WorldApprovalRecord,
   WorldBindingRecord,
   WorldChatKind,
+  WorldOfflineCatchUpMode,
 } from "../shared/vocabulary.js";
 import type { ProactiveOpsPort } from "./proactive-ops.js";
 import {
@@ -219,6 +220,9 @@ function handleBindingUpdate(
     ...(args.syncDesktopOutput !== undefined ? { syncDesktopOutput: args.syncDesktopOutput } : {}),
     ...(args.inboundFilter !== undefined ? { inboundFilter: args.inboundFilter } : {}),
     ...(args.outboundFilter !== undefined ? { outboundFilter: args.outboundFilter } : {}),
+    ...((args as { offlineCatchUp?: WorldOfflineCatchUpMode | null }).offlineCatchUp !== undefined
+      ? { offlineCatchUp: (args as { offlineCatchUp?: WorldOfflineCatchUpMode | null }).offlineCatchUp }
+      : {}),
   });
   if (args.retainHistory !== undefined) {
     port.messagingHistory.setPolicy(existing.scopeKey, { retain: args.retainHistory });
@@ -309,6 +313,9 @@ function handleBindingCreate(
     ...(args.syncDesktopOutput !== undefined ? { syncDesktopOutput: args.syncDesktopOutput } : {}),
     ...(args.inboundFilter ? { inboundFilter: args.inboundFilter } : {}),
     ...(args.outboundFilter ? { outboundFilter: args.outboundFilter } : {}),
+    ...((args as { offlineCatchUp?: WorldOfflineCatchUpMode }).offlineCatchUp
+      ? { offlineCatchUp: (args as { offlineCatchUp?: WorldOfflineCatchUpMode }).offlineCatchUp }
+      : {}),
     enabled: true,
   });
   port.worldState.deleteDiscoveredScope(explicitScope);

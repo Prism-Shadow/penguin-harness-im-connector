@@ -95,6 +95,12 @@ export async function evaluateInboundFilters(
   )
     ? "trusted_controller"
     : "untrusted_member";
+  const isOfflineCatchUp = normalized.metadata?.isOfflineCatchUp === true;
+  const rawOfflineAge = normalized.metadata?.offlineAgeMs;
+  const offlineAgeMs =
+    typeof rawOfflineAge === "number" && Number.isFinite(rawOfflineAge) && rawOfflineAge >= 0
+      ? rawOfflineAge
+      : undefined;
   const ctx: WorldInboundFilterContext = {
     platform: normalized.platform,
     botId: primary.botId,
@@ -112,6 +118,8 @@ export async function evaluateInboundFilters(
     ...(normalized.quotedMessage ? { quotedMessage: normalized.quotedMessage } : {}),
     recentMessages,
     ...(deferredMessages && deferredMessages.length > 0 ? { deferredMessages: [...deferredMessages] } : {}),
+    ...(isOfflineCatchUp ? { isOfflineCatchUp: true } : {}),
+    ...(offlineAgeMs !== undefined ? { offlineAgeMs } : {}),
   };
   return await evaluateInboundFilterChain({
     ctx,

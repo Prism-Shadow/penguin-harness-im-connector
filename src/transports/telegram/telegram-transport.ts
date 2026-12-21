@@ -20,11 +20,14 @@ import {
   sanitizeFileName,
   type WorldPlatformTransport,
   type WorldTransportActionResult,
+  type WorldTransportCatchUpInput,
   type WorldTransportHistoryResult,
+  type WorldTransportInboundPayload,
   type WorldTransportOptions,
   type WorldTransportOutboundRequest,
   type WorldTransportOutboundResult,
   type WorldTransportProbeResult,
+  type WorldTransportWatermarkUpdate,
 } from "../types.js";
 import {
   callTelegramAction,
@@ -92,6 +95,15 @@ export class TelegramWorldTransport implements WorldPlatformTransport {
       apiBaseUrl: this.apiBaseUrl,
     };
 
+    const rawInitUpdateId =
+      opts.initialWatermark?.cursorType === "telegram_update_id"
+        ? Number(opts.initialWatermark.cursorValue)
+        : Number.NaN;
+    const initialOffset =
+      Number.isFinite(rawInitUpdateId) && rawInitUpdateId >= 0
+        ? Math.floor(rawInitUpdateId) + 1
+        : undefined;
+
     this.polling = new TelegramPollingController({
       botId: this.botId,
       secrets: this.secrets,
@@ -104,6 +116,8 @@ export class TelegramWorldTransport implements WorldPlatformTransport {
       callbacks: this.opts.callbacks,
       mediaStager: this.opts.mediaStager,
       topicNameCache: this.topicNameCache,
+      ...(initialOffset !== undefined ? { initialOffset } : {}),
+      ...(this.opts.onWatermarkUpdate ? { onWatermarkUpdate: this.opts.onWatermarkUpdate } : {}),
       getSelfId: () => this.selfId,
       getStatus: () => this.status,
       setStatus: (patch) => this.setStatus(patch),
@@ -133,6 +147,36 @@ export class TelegramWorldTransport implements WorldPlatformTransport {
   /** Exposed for observability & testing monotonic offset progression. */
   getNextOffset(): number | undefined {
     return this.polling.getNextOffset();
+  }
+
+  getWatermarkSnapshot(): WorldTransportWatermarkUpdate | null {
+    const lastId = this.polling.getLastUpdateId();
+    if (lastId === undefined) return null;
+    return {
+      scopeKey: "*",
+      cursorType: "telegram_update_id",
+      cursorValue: String(lastId),
+    };
+  }
+
+  async fetchOfflineCatchUp(
+    input: WorldTransportCatchUpInput,
+  ): Promise<WorldTransportInboundPayload[]> {
+    if (this.selfId === null) {
+      const me = await this.callMethod<{ id?: number; username?: string }>("getMe", undefined, {
+        httpMethod: "GET",
+      }).catch(() => null);
+      if (me?.ok && me.result) {
+        if (me.result.id !== undefined) this.selfId = String(me.result.id);
+        if (typeof me.result.username === "string" && me.result.username.trim()) {
+          this.selfUsername = me.result.username.trim();
+        }
+      }
+    }
+    return await this.polling.drainPendingUpdates({
+      maxUpdates: 100,
+      offlineDurationMs: input.offlineDurationMs,
+    });
   }
 
   private setStatus(patch: Partial<WorldTransportStatusInfo>): void {
@@ -289,6 +333,8 @@ export class TelegramWorldTransport implements WorldPlatformTransport {
   async stop(): Promise<void> {
     this.stopped = true;
     await this.polling.stop();
+    const snap = this.getWatermarkSnapshot();
+    if (snap) this.opts.onWatermarkUpdate?.(snap);
     this.setStatus({ state: "disconnected" });
   }
 

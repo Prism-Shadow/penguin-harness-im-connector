@@ -508,6 +508,8 @@ describe("Round 22 · Global Settings Persistence, Worker Limit & Webhook Secret
     expect(reopenedRepo.getGlobalSettings()).toEqual({
       defaultMemberToolPolicy: "workspace_readonly",
       maxConcurrentWorkers: 20,
+      defaultOfflineCatchUp: "skip_to_now",
+      catchUpGraceMs: 60_000,
     });
   });
 

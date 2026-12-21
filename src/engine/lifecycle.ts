@@ -121,6 +121,8 @@ export interface ControllerLifecycleHost {
   bumpInbound: (nowMs: number) => void;
   sync: () => void;
   recordActivity: (input: ActivityRecordInput) => WorldActivityEntry;
+  recordFeishuWatermark?: (botId: string, scopeKey: string, messageId: string) => void;
+  flushWatermarks?: () => void;
   deliverOutbound: (args: DeliverOutboundArgs) => Promise<WorldOutboxReceipt>;
   createRotatedSession: (binding: WorldBindingRecord, title: string, baseId?: string) => Promise<WorldSessionRecord>;
   answerQuestion: (questionId: string, args: WorldAnswerQuestionArgs) => Promise<WorldAnswerQuestionResult>;
@@ -219,9 +221,11 @@ export function disposeControllerResources(
     | "inFlightAutoSessions"
     | "inFlightAccountSessions"
     | "mounted"
+    | "flushWatermarks"
   >,
 ): void {
   host.setOnline(false);
+  host.flushWatermarks?.();
   for (const buf of host.deferredScopes.values()) {
     if (buf.timer) {
       clearTimeout(buf.timer);
@@ -302,6 +306,7 @@ export async function handleTransportInboundPayload(
     | "scopePlatformPermissions"
     | "transportSupervisor"
     | "shouldRetainScopeMedia"
+    | "recordFeishuWatermark"
     | "ingestFrame"
   >,
   payload: WorldTransportInboundPayload,
@@ -314,6 +319,11 @@ export async function handleTransportInboundPayload(
     host.scopePlatformPermissions.set(payload.scopeKey, { ...prev, ...payload.platformPermissions });
   }
   let resolvedScopeKey = payload.scopeKey;
+  const offlineMeta: Record<string, unknown> = {};
+  if (payload.isOfflineCatchUp) offlineMeta.isOfflineCatchUp = true;
+  if (typeof payload.offlineAgeMs === "number" && Number.isFinite(payload.offlineAgeMs)) {
+    offlineMeta.offlineAgeMs = payload.offlineAgeMs;
+  }
   try {
     const result = await host.ingestFrame({
       platform: payload.platform,
@@ -325,8 +335,12 @@ export async function handleTransportInboundPayload(
       ...(payload.interactionId ? { interactionId: payload.interactionId } : {}),
       ...(payload.attachments && payload.attachments.length > 0 ? { stagedAttachments: payload.attachments } : {}),
       ...(payload.contextToken ? { contextToken: payload.contextToken } : {}),
+      ...(Object.keys(offlineMeta).length > 0 ? { metadata: offlineMeta } : {}),
     });
     resolvedScopeKey = result.scopeKey || resolvedScopeKey;
+    if (payload.platform === "feishu" && resolvedScopeKey && result.eventId) {
+      host.recordFeishuWatermark?.(payload.botId, resolvedScopeKey, result.eventId);
+    }
     if (payload.contextToken && resolvedScopeKey) {
       host.wechatContextTokens.set(resolvedScopeKey, payload.contextToken);
     }
@@ -376,7 +390,25 @@ export function normalizeInboundFrame(
     ...(resolvedSelfId ? { selfId: resolvedSelfId } : {}),
     ...(resolvedSelfUsername ? { selfUsername: resolvedSelfUsername } : {}),
   });
-  return raw ? mergeStagedAttachments(raw, req.stagedAttachments) : null;
+  if (!raw) return null;
+  const merged = mergeStagedAttachments(raw, req.stagedAttachments);
+  const reqMeta = req.metadata;
+  if (!reqMeta) return merged;
+  const extraMeta: Record<string, unknown> = {};
+  if (reqMeta.isOfflineCatchUp === true) extraMeta.isOfflineCatchUp = true;
+  if (typeof reqMeta.offlineAgeMs === "number" && Number.isFinite(reqMeta.offlineAgeMs)) {
+    extraMeta.offlineAgeMs = reqMeta.offlineAgeMs;
+  }
+  if (typeof reqMeta.maxPassiveReplyAgeMs === "number" && Number.isFinite(reqMeta.maxPassiveReplyAgeMs)) {
+    extraMeta.maxPassiveReplyAgeMs = reqMeta.maxPassiveReplyAgeMs;
+  }
+  if (reqMeta.isOfflineDigest === true) extraMeta.isOfflineDigest = true;
+  if (Object.keys(extraMeta).length === 0) return merged;
+  return {
+    ...merged,
+    ...(reqMeta.isOfflineDigest === true ? { mentioned: true } : {}),
+    metadata: { ...(merged.metadata ?? {}), ...extraMeta },
+  };
 }
 
 // ---- Fast-Path Callbacks & Inbound Frame Orchestration ----

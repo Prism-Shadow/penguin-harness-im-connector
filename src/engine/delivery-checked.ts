@@ -45,8 +45,17 @@ export const MAX_OUTBOX_ENTRIES = 500;
 export const MAX_ACTIVITY_ENTRIES = 100;
 export const MAX_DEDUPE_ENTRIES = 5_000;
 export const WATCHER_SAFETY_TTL_MS = 10 * 60_000;
+export const DEFAULT_MAX_PASSIVE_OFFLINE_REPLY_AGE_MS = 15 * 60_000;
 export const DEFAULT_WHITELIST_HINT =
   "已收到来自该聊天的新消息，出于安全默认未自动回复。请在「我的机器人与群」中为它关联对话后再开始回复。";
+
+interface OfflinePassiveDeliveryMeta {
+  isOfflineCatchUp: boolean;
+  offlineAgeMs: number;
+  maxPassiveReplyAgeMs: number;
+}
+
+const offlinePassiveMetaByDeliveryId = new Map<string, OfflinePassiveDeliveryMeta>();
 
 // ---- Shared Delivery & Receiver Port Types ----
 
@@ -292,6 +301,9 @@ export function createInboundDeliveryRecord(args: {
   eventId: string;
   accountFingerprint: string;
   replyTtlMs?: number;
+  isOfflineCatchUp?: boolean;
+  offlineAgeMs?: number;
+  maxPassiveReplyAgeMs?: number;
 }): WorldDeliveryRecord {
   const nowMs = args.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -318,9 +330,25 @@ export function createInboundDeliveryRecord(args: {
     createdAt: nowIso,
     updatedAt: nowIso,
   };
+  if (args.isOfflineCatchUp) {
+    const rawAge = Number(args.offlineAgeMs);
+    const rawMax = Number(args.maxPassiveReplyAgeMs);
+    offlinePassiveMetaByDeliveryId.set(record.id, {
+      isOfflineCatchUp: true,
+      offlineAgeMs: Number.isFinite(rawAge) && rawAge >= 0 ? rawAge : 0,
+      maxPassiveReplyAgeMs:
+        Number.isFinite(rawMax) && rawMax >= 0 ? rawMax : DEFAULT_MAX_PASSIVE_OFFLINE_REPLY_AGE_MS,
+    });
+    while (offlinePassiveMetaByDeliveryId.size > MAX_OUTBOX_ENTRIES) {
+      const oldestKey = offlinePassiveMetaByDeliveryId.keys().next().value;
+      if (oldestKey === undefined) break;
+      offlinePassiveMetaByDeliveryId.delete(oldestKey);
+    }
+  }
   args.deliveries.push(record);
   while (args.deliveries.length > MAX_OUTBOX_ENTRIES) {
-    args.deliveries.shift();
+    const removed = args.deliveries.shift();
+    if (removed) offlinePassiveMetaByDeliveryId.delete(removed.id);
   }
   return record;
 }
@@ -408,6 +436,10 @@ export function verifySendChecked(args: {
   nowMs: number;
   simulateTargetDrift?: "account" | "scope";
   checkReplyTtl?: boolean;
+  source?: "inbound_reply" | "desktop_sync";
+  isOfflineCatchUp?: boolean;
+  offlineAgeMs?: number;
+  maxPassiveReplyAgeMs?: number;
   contextLabel?: string;
 }): SendCheckedOutcome {
   const label = args.contextLabel ?? "本次投递";
@@ -430,6 +462,23 @@ export function verifySendChecked(args: {
       state: "blocked_target_changed",
       reason: `目标群聊或话题路径已漂移（scopeKey 不一致），已拦截${label}。`,
     };
+  }
+  const isPassiveInboundReply = args.source === "inbound_reply" || args.checkReplyTtl === true;
+  if (isPassiveInboundReply && args.fresh.chatKind === "group") {
+    const tracked = offlinePassiveMetaByDeliveryId.get(args.deliveryRecord.id);
+    const isOffline = args.isOfflineCatchUp ?? tracked?.isOfflineCatchUp ?? false;
+    const ageMs = args.offlineAgeMs ?? tracked?.offlineAgeMs ?? 0;
+    const maxAgeMs =
+      args.maxPassiveReplyAgeMs ??
+      tracked?.maxPassiveReplyAgeMs ??
+      DEFAULT_MAX_PASSIVE_OFFLINE_REPLY_AGE_MS;
+    if (isOffline && ageMs > maxAgeMs) {
+      return {
+        ok: false,
+        state: "reply_expired",
+        reason: `stale_offline_reply_blocked: 该群消息来自离线补拉（已滞后 ${Math.round(ageMs / 60_000)} 分钟，超过 ${Math.round(maxAgeMs / 60_000)} 分钟被动回复时效窗口），已禁止群内自动补回复。`,
+      };
+    }
   }
   if (
     args.checkReplyTtl &&

@@ -5,20 +5,22 @@
  * port construction, lifecycle, and domain logic to cohesive sibling modules under `src/engine/`.
  */
 import { randomUUID } from "node:crypto";
-import type { UpsertWorldInboundFilterInput } from "../storage/index.js";
+import type { PatchWorldGlobalSettingsInput, UpsertWorldInboundFilterInput, WorldGlobalSettings } from "../storage/index.js";
 import { buildScopeCapabilityMatrix, checkBindingCompatibility, evaluateExplain, getPlatformManifest, getScopePromptExamples, getSetupGuides, redactDiagnosticSecrets, type BindingCompatibilityInput, type BuildScopeCapabilityMatrixInput } from "../capabilities/index.js";
-import { WorldTransportSupervisor, type WorldTransportCredentials } from "../transports/index.js";
-import type { WorldAccountTestRequest, WorldActivityEntry, WorldApprovalEffect, WorldApprovalRecord, WorldBindingRecord, WorldCompatibilityResult, WorldDeliveryRecord, WorldDeliveryState, WorldDiagnosticResult, WorldExplainRequest, WorldExplainResponse, WorldHookFilterDirection, WorldHookFilterRule, WorldInboundFilterFn, WorldInboundFilterRule, WorldMemberToolPolicy, WorldOneTimeAuthSubmit, WorldOutboundFilterContext, WorldOutboundFilterDecision, WorldOutboxReceipt, WorldPendingOwnerClaim, WorldPlatform, WorldPlatformManifest, WorldPlatformSetupGuide, WorldPromptExample, WorldQuestionRecord, WorldQuestionStatus, WorldRecentSpeakerRecord, WorldRelaySessionResult, WorldRuntimeStatus, WorldScopeCapabilityItem, WorldScopeMessagesResponse, WorldSessionGranularity, WorldSessionTriggerOrigin, WorldStopTurnResult, WorldTransportStatusInfo, WorldTrustedControllerRecord, WorldTurnProgressMode } from "../shared/vocabulary.js";
+import { WorldTransportSupervisor, type WorldPlatformTransport, type WorldTransportCredentials, type WorldTransportWatermarkUpdate } from "../transports/index.js";
+import type { WorldAccountTestRequest, WorldActivityEntry, WorldApprovalEffect, WorldApprovalRecord, WorldBindingRecord, WorldCompatibilityResult, WorldDeliveryRecord, WorldDeliveryState, WorldDiagnosticResult, WorldExplainRequest, WorldExplainResponse, WorldFilterRevisionRecord, WorldFilterTestResult, WorldHookFilterDirection, WorldHookFilterRule, WorldInboundFilterFn, WorldInboundFilterRule, WorldMemberToolPolicy, WorldOfflineCatchUpMode, WorldOneTimeAuthSubmit, WorldOutboundFilterContext, WorldOutboundFilterDecision, WorldOutboxReceipt, WorldPendingOwnerClaim, WorldPlatform, WorldPlatformManifest, WorldPlatformSetupGuide, WorldPromptExample, WorldQuestionRecord, WorldQuestionStatus, WorldRecentSpeakerRecord, WorldRelaySessionResult, WorldRuntimeStatus, WorldScopeCapabilityItem, WorldScopeMessagesResponse, WorldSessionGranularity, WorldSessionTriggerOrigin, WorldStopTurnResult, WorldTransportStatusInfo, WorldTransportWatermarkRecord, WorldTrustedControllerRecord, WorldTurnProgressMode } from "../shared/vocabulary.js";
 
 // ---- Subsystem Modules (strict DAG, zero circular imports) ----
-import { getAccountTurnProgressMode, getMemberToolPolicy, grantAccountController, isTrustedController, listBotControllers, listBotRecentSpeakers, revokeAccountController, setAccountMemberToolPolicy, setAccountSecuritySettings, setAccountSessionGranularity, setAccountTurnProgressMode } from "./account-settings.js";
+import { getAccountTurnProgressMode, getMemberToolPolicy, grantAccountController, isTrustedController, listBotControllers, listBotRecentSpeakers, revokeAccountController, setAccountMemberToolPolicy, setAccountOfflineCatchUp, setAccountSecuritySettings, setAccountSessionGranularity, setAccountTurnProgressMode } from "./account-settings.js";
 import { dispatchNativeApprovalCard, executeApproval, requestCrossGroupShare, requestFileSendApproval, requestGitHubPrMerge, requestGroupReopenApproval, resolveApprovalGuarded, type TrackedApprovalCard, type WorldApprovalRequestResult, type WorldNativeApprovalCardResult, type WorldRequestCrossGroupShareOptions, type WorldRequestCrossGroupShareResult, type WorldRequestFileSendOptions, type WorldRequestGitHubPrMergeOptions, type WorldRequestGroupReopenOptions, type WorldResolveGuardedOutcome } from "./approvals.js";
 import { claimFirstOwner, getAuthStatus, listPendingOwnerClaims, OneTimeAuthTokenManager, startAuthFlow, testAccountConnection, testLiveConnection, type WorldAuthStatusResponse, type WorldClaimFirstOwnerInput, type WorldClaimFirstOwnerResult, type WorldStartAuthFlowResult } from "./auth-flows.js";
 import { manageScopeBinding, splitScopeToIndependentSession } from "./binding-manager.js";
 import { buildAccountSettingsPort, buildApprovalsPort, buildAuthVaultHost, buildAutoSessionPort, buildDeliveryPort, buildImCommandsPort, buildLifecycleHost, buildProactiveOpsPort, buildQuestionsPort, buildTransportStatusPort, buildTurnDispatcherPort, buildWorkersHost, type ControllerPortsSource } from "./controller-ports.js";
+import { captureScriptSnapshotForRule, dispatchCircuitBreakerAlert, FilterCircuitBreakerTracker, rollbackFilterRevision, syncFilterRulesFromDir, testFilterRule, type FilterCircuitBreakerTripEvent, type SyncFilterRulesFromDirOptions, type TestFilterRuleInput, type WorldFilterDirSyncResult, type WorldFilterRollbackResult } from "./filter-revisions.js";
 import { compilePersistedInboundRule, compilePersistedOutboundRule, evaluateOutboundFilterChain, PERSISTED_FILTER_PREFIX, validatePersistedFilterInput, type CompiledPersistedInboundRule, type CompiledPersistedOutboundRule, type DeferredScopeBuffer, type WorldOutboundFilterFn } from "./hook-filters.js";
 import { relaySession } from "./im-commands.js";
 import { buildRuntimeStatus, disposeControllerResources, handleTransportInboundPayload, runInboundIngest, syncDesktopOutputHooks, syncMountedReceivers } from "./lifecycle.js";
+import { runColdStartCatchUp, TransportWatermarkTracker, type OfflineCatchUpPort } from "./offline-catchup.js";
 import { callScopeAction, getScopeHistory, sendProactiveMessage } from "./proactive-ops.js";
 import { answerQuestion, askUser, listQuestions, type WorldAnswerQuestionArgs, type WorldAnswerQuestionResult, type WorldAskUserArgs, type WorldAskUserResult } from "./questions.js";
 import { BUILTIN_WORLD_PROTOCOL_MAJOR, computeAccountFingerprint, createInboundDeliveryRecord, createRotatedSession, deliverOutbound, handleTransportStatusChange, isNoReplyText, isSensitiveOrControlText, MAX_ACTIVITY_ENTRIES, MAX_DEDUPE_ENTRIES, transitionDeliveryRecord, WorldControllerError, type ActiveSessionTurn, type ActivityRecordInput, type DeliverOutboundArgs, type MountedReceiverEntry, type ObservedNativeUsage, type ScopePlatformPermissionState, type WorldActiveSessionsSummary, type WorldActivityFilter, type WorldDeliveryFilter, type WorldIngestRequest, type WorldIngestResult, type WorldLiveControllerDeps, type WorldManageBindingArgs, type WorldManageBindingResult, type WorldOutboxFilter, type WorldProactiveSendArgs, type WorldProactiveSendResult, type WorldScopeActionArgs, type WorldScopeActionResult, type WorldSessionRecord, type WorldSplitIndependentResult } from "./runtime-bridge.js";
@@ -27,7 +29,9 @@ import { getWorkerRun, handoverScope, listWorkerRuns, type WorldHandoverScopeArg
 
 // ---- Re-Exports ----
 export { buildWorldAuthChallenge, getWorldAuthChallengeKind, type WorldAuthPlatformSummary, type WorldAuthStatusResponse, type WorldClaimFirstOwnerInput, type WorldClaimFirstOwnerResult, type WorldStartAuthFlowResult } from "./auth-flows.js";
+export { captureScriptSnapshotForRule, FilterCircuitBreakerTracker, rollbackFilterRevision, syncFilterRulesFromDir, testFilterRule, type FilterCircuitBreakerTripEvent, type SyncFilterRulesFromDirOptions, type TestFilterRuleInput, type WorldFilterDirSyncResult, type WorldFilterRollbackResult } from "./filter-revisions.js";
 export { createDebounceInboundFilter, evaluateInboundFilterChain, evaluateOutboundFilterChain, executeExternalHookScript, matchesFilterScope, sanitizeFilterChildEnv, type WorldOutboundFilterFn } from "./hook-filters.js";
+export { buildOfflineDigestEnvelope, resolveOfflineCatchUpPolicy, runColdStartCatchUp, TransportWatermarkTracker, type ColdStartCatchUpSummary, type ResolvedOfflineCatchUpPolicy } from "./offline-catchup.js";
 export { extractPrUrlFromText, type WorldHandoverScopeArgs, type WorldHandoverScopeResult, type WorldWorkerRunView } from "./worktree-workers.js";
 export { isNoReplyText, isSensitiveOrControlText, WorldControllerError };
 export type { WorldApprovalRequestResult, WorldNativeApprovalCardResult, WorldRequestCrossGroupShareOptions, WorldRequestCrossGroupShareResult, WorldRequestFileSendOptions, WorldRequestGitHubPrMergeOptions, WorldRequestGroupReopenOptions, WorldResolveGuardedOutcome };
@@ -40,7 +44,10 @@ export class WorldLiveController {
   private readonly log: (line: string) => void;
   private readonly transportSupervisor: WorldTransportSupervisor;
   private readonly oneTimeAuthManager: OneTimeAuthTokenManager;
+  private readonly filterCircuitBreaker = new FilterCircuitBreakerTracker();
+  private readonly watermarkTracker: TransportWatermarkTracker;
   private readonly portsSource: ControllerPortsSource;
+  private circuitBreakerListener: ((event: FilterCircuitBreakerTripEvent) => void | Promise<void>) | null = null;
 
   private online = false;
   private startedAtMs: number | null = null;
@@ -90,6 +97,7 @@ export class WorldLiveController {
     this.now = deps.now ?? (() => Date.now());
     this.log = deps.log ?? (() => {});
     this.oneTimeAuthManager = new OneTimeAuthTokenManager(this.now);
+    this.watermarkTracker = new TransportWatermarkTracker(deps.worldState, this.now);
     this.defaultMaxConcurrentWorkers =
       typeof deps.maxConcurrentWorkers === "number" &&
       Number.isFinite(deps.maxConcurrentWorkers) &&
@@ -100,6 +108,16 @@ export class WorldLiveController {
       ...(deps.credentialStorePath ? { credentialStorePath: deps.credentialStorePath } : {}),
       ...(deps.mediaStagingDir ? { mediaStagingDir: deps.mediaStagingDir } : {}),
       shouldRetainScopeMedia: (scopeKey) => this.shouldRetainScopeMedia(scopeKey),
+      getInitialWatermarks: (platform, botId) => this.getInitialWatermarksForBot(platform, botId),
+      onWatermarkUpdate: (platform, botId, update) => {
+        this.recordBotWatermarkUpdate(platform, botId, update);
+      },
+      onColdStartCatchUp: async (args) => {
+        await runColdStartCatchUp({ port: this.buildOfflineCatchUpPort(), ...args });
+      },
+      onBeforeTransportStop: (platform, botId, transport) => {
+        this.flushTransportSnapshot(platform, botId, transport);
+      },
       onInbound: async (payload) => {
         await handleTransportInboundPayload(buildLifecycleHost(this.portsSource), payload);
       },
@@ -155,6 +173,16 @@ export class WorldLiveController {
       bumpOutbound: (at) => { this.outboundCount += 1; this.lastEventAt = at; },
       sync: () => this.sync(),
       recordActivity: (input) => this.recordActivity(input),
+      recordFeishuWatermark: (botId, scopeKey, messageId) => {
+        this.recordBotWatermarkUpdate("feishu", botId, {
+          scopeKey,
+          cursorType: "feishu_msg_id",
+          cursorValue: messageId,
+        });
+      },
+      flushWatermarks: () => {
+        this.flushTransportWatermarks();
+      },
       deliverOutbound: (args) => this.deliverOutbound(args),
       createRotatedSession: (a, t, p) => this.createRotatedSession(a, t, p),
       isTrustedController: (p, b, s) => this.isTrustedController(p, b, s),
@@ -188,6 +216,30 @@ export class WorldLiveController {
 
   getMaxConcurrentWorkers(): number {
     return this.deps.worldState.getGlobalSettings(this.defaultMaxConcurrentWorkers).maxConcurrentWorkers;
+  }
+  getGlobalSettings(): WorldGlobalSettings {
+    return this.deps.worldState.getGlobalSettings(this.defaultMaxConcurrentWorkers);
+  }
+  patchGlobalSettings(patch: PatchWorldGlobalSettingsInput): WorldGlobalSettings {
+    return this.deps.worldState.patchGlobalSettings(patch);
+  }
+  listTransportWatermarks(filter?: { accountName?: string; platform?: WorldPlatform }): WorldTransportWatermarkRecord[] {
+    this.watermarkTracker.flushAll();
+    return this.deps.worldState.listTransportWatermarks(filter);
+  }
+  flushTransportWatermarks(): number {
+    try {
+      for (const acc of this.deps.worldState.listAccounts()) {
+        const tr = this.transportSupervisor.getTransport(acc.platform, acc.botId);
+        if (tr) this.flushTransportSnapshot(acc.platform, acc.botId, tr, false);
+      }
+      return this.watermarkTracker.flushAll();
+    } catch {
+      return 0;
+    }
+  }
+  setOnCircuitBreakerTripped(listener: ((event: FilterCircuitBreakerTripEvent) => void | Promise<void>) | null): void {
+    this.circuitBreakerListener = listener;
   }
 
   // ---- Lifecycle: Start, Sync, Output Hooks, Stop ----
@@ -227,14 +279,18 @@ export class WorldLiveController {
   }
 
   stop(): void {
+    this.flushTransportWatermarks();
     disposeControllerResources(buildLifecycleHost(this.portsSource));
     void this.transportSupervisor.stopAll();
+    this.watermarkTracker.dispose();
     this.log("[world] live controller stopped");
   }
 
   async stopAsync(): Promise<void> {
+    this.flushTransportWatermarks();
     disposeControllerResources(buildLifecycleHost(this.portsSource));
     await this.transportSupervisor.stopAll();
+    this.watermarkTracker.dispose();
     this.log("[world] live controller stopped (async)");
   }
 
@@ -339,10 +395,19 @@ export class WorldLiveController {
   hydratePersistedFilters(): void {
     const nextInbound: CompiledPersistedInboundRule[] = [];
     const nextOutbound: CompiledPersistedOutboundRule[] = [];
+    const runtimeOpts = {
+      worldState: this.deps.worldState,
+      circuitBreaker: this.filterCircuitBreaker,
+      onCircuitBreakerTripped: (event: FilterCircuitBreakerTripEvent) =>
+        this.notifyCircuitBreakerTripped(event),
+    };
     for (const rule of this.deps.worldState.listHookFilters()) {
       if (!rule.enabled) continue;
-      if (rule.direction === "outbound") nextOutbound.push(compilePersistedOutboundRule(rule, this.portsSource.recordActivity));
-      else nextInbound.push(compilePersistedInboundRule(rule, this.portsSource.recordActivity));
+      if (rule.direction === "outbound") {
+        nextOutbound.push(compilePersistedOutboundRule(rule, this.portsSource.recordActivity, runtimeOpts));
+      } else {
+        nextInbound.push(compilePersistedInboundRule(rule, this.portsSource.recordActivity, runtimeOpts));
+      }
     }
     this.persistedInboundRules = nextInbound;
     this.persistedOutboundRules = nextOutbound;
@@ -365,6 +430,8 @@ export class WorldLiveController {
       throw new WorldControllerError(e.statusCode ?? 400, e.code ?? "invalid_filter_config", e.message);
     }
     const rule = this.deps.worldState.upsertInboundFilter(validated);
+    captureScriptSnapshotForRule(this.deps.worldState, rule, "rule_upsert");
+    this.filterCircuitBreaker.reset(rule.name);
     this.hydratePersistedFilters();
     const dirLabel = rule.direction === "outbound" ? "出站" : "入站";
     this.recordActivity({
@@ -382,12 +449,33 @@ export class WorldLiveController {
     const trimmed = name.trim();
     if (!trimmed) return false;
     const deleted = this.deps.worldState.deleteInboundFilter(trimmed);
+    this.filterCircuitBreaker.reset(trimmed);
     this.hydratePersistedFilters();
     if (deleted) this.recordActivity({ kind: "action", status: "ok", summary: `已移除持久化过滤器「${trimmed}」` });
     return deleted;
   }
   deletePersistedInboundFilter(name: string): boolean {
     return this.deletePersistedFilter(name);
+  }
+  testFilterRule(ruleName: string, input: TestFilterRuleInput = {}): Promise<WorldFilterTestResult> {
+    return testFilterRule({ worldState: this.deps.worldState, messagingHistory: this.deps.messagingHistory }, ruleName, input);
+  }
+  listFilterRevisions(ruleName: string, limit?: number): WorldFilterRevisionRecord[] {
+    return this.deps.worldState.listFilterRevisions(ruleName, limit);
+  }
+  rollbackFilterRevision(ruleName: string, revision: number): WorldFilterRollbackResult {
+    return rollbackFilterRevision(
+      { worldState: this.deps.worldState, circuitBreaker: this.filterCircuitBreaker, rehydrateFilters: () => this.hydratePersistedFilters(), reportActivity: this.portsSource.recordActivity },
+      ruleName,
+      revision,
+    );
+  }
+  syncFilterRulesFromDir(dirPath: string, opts: SyncFilterRulesFromDirOptions = {}): Promise<WorldFilterDirSyncResult> {
+    return syncFilterRulesFromDir(
+      { worldState: this.deps.worldState, upsertFilter: (input) => this.upsertPersistedFilter(input), reportActivity: this.portsSource.recordActivity },
+      dirPath,
+      opts,
+    );
   }
   async evaluateOutboundFilters(
     ctx: WorldOutboundFilterContext,
@@ -440,6 +528,9 @@ export class WorldLiveController {
   }
   setAccountSessionGranularity(accountName: string, granularity: WorldSessionGranularity) {
     return setAccountSessionGranularity(buildAccountSettingsPort(this.portsSource), accountName, granularity);
+  }
+  setAccountOfflineCatchUp(accountName: string, mode: WorldOfflineCatchUpMode) {
+    return setAccountOfflineCatchUp(buildAccountSettingsPort(this.portsSource), accountName, mode);
   }
   recordToolGuardBlock(input: { platform?: WorldPlatform; scopeKey?: string; chatLabel?: string; sessionId?: string; toolName: string; policy: WorldMemberToolPolicy; senderLabel?: string; senderId?: string }): void {
     const who = input.senderLabel || input.senderId || "未授权群成员";
@@ -646,6 +737,9 @@ export class WorldLiveController {
     return computeAccountFingerprint(this.deps.worldState, this.mounted, binding);
   }
   private createDeliveryRecord(binding: WorldBindingRecord, eventId: string, req: WorldIngestRequest): WorldDeliveryRecord {
+    const m = req.metadata;
+    const offlineAgeMs = typeof m?.offlineAgeMs === "number" && Number.isFinite(m.offlineAgeMs) ? m.offlineAgeMs : undefined;
+    const maxAgeMs = typeof m?.maxPassiveReplyAgeMs === "number" && Number.isFinite(m.maxPassiveReplyAgeMs) ? m.maxPassiveReplyAgeMs : undefined;
     return createInboundDeliveryRecord({
       deliveries: this.deliveries,
       now: this.now,
@@ -653,6 +747,44 @@ export class WorldLiveController {
       eventId,
       accountFingerprint: this.computeAccountFingerprint(binding),
       ...(req.replyTtlMs !== undefined ? { replyTtlMs: req.replyTtlMs } : {}),
+      ...(m?.isOfflineCatchUp === true ? { isOfflineCatchUp: true } : {}),
+      ...(offlineAgeMs !== undefined ? { offlineAgeMs } : {}),
+      ...(maxAgeMs !== undefined ? { maxPassiveReplyAgeMs: maxAgeMs } : {}),
+    });
+  }
+  private resolveAccountNameForBot(platform: WorldPlatform, botId: string): string {
+    return this.deps.worldState.listAccounts().find((a) => a.platform === platform && a.botId === botId)?.name ?? `${platform}:${botId}`;
+  }
+  private getInitialWatermarksForBot(platform: WorldPlatform, botId: string): WorldTransportWatermarkRecord[] {
+    return this.deps.worldState.listTransportWatermarks({ accountName: this.resolveAccountNameForBot(platform, botId), platform });
+  }
+  private recordBotWatermarkUpdate(platform: WorldPlatform, botId: string, update: WorldTransportWatermarkUpdate): void {
+    this.watermarkTracker.enqueue({ accountName: this.resolveAccountNameForBot(platform, botId), platform, ...update });
+  }
+  private flushTransportSnapshot(platform: WorldPlatform, botId: string, transport: WorldPlatformTransport, immediate = true): void {
+    this.watermarkTracker.recordSnapshots(this.resolveAccountNameForBot(platform, botId), platform, transport.getWatermarkSnapshot?.(), immediate);
+  }
+  private buildOfflineCatchUpPort(): OfflineCatchUpPort {
+    return {
+      worldState: this.deps.worldState,
+      messagingHistory: this.deps.messagingHistory,
+      watermarkTracker: this.watermarkTracker,
+      now: this.now,
+      log: this.log,
+      recordActivity: (input) => this.recordActivity(input),
+      rememberEvent: (sk, eid) => this.rememberEvent(sk, eid),
+      ingestFrame: (req) => this.ingestFrame(req),
+      sendProactiveMessage: (args) => this.sendProactiveMessage(args),
+    };
+  }
+  private notifyCircuitBreakerTripped(event: FilterCircuitBreakerTripEvent): Promise<void> {
+    const depsListener = (this.deps as { onCircuitBreakerTripped?: (e: FilterCircuitBreakerTripEvent) => void | Promise<void> }).onCircuitBreakerTripped;
+    return dispatchCircuitBreakerAlert({
+      event,
+      listeners: [this.circuitBreakerListener, depsListener],
+      worldState: this.deps.worldState,
+      hasBotControllers: (p, b) => this.listBotControllers(p, b).length > 0,
+      sendProactive: (scopeKey, text) => this.sendProactiveMessage({ scopeKey, text }),
     });
   }
   private transitionDelivery(record: WorldDeliveryRecord, state: WorldDeliveryState, reason: string, extra?: { receiptId?: string; chatLabel?: string }): void {

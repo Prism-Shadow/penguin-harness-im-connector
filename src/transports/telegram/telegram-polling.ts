@@ -16,7 +16,9 @@ import {
   sanitizeErrorText,
   sleepAbortable,
   type WorldTransportCallbacks,
+  type WorldTransportInboundPayload,
   type WorldTransportMediaStager,
+  type WorldTransportWatermarkUpdate,
 } from "../types.js";
 
 const MAX_QUOTED_TEXT_CHARS = 400;
@@ -47,6 +49,8 @@ export interface TelegramPollingHost {
   readonly callbacks: WorldTransportCallbacks;
   readonly mediaStager?: WorldTransportMediaStager;
   readonly topicNameCache: Map<string, string>;
+  readonly initialOffset?: number;
+  onWatermarkUpdate?(update: WorldTransportWatermarkUpdate): void;
   getSelfId(): string | null;
   getStatus(): WorldTransportStatusInfo;
   setStatus(patch: Partial<WorldTransportStatusInfo>): void;
@@ -112,10 +116,114 @@ export class TelegramPollingController {
   private pollLoopPromise: Promise<void> | null = null;
   private nextOffset: number | undefined;
 
-  constructor(private readonly host: TelegramPollingHost) {}
+  constructor(private readonly host: TelegramPollingHost) {
+    if (
+      typeof host.initialOffset === "number" &&
+      Number.isFinite(host.initialOffset) &&
+      host.initialOffset > 0
+    ) {
+      this.nextOffset = Math.floor(host.initialOffset);
+    }
+  }
 
   getNextOffset(): number | undefined {
     return this.nextOffset;
+  }
+
+  getLastUpdateId(): number | undefined {
+    return this.nextOffset !== undefined && this.nextOffset > 0 ? this.nextOffset - 1 : undefined;
+  }
+
+  private emitOffsetWatermark(): void {
+    const lastId = this.getLastUpdateId();
+    if (lastId === undefined) return;
+    this.host.onWatermarkUpdate?.({
+      scopeKey: "*",
+      cursorType: "telegram_update_id",
+      cursorValue: String(lastId),
+    });
+  }
+
+  private buildCatchUpPayload(
+    item: Record<string, unknown>,
+    fallbackAgeMs: number,
+  ): WorldTransportInboundPayload | null {
+    if (isRecord(item.message)) {
+      const message = item.message;
+      const from = isRecord(message.from) ? message.from : {};
+      const fromId = from.id != null ? String(from.id) : "";
+      const selfId = this.host.getSelfId();
+      if (from.is_bot === true || (selfId !== null && fromId === selfId)) return null;
+      const { chatId, threadId, scopeKey } = this.resolveMessageScope(message);
+      const topicName = this.extractAndCacheTopicName(chatId, threadId, message);
+      const quotedMessage = extractTelegramQuotedMessage(message);
+      const msgDateSec = typeof message.date === "number" && Number.isFinite(message.date) ? message.date : null;
+      const offlineAgeMs = msgDateSec !== null ? Math.max(0, Date.now() - msgDateSec * 1000) : fallbackAgeMs;
+      const enrichedUpdate: Record<string, unknown> = {
+        ...item,
+        ...(topicName ? { message: { ...message, _world_topic_name: topicName } } : {}),
+        ...(quotedMessage ? { quotedMessage } : {}),
+      };
+      return {
+        platform: "telegram",
+        botId: this.host.botId,
+        scopeKey,
+        frame: enrichedUpdate,
+        ...(quotedMessage ? { quotedMessage } : {}),
+        isOfflineCatchUp: true,
+        offlineAgeMs,
+      };
+    }
+    return null;
+  }
+
+  /**
+   * Drains pending `getUpdates` (`timeout: 0`, up to `maxUpdates`) into a catch-up batch
+   * BEFORE live polling begins, advancing `nextOffset` and emitting the updated watermark.
+   */
+  async drainPendingUpdates(opts?: {
+    maxUpdates?: number;
+    offlineDurationMs?: number;
+    signal?: AbortSignal;
+  }): Promise<WorldTransportInboundPayload[]> {
+    const maxUpdates = Math.max(1, Math.min(100, Math.floor(opts?.maxUpdates ?? 100)));
+    const fallbackAgeMs = Math.max(0, opts?.offlineDurationMs ?? 0);
+    const collected: WorldTransportInboundPayload[] = [];
+    let drainedCount = 0;
+
+    while (drainedCount < maxUpdates) {
+      const remaining = maxUpdates - drainedCount;
+      const res = await this.host.callMethod<unknown[]>(
+        "getUpdates",
+        {
+          timeout: 0,
+          limit: remaining,
+          allowed_updates: ["message", "callback_query"],
+          ...(this.nextOffset !== undefined ? { offset: this.nextOffset } : {}),
+        },
+        { signal: opts?.signal, timeoutMs: 10_000 },
+      );
+      if (!res.ok) break;
+      const updates = Array.isArray(res.result) ? res.result : [];
+      if (updates.length === 0) break;
+
+      for (const item of updates) {
+        if (!isRecord(item)) continue;
+        const updateId = typeof item.update_id === "number" ? item.update_id : undefined;
+        if (updateId !== undefined) {
+          this.nextOffset =
+            this.nextOffset === undefined ? updateId + 1 : Math.max(this.nextOffset, updateId + 1);
+        }
+        const payload = this.buildCatchUpPayload(item, fallbackAgeMs);
+        if (payload) collected.push(payload);
+        drainedCount += 1;
+        if (drainedCount >= maxUpdates) break;
+      }
+      if (updates.length < remaining) break;
+    }
+
+    this.emitOffsetWatermark();
+    return collected;
   }
 
   isStopped(): boolean {
@@ -195,6 +303,9 @@ export class TelegramPollingController {
         const updates = Array.isArray(res.result) ? res.result : [];
         for (const item of updates) {
           await this.processUpdateItem(item);
+        }
+        if (updates.length > 0) {
+          this.emitOffsetWatermark();
         }
 
         if (updates.length === 0) {

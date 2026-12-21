@@ -20,11 +20,14 @@ import {
   sleepAbortable,
   type WorldPlatformTransport,
   type WorldTransportActionResult,
+  type WorldTransportCatchUpInput,
   type WorldTransportHistoryResult,
+  type WorldTransportInboundPayload,
   type WorldTransportOptions,
   type WorldTransportOutboundRequest,
   type WorldTransportOutboundResult,
   type WorldTransportProbeResult,
+  type WorldTransportWatermarkUpdate,
 } from "../types.js";
 import {
   GitHubAuthClient,
@@ -45,6 +48,7 @@ import {
   type GitHubDiscussionsContext,
 } from "./github-discussions.js";
 import {
+  collectRepoCatchUpOnce,
   pollRepoOnce,
   seedBaselineForRepo,
   type GitHubPollerContext,
@@ -134,6 +138,9 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
   private pollAbort: AbortController | null = null;
   private pollLoopPromise: Promise<void> | null = null;
   private status: WorldTransportStatusInfo;
+  private readonly hasInitialWatermark: boolean;
+  private hydratedSinceIso: string | null = null;
+  private baselineHandled = false;
 
   constructor(private readonly opts: WorldTransportOptions) {
     this.botId = opts.botId;
@@ -155,6 +162,16 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
     this.reconnectBaseMs = opts.endpoints?.reconnectBaseMs ?? 500;
     this.reconnectMaxMs = opts.endpoints?.reconnectMaxMs ?? 30_000;
 
+    const wm = opts.initialWatermark;
+    this.hasInitialWatermark = Boolean(wm && wm.cursorType === "github_since_iso" && wm.cursorValue.trim());
+    if (this.hasInitialWatermark && wm) {
+      this.hydratedSinceIso = wm.cursorValue.trim();
+      for (const repo of this.configuredRepos) {
+        this.lastPollSinceByRepo.set(repo, this.hydratedSinceIso);
+      }
+      this.hydrateSeenIds(wm.seenIds);
+    }
+
     this.status = {
       platform: "github",
       botId: this.botId,
@@ -164,6 +181,89 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
       reconnectAttempts: 0,
       apiBaseUrl: this.apiBaseUrl,
     };
+  }
+
+  private hydrateSeenIds(seenIds: readonly string[]): void {
+    for (const raw of seenIds) {
+      const id = raw.trim();
+      if (!id) continue;
+      if (id.startsWith("c:")) {
+        this.seenCommentIds.add(id.slice(2));
+      } else if (id.startsWith("i:")) {
+        this.seenIssueIds.add(id.slice(2));
+      } else if (id.startsWith("r:")) {
+        this.seenReviewCommentIds.add(id.slice(2));
+      } else {
+        this.seenCommentIds.add(id);
+        this.seenIssueIds.add(id);
+        this.seenReviewCommentIds.add(id);
+      }
+    }
+  }
+
+  private collectTaggedSeenIds(): string[] {
+    const out: string[] = [];
+    for (const id of [...this.seenCommentIds].slice(-80)) out.push(`c:${id}`);
+    for (const id of [...this.seenIssueIds].slice(-60)) out.push(`i:${id}`);
+    for (const id of [...this.seenReviewCommentIds].slice(-60)) out.push(`r:${id}`);
+    return out.slice(-200);
+  }
+
+  getWatermarkSnapshot(): WorldTransportWatermarkUpdate | null {
+    const timestamps = [...this.lastPollSinceByRepo.values()].filter(Boolean).sort();
+    const cursorValue = timestamps[timestamps.length - 1] ?? this.hydratedSinceIso;
+    if (!cursorValue) return null;
+    return {
+      scopeKey: "*",
+      cursorType: "github_since_iso",
+      cursorValue,
+      seenIds: this.collectTaggedSeenIds(),
+    };
+  }
+
+  private emitWatermark(): void {
+    const snap = this.getWatermarkSnapshot();
+    if (snap) this.opts.onWatermarkUpdate?.(snap);
+  }
+
+  async fetchOfflineCatchUp(
+    input: WorldTransportCatchUpInput,
+  ): Promise<WorldTransportInboundPayload[]> {
+    const wm = input.watermarks.find((w) => w.cursorType === "github_since_iso");
+    const sinceIso = wm?.cursorValue.trim() || this.hydratedSinceIso;
+    if (!sinceIso) return [];
+    if (wm) this.hydrateSeenIds(wm.seenIds);
+
+    const abort = new AbortController();
+    try {
+      if (this.auth.isAppAuthMode()) {
+        const jwt = await this.auth.createAppJwt();
+        await this.auth.fetchAppIdentity(jwt, abort.signal).catch(() => {});
+        await this.auth.getAuthToken(false, abort.signal);
+      }
+      if (this.watchedRepos.length === 0) {
+        this.watchedRepos = await this.discoverWatchedRepos(abort.signal);
+      }
+      const pollerCtx = this.getPollerContext();
+      const collected: WorldTransportInboundPayload[] = [];
+      for (const repoFull of this.watchedRepos) {
+        this.lastPollSinceByRepo.set(repoFull, sinceIso);
+        const batch = await collectRepoCatchUpOnce(
+          pollerCtx,
+          repoFull,
+          sinceIso,
+          input.offlineDurationMs,
+          abort.signal,
+        );
+        collected.push(...batch);
+        this.lastPollSinceByRepo.set(repoFull, new Date().toISOString());
+      }
+      this.baselineHandled = true;
+      this.emitWatermark();
+      return collected;
+    } catch {
+      return [];
+    }
   }
 
   getStatus(): WorldTransportStatusInfo {
@@ -257,6 +357,28 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
     }
   }
 
+  private async initBaselineIfNeeded(
+    pollerCtx: GitHubPollerContext,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (this.baselineHandled) return;
+    if (this.hasInitialWatermark && this.hydratedSinceIso) {
+      for (const repoFull of this.watchedRepos) {
+        if (!this.lastPollSinceByRepo.has(repoFull)) {
+          this.lastPollSinceByRepo.set(repoFull, this.hydratedSinceIso);
+        }
+      }
+      this.baselineHandled = true;
+      return;
+    }
+    for (const repoFull of this.watchedRepos) {
+      if (this.stopped || signal.aborted) return;
+      await seedBaselineForRepo(pollerCtx, repoFull, signal);
+    }
+    this.emitWatermark();
+    this.baselineHandled = true;
+  }
+
   async start(): Promise<void> {
     if (!this.stopped) return;
     this.stopped = false;
@@ -278,11 +400,11 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
       }
 
       const pollerCtx = this.getPollerContext();
-      this.watchedRepos = await this.discoverWatchedRepos(signal);
-      for (const repoFull of this.watchedRepos) {
-        if (this.stopped || signal.aborted) return;
-        await seedBaselineForRepo(pollerCtx, repoFull, signal);
+      if (this.watchedRepos.length === 0) {
+        this.watchedRepos = await this.discoverWatchedRepos(signal);
       }
+      await this.initBaselineIfNeeded(pollerCtx, signal);
+      if (this.stopped || signal.aborted) return;
 
       this.setStatus({
         state: "connected",
@@ -312,6 +434,7 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
       await this.pollLoopPromise.catch(() => {});
       this.pollLoopPromise = null;
     }
+    this.emitWatermark();
     this.setStatus({ state: "disconnected" });
   }
 
@@ -319,15 +442,22 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
     const pollerCtx = this.getPollerContext();
     if (this.watchedRepos.length === 0) {
       this.watchedRepos = await this.discoverWatchedRepos(signal);
-      for (const repoFull of this.watchedRepos) {
-        if (this.stopped || signal.aborted) return;
-        await seedBaselineForRepo(pollerCtx, repoFull, signal);
+      if (!this.hasInitialWatermark && !this.baselineHandled) {
+        for (const repoFull of this.watchedRepos) {
+          if (this.stopped || signal.aborted) return;
+          await seedBaselineForRepo(pollerCtx, repoFull, signal);
+        }
+        this.baselineHandled = true;
       }
     }
 
     for (const repoFull of this.watchedRepos) {
       if (this.stopped || signal.aborted) return;
       await pollRepoOnce(pollerCtx, repoFull, signal);
+      this.lastPollSinceByRepo.set(repoFull, new Date().toISOString());
+    }
+    if (this.watchedRepos.length > 0) {
+      this.emitWatermark();
     }
 
     if (this.status.state !== "connected" || this.status.reconnectAttempts > 0) {

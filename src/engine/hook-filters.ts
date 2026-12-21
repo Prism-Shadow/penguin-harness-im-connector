@@ -7,7 +7,7 @@
  * - Ordered pipeline evaluation: programmatic filters -> wildcard/scope rules -> binding-attached rules
  * - Re-exports low-level executor & debounce primitives from `./hook-filter-exec.js`
  */
-import type { UpsertWorldInboundFilterInput } from "../storage/index.js";
+import type { UpsertWorldInboundFilterInput, WorldState } from "../storage/index.js";
 import {
   normalizeWorldHookFilterDirection,
   normalizeWorldHookFilterOnError,
@@ -23,6 +23,11 @@ import {
   type WorldSenderTrustTier,
 } from "../shared/vocabulary.js";
 import {
+  captureScriptSnapshotForRule,
+  type FilterCircuitBreakerTracker,
+  type FilterCircuitBreakerTripEvent,
+} from "./filter-revisions.js";
+import {
   asNonEmpty,
   createDebounceInboundFilter,
   executeExternalHookScript,
@@ -35,6 +40,12 @@ import {
 } from "./hook-filter-exec.js";
 
 export * from "./hook-filter-exec.js";
+
+export interface CompileFilterRuntimeOptions {
+  worldState?: WorldState;
+  circuitBreaker?: FilterCircuitBreakerTracker;
+  onCircuitBreakerTripped?: (event: FilterCircuitBreakerTripEvent) => void | Promise<void>;
+}
 
 /**
  * Matches a persisted HookFilter rule's `scopeKey` pattern against an event `scopeKey`.
@@ -127,6 +138,7 @@ export function validatePersistedFilterInput(
 export function compilePersistedInboundRule(
   rule: WorldHookFilterRule,
   reportActivity?: HookFilterActivityReporter,
+  runtimeOpts?: CompileFilterRuntimeOptions,
 ): CompiledPersistedInboundRule {
   if (rule.kind === "debounce") {
     const rawWindow = Number(rule.config.windowMs);
@@ -153,6 +165,9 @@ export function compilePersistedInboundRule(
       const command = asNonEmpty(rule.config.command);
       if (!command) {
         return { action: fallbackAction, reason: `inbound_filter_missing_command:${rule.name}` };
+      }
+      if (runtimeOpts?.worldState) {
+        captureScriptSnapshotForRule(runtimeOpts.worldState, rule, "auto_pre_exec");
       }
       const rawArgs = Array.isArray(rule.config.args) ? rule.config.args : [];
       const args = rawArgs.map((item) => String(item));
@@ -190,6 +205,16 @@ export function compilePersistedInboundRule(
               : `入站命令过滤器「${rule.name}」执行异常，按默认 fail-closed 策略丢弃`,
           detail: res.detail.slice(0, 300),
         });
+        if (runtimeOpts?.worldState && runtimeOpts.circuitBreaker) {
+          runtimeOpts.circuitBreaker.recordFailure({
+            worldState: runtimeOpts.worldState,
+            rule,
+            errorCode: res.errorCode,
+            detail: res.detail,
+            reportActivity,
+            onTripped: runtimeOpts.onCircuitBreakerTripped,
+          });
+        }
         return {
           action: fallbackAction,
           reason:
@@ -213,6 +238,16 @@ export function compilePersistedInboundRule(
               : `入站命令过滤器「${rule.name}」返回无效决策，按默认 fail-closed 策略丢弃`,
           detail: "invalid_inbound_decision_action",
         });
+        if (runtimeOpts?.worldState && runtimeOpts.circuitBreaker) {
+          runtimeOpts.circuitBreaker.recordFailure({
+            worldState: runtimeOpts.worldState,
+            rule,
+            errorCode: "invalid_json",
+            detail: "invalid_inbound_decision_action",
+            reportActivity,
+            onTripped: runtimeOpts.onCircuitBreakerTripped,
+          });
+        }
         return {
           action: fallbackAction,
           reason:
@@ -221,6 +256,7 @@ export function compilePersistedInboundRule(
               : `inbound_filter_invalid_decision:${rule.name}`,
         };
       }
+      runtimeOpts?.circuitBreaker?.recordSuccess(rule.name);
       return decision;
     },
   };
@@ -229,6 +265,7 @@ export function compilePersistedInboundRule(
 export function compilePersistedOutboundRule(
   rule: WorldHookFilterRule,
   reportActivity?: HookFilterActivityReporter,
+  runtimeOpts?: CompileFilterRuntimeOptions,
 ): CompiledPersistedOutboundRule {
   // STRICT fail-closed: only sends on error if `onError === "send"` was explicitly opted in.
   const onError = normalizeWorldHookFilterOnError(rule.onError, "outbound");
@@ -240,6 +277,9 @@ export function compilePersistedOutboundRule(
       const command = asNonEmpty(rule.config.command);
       if (!command) {
         return { action: fallbackAction, reason: `outbound_filter_missing_command:${rule.name}` };
+      }
+      if (runtimeOpts?.worldState) {
+        captureScriptSnapshotForRule(runtimeOpts.worldState, rule, "auto_pre_exec");
       }
       const rawArgs = Array.isArray(rule.config.args) ? rule.config.args : [];
       const args = rawArgs.map((item) => String(item));
@@ -267,6 +307,16 @@ export function compilePersistedOutboundRule(
               : `出站命令过滤器「${rule.name}」执行异常，已按 fail-closed 严格拦截外发`,
           detail: res.detail.slice(0, 300),
         });
+        if (runtimeOpts?.worldState && runtimeOpts.circuitBreaker) {
+          runtimeOpts.circuitBreaker.recordFailure({
+            worldState: runtimeOpts.worldState,
+            rule,
+            errorCode: res.errorCode,
+            detail: res.detail,
+            reportActivity,
+            onTripped: runtimeOpts.onCircuitBreakerTripped,
+          });
+        }
         return {
           action: fallbackAction,
           reason:
@@ -290,6 +340,16 @@ export function compilePersistedOutboundRule(
               : `出站命令过滤器「${rule.name}」返回无效决策，已按 fail-closed 严格拦截外发`,
           detail: "invalid_outbound_decision_action",
         });
+        if (runtimeOpts?.worldState && runtimeOpts.circuitBreaker) {
+          runtimeOpts.circuitBreaker.recordFailure({
+            worldState: runtimeOpts.worldState,
+            rule,
+            errorCode: "invalid_json",
+            detail: "invalid_outbound_decision_action",
+            reportActivity,
+            onTripped: runtimeOpts.onCircuitBreakerTripped,
+          });
+        }
         return {
           action: fallbackAction,
           reason:
@@ -298,6 +358,7 @@ export function compilePersistedOutboundRule(
               : `outbound_filter_invalid_decision:${rule.name}`,
         };
       }
+      runtimeOpts?.circuitBreaker?.recordSuccess(rule.name);
       return decision;
     },
   };

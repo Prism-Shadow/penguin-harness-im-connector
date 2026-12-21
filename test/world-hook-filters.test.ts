@@ -31,6 +31,15 @@ import {
   type WorldInboundFilterContext,
   type WorldOutboundFilterContext,
 } from "../src/engine/hook-filters.js";
+import {
+  captureScriptSnapshotForRule,
+  FilterCircuitBreakerTracker,
+  rollbackFilterRevision,
+  syncFilterRulesFromDir,
+  testFilterRule,
+  type FilterCircuitBreakerTripEvent,
+} from "../src/engine/filter-revisions.js";
+import { MessagingHistoryRepo, openWorldDb, WorldStateRepo } from "../src/storage/index.js";
 
 const tempDirs: string[] = [];
 
@@ -652,5 +661,259 @@ describe("world/hook-filters symmetric inbound & outbound filter engine", () => 
     });
     expect(outShortOrder).toEqual(["wildcard_drop"]);
     expect(outDropped).toEqual({ action: "drop", reason: "draft_stopped" });
+  });
+
+  it("8. Local-first zero-Git filter revision auto-capture & SHA-256 deduplication on manual disk edits", async () => {
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), "world-filter-rev-db-"));
+    tempDirs.push(dbDir);
+    const handle = openWorldDb({ dataRoot: dbDir, skipMigration: true });
+    try {
+      const state = new WorldStateRepo(handle.db);
+      const scriptPath = makeTempScript(
+        "local-filter.mjs",
+        `import fs from "node:fs"; fs.readFileSync(0, "utf8"); process.stdout.write(JSON.stringify({ action: "dispatch", reason: "v1" }));`,
+      );
+      const rule = state.upsertInboundFilter({
+        name: "local-rev-rule",
+        scopeKey: "*",
+        direction: "inbound",
+        kind: "command",
+        config: { command: process.execPath, args: [scriptPath], timeoutMs: 3000 },
+        enabled: true,
+      });
+
+      const rev1 = captureScriptSnapshotForRule(state, rule, "initial_upsert");
+      expect(rev1?.revision).toBe(1);
+      expect(rev1?.status).toBe("active");
+
+      // Repeated capture with unchanged file is deduplicated by SHA-256
+      const rev1Dup = captureScriptSnapshotForRule(state, rule, "noop");
+      expect(rev1Dup?.revision).toBe(1);
+      expect(state.listFilterRevisions("local-rev-rule")).toHaveLength(1);
+
+      // Simulate user editing the .mjs file directly on disk (ZERO Git!)
+      fs.writeFileSync(
+        scriptPath,
+        `import fs from "node:fs"; fs.readFileSync(0, "utf8"); process.stdout.write(JSON.stringify({ action: "dispatch", reason: "v2_edited" }));`,
+        "utf8",
+      );
+
+      // Executing the compiled rule automatically detects the new SHA-256 and records rev #2!
+      const compiled = compilePersistedInboundRule(rule, undefined, { worldState: state });
+      const dec = await compiled.fn(makeInboundCtx());
+      expect(dec).toEqual({ action: "dispatch", reason: "v2_edited" });
+
+      const revisions = state.listFilterRevisions("local-rev-rule");
+      expect(revisions).toHaveLength(2);
+      expect(revisions[0]!.revision).toBe(2);
+      expect(revisions[0]!.status).toBe("active");
+      expect(revisions[1]!.revision).toBe(1);
+      expect(revisions[1]!.status).toBe("history");
+    } finally {
+      handle.close();
+    }
+  });
+
+  it("9. Dry-run sandbox testing (`testFilterRule`) with custom sample AND real MessagingHistory eventId", async () => {
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), "world-filter-dryrun-db-"));
+    tempDirs.push(dbDir);
+    const handle = openWorldDb({ dataRoot: dbDir, skipMigration: true });
+    try {
+      const state = new WorldStateRepo(handle.db);
+      const history = new MessagingHistoryRepo(handle.db);
+      const scopeKey = "telegram/tg-main/group/-100999";
+      history.setPolicy(scopeKey, { retain: true });
+      history.append({
+        scopeKey,
+        eventId: "hist-ev-42",
+        platform: "telegram",
+        senderId: "u-alice",
+        senderLabel: "Alice",
+        direction: "inbound",
+        body: "紧急报警：磁盘已满",
+        createdAtMs: Date.now() - 5_000,
+      });
+
+      const scriptPath = makeTempScript(
+        "alert-filter.mjs",
+        `
+        import fs from "node:fs";
+        const evt = JSON.parse(fs.readFileSync(0, "utf8"));
+        if (String(evt.text ?? "").includes("紧急报警")) {
+          process.stdout.write(JSON.stringify({ action: "dispatch", textOverride: "[URGENT] " + evt.text, reason: "urgent_hit" }));
+        } else {
+          process.stdout.write(JSON.stringify({ action: "drop", reason: "non_urgent" }));
+        }
+        `,
+      );
+
+      state.upsertInboundFilter({
+        name: "urgent-only",
+        scopeKey: "telegram/*",
+        direction: "inbound",
+        kind: "command",
+        config: { command: process.execPath, args: [scriptPath], timeoutMs: 3000 },
+      });
+
+      // Dry-run against real persisted history message by eventId
+      const histRes = await testFilterRule({ worldState: state, messagingHistory: history }, "urgent-only", {
+        eventId: "hist-ev-42",
+      });
+      expect(histRes.ok).toBe(true);
+      expect(histRes.direction).toBe("inbound");
+      expect(histRes.decision).toEqual({
+        action: "dispatch",
+        textOverride: "[URGENT] 紧急报警：磁盘已满",
+        reason: "urgent_hit",
+      });
+      expect(histRes.durationMs).toBeGreaterThanOrEqual(0);
+
+      // Dry-run with custom sample payload
+      const sampleRes = await testFilterRule({ worldState: state, messagingHistory: history }, "urgent-only", {
+        sample: { text: "普通闲聊消息", mentioned: false },
+      });
+      expect(sampleRes.ok).toBe(true);
+      expect(sampleRes.decision).toEqual({ action: "drop", reason: "non_urgent" });
+    } finally {
+      handle.close();
+    }
+  });
+
+  it("10. Manual `rollbackFilterRevision` & 3-strike consecutive error auto-circuit-breaker rollback with `tripped` status", async () => {
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), "world-filter-cb-db-"));
+    tempDirs.push(dbDir);
+    const handle = openWorldDb({ dataRoot: dbDir, skipMigration: true });
+    try {
+      const state = new WorldStateRepo(handle.db);
+      const breaker = new FilterCircuitBreakerTracker();
+      const trippedEvents: FilterCircuitBreakerTripEvent[] = [];
+      const activities: Array<{ status: string; summary: string }> = [];
+
+      const v1Code = `import fs from "node:fs"; fs.readFileSync(0, "utf8"); process.stdout.write(JSON.stringify({ action: "dispatch", reason: "healthy_v1" }));`;
+      const brokenV2Code = `process.stderr.write("fatal_bug_in_v2"); process.exit(1);`;
+      const scriptPath = makeTempScript("cb-rule.mjs", v1Code);
+
+      const rule = state.upsertInboundFilter({
+        name: "cb-rule",
+        scopeKey: "*",
+        direction: "inbound",
+        kind: "command",
+        config: { command: process.execPath, args: [scriptPath], timeoutMs: 2000 },
+        enabled: true,
+      });
+      captureScriptSnapshotForRule(state, rule, "v1_healthy");
+
+      const compiled = compilePersistedInboundRule(
+        rule,
+        (a) => activities.push({ status: a.status, summary: a.summary }),
+        {
+          worldState: state,
+          circuitBreaker: breaker,
+          onCircuitBreakerTripped: (e) => {
+            trippedEvents.push(e);
+          },
+        },
+      );
+
+      // Healthy rev #1 succeeds
+      expect(await compiled.fn(makeInboundCtx())).toEqual({ action: "dispatch", reason: "healthy_v1" });
+      expect(breaker.getErrorCount("cb-rule")).toBe(0);
+
+      // User breaks script on disk -> rev #2 auto-captured before execution
+      fs.writeFileSync(scriptPath, brokenV2Code, "utf8");
+
+      // Strike 1 & Strike 2: fail-closed drop, NOT tripped yet
+      const s1 = await compiled.fn(makeInboundCtx());
+      expect(s1.action).toBe("drop");
+      expect(breaker.getErrorCount("cb-rule")).toBe(1);
+      expect(trippedEvents).toHaveLength(0);
+
+      const s2 = await compiled.fn(makeInboundCtx());
+      expect(s2.action).toBe("drop");
+      expect(breaker.getErrorCount("cb-rule")).toBe(2);
+      expect(trippedEvents).toHaveLength(0);
+
+      // Strike 3: triggers circuit breaker -> rev #2 marked "tripped", rev #1 atomically restored on disk & marked "active"!
+      const s3 = await compiled.fn(makeInboundCtx());
+      expect(s3.action).toBe("drop");
+      expect(breaker.getErrorCount("cb-rule")).toBe(0);
+      expect(trippedEvents).toHaveLength(1);
+      expect(trippedEvents[0]!.rolledBack).toBe(true);
+      expect(trippedEvents[0]!.trippedRevision).toBe(2);
+      expect(trippedEvents[0]!.restoredRevision).toBe(1);
+      expect(state.getFilterRevision("cb-rule", 2)?.status).toBe("tripped");
+      expect(state.getFilterRevision("cb-rule", 1)?.status).toBe("active");
+      expect(fs.readFileSync(scriptPath, "utf8")).toBe(v1Code);
+      expect(activities.some((a) => a.status === "warning" && a.summary.includes("熔断"))).toBe(true);
+
+      // 4th execution succeeds cleanly with restored rev #1!
+      expect(await compiled.fn(makeInboundCtx())).toEqual({ action: "dispatch", reason: "healthy_v1" });
+
+      // Manual rollback test: write v3, capture, then manually rollback to rev #1
+      const v3Code = `import fs from "node:fs"; fs.readFileSync(0, "utf8"); process.stdout.write(JSON.stringify({ action: "dispatch", reason: "v3_manual" }));`;
+      fs.writeFileSync(scriptPath, v3Code, "utf8");
+      captureScriptSnapshotForRule(state, rule, "v3");
+      expect(state.getActiveFilterRevision("cb-rule")?.revision).toBe(3);
+
+      const rb = rollbackFilterRevision({ worldState: state, circuitBreaker: breaker }, "cb-rule", 1);
+      expect(rb.ok).toBe(true);
+      expect(rb.restoredRevision).toBe(1);
+      expect(fs.readFileSync(scriptPath, "utf8")).toBe(v1Code);
+      expect(state.getActiveFilterRevision("cb-rule")?.revision).toBe(1);
+    } finally {
+      handle.close();
+    }
+  });
+
+  it("11. `syncFilterRulesFromDir` validates syntax (`node --check`) & dry-run atomically before committing", async () => {
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), "world-filter-sync-db-"));
+    const scriptsDir = fs.mkdtempSync(path.join(os.tmpdir(), "world-filter-sync-dir-"));
+    tempDirs.push(dbDir, scriptsDir);
+    const handle = openWorldDb({ dataRoot: dbDir, skipMigration: true });
+    try {
+      const state = new WorldStateRepo(handle.db);
+      const validIn = path.join(scriptsDir, "team-gate.mjs");
+      const brokenOut = path.join(scriptsDir, "outbound-redact.mjs");
+
+      fs.writeFileSync(
+        validIn,
+        `import fs from "node:fs"; fs.readFileSync(0, "utf8"); process.stdout.write(JSON.stringify({ action: "dispatch", reason: "ok" }));`,
+        "utf8",
+      );
+      // Intentional syntax error!
+      fs.writeFileSync(brokenOut, `export const broken = ((;`, "utf8");
+
+      const failedSync = await syncFilterRulesFromDir(
+        { worldState: state, upsertFilter: (i) => state.upsertInboundFilter(i) },
+        scriptsDir,
+      );
+      expect(failedSync.ok).toBe(false);
+      expect(failedSync.syncedCount).toBe(0);
+      expect(failedSync.errors).toHaveLength(1);
+      expect(failedSync.errors[0]!.stage).toBe("syntax");
+      expect(failedSync.errors[0]!.file).toBe(brokenOut);
+      // Atomic abort: validIn was NOT committed!
+      expect(state.listHookFilters()).toHaveLength(0);
+
+      // Fix syntax error -> now sync succeeds and captures revisions for both scripts!
+      fs.writeFileSync(
+        brokenOut,
+        `import fs from "node:fs"; fs.readFileSync(0, "utf8"); process.stdout.write(JSON.stringify({ action: "send", reason: "clean" }));`,
+        "utf8",
+      );
+      const okSync = await syncFilterRulesFromDir(
+        { worldState: state, upsertFilter: (i) => state.upsertInboundFilter(i) },
+        scriptsDir,
+      );
+      expect(okSync.ok).toBe(true);
+      expect(okSync.syncedCount).toBe(2);
+      expect(okSync.errors).toEqual([]);
+      expect(state.findInboundFilter("team-gate")?.direction).toBe("inbound");
+      expect(state.findInboundFilter("outbound-redact")?.direction).toBe("outbound");
+      expect(state.listFilterRevisions("team-gate")).toHaveLength(1);
+      expect(state.listFilterRevisions("outbound-redact")).toHaveLength(1);
+    } finally {
+      handle.close();
+    }
   });
 });

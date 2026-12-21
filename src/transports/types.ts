@@ -13,6 +13,8 @@ import type {
   WorldQuotedMessage,
   WorldTransportState,
   WorldTransportStatusInfo,
+  WorldTransportWatermarkRecord,
+  WorldWatermarkCursorType,
 } from "../shared/vocabulary.js";
 
 export type { WorldQuotedMessage };
@@ -81,6 +83,18 @@ export interface WorldTransportInboundPayload {
   attachments?: WorldHistoryAttachment[];
   /** WeChat iLink per-peer context_token for interactive reply window tracking. */
   contextToken?: string;
+  /** True when this payload was collected during cold-start offline catch-up. */
+  isOfflineCatchUp?: boolean;
+  /** Elapsed milliseconds between message creation and catch-up processing. */
+  offlineAgeMs?: number;
+}
+
+/** Watermark progression update emitted by a platform transport. */
+export interface WorldTransportWatermarkUpdate {
+  scopeKey?: string;
+  cursorType: WorldWatermarkCursorType;
+  cursorValue: string;
+  seenIds?: string[];
 }
 
 /** Unified outbound message delivery request. */
@@ -169,16 +183,29 @@ export interface WorldTransportCallbacks {
   log?(line: string): void;
 }
 
-/** Common constructor options shared by all 5 platform transports. */
+/** Common constructor options shared by all 6 platform transports. */
 export interface WorldTransportOptions {
   botId: string;
   credentials: WorldTransportCredentials;
   endpoints?: WorldTransportEndpointConfig;
   callbacks: WorldTransportCallbacks;
   mediaStager?: WorldTransportMediaStager;
+  /** Primary persisted watermark loaded from SQLite on cold start. */
+  initialWatermark?: WorldTransportWatermarkRecord | null;
+  /** All persisted watermarks for this account (including per-scope entries). */
+  initialWatermarks?: WorldTransportWatermarkRecord[];
+  /** Callback fired whenever the transport advances its persistent cursor/watermark. */
+  onWatermarkUpdate?: (update: WorldTransportWatermarkUpdate) => void;
 }
 
-/** Unified 5-platform transport contract. */
+/** Input passed to `WorldPlatformTransport.fetchOfflineCatchUp`. */
+export interface WorldTransportCatchUpInput {
+  watermarks: WorldTransportWatermarkRecord[];
+  boundScopes: Array<{ scopeKey: string; chatKind: WorldChatKind }>;
+  offlineDurationMs: number;
+}
+
+/** Unified 6-platform transport contract. */
 export interface WorldPlatformTransport {
   readonly platform: WorldPlatform;
   readonly botId: string;
@@ -186,6 +213,10 @@ export interface WorldPlatformTransport {
   start(): Promise<void>;
   stop(): Promise<void>;
   probe(): Promise<WorldTransportProbeResult>;
+  /** Returns current watermark snapshot(s) for graceful shutdown flush. */
+  getWatermarkSnapshot?(): WorldTransportWatermarkUpdate | WorldTransportWatermarkUpdate[] | null;
+  /** Collects missed offline payloads on cold start without firing live per-message storms. */
+  fetchOfflineCatchUp?(input: WorldTransportCatchUpInput): Promise<WorldTransportInboundPayload[]>;
   sendTyping?(req: {
     scopeKey: string;
     chatId: string;

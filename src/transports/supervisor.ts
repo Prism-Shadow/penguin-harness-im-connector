@@ -24,6 +24,7 @@ import type {
   WorldHistoryAttachment,
   WorldPlatform,
   WorldTransportStatusInfo,
+  WorldTransportWatermarkRecord,
 } from "../shared/vocabulary.js";
 import { DiscordWorldTransport } from "./discord/discord-transport.js";
 import { FeishuWorldTransport } from "./feishu/feishu-transport.js";
@@ -47,6 +48,7 @@ import {
   type WorldTransportOutboundRequest,
   type WorldTransportOutboundResult,
   type WorldTransportProbeResult,
+  type WorldTransportWatermarkUpdate,
 } from "./types.js";
 import { WeChatWorldTransport } from "./wechat/wechat-transport.js";
 
@@ -61,6 +63,27 @@ export interface WorldTransportSupervisorOptions {
   onStatusChange?: (status: WorldTransportStatusInfo) => void;
   /** Policy lookup determining whether inbound media for `scopeKey` should be retained or ephemeral. */
   shouldRetainScopeMedia?: (scopeKey: string) => boolean;
+  /** Loads persisted watermarks for `(platform, botId)` before instantiating a transport. */
+  getInitialWatermarks?: (platform: WorldPlatform, botId: string) => WorldTransportWatermarkRecord[];
+  /** Called whenever a managed transport reports a watermark progression. */
+  onWatermarkUpdate?: (
+    platform: WorldPlatform,
+    botId: string,
+    update: WorldTransportWatermarkUpdate,
+  ) => void;
+  /** Runs cold-start offline catch-up governance right before live transport polling starts. */
+  onColdStartCatchUp?: (args: {
+    platform: WorldPlatform;
+    botId: string;
+    transport: WorldPlatformTransport;
+    watermarks: WorldTransportWatermarkRecord[];
+  }) => Promise<void>;
+  /** Called right before stopping a transport so final watermark snapshots can be flushed. */
+  onBeforeTransportStop?: (
+    platform: WorldPlatform,
+    botId: string,
+    transport: WorldPlatformTransport,
+  ) => void;
   /** Optional diagnostic logger (all output is secret-redacted). */
   log?: (line: string) => void;
 }
@@ -392,11 +415,20 @@ export class WorldTransportSupervisor {
 
     await this.stopTransport(platform, botId);
 
+    const watermarks = this.opts.getInitialWatermarks?.(platform, botId) ?? [];
+    const initialWatermark =
+      watermarks.find((w) => w.scopeKey === "*") ?? watermarks[0] ?? null;
+
     const transport = createPlatformTransport(platform, {
       botId,
       credentials: creds,
       endpoints,
       mediaStager: this.mediaStager,
+      initialWatermark,
+      initialWatermarks: watermarks,
+      onWatermarkUpdate: (update) => {
+        this.opts.onWatermarkUpdate?.(platform, botId, update);
+      },
       callbacks: {
         onInbound: async (payload) => {
           await this.opts.onInbound?.(payload);
@@ -412,6 +444,9 @@ export class WorldTransportSupervisor {
 
     this.transports.set(key, transport);
     this.transportFingerprints.set(key, fingerprintConfig(creds, endpoints));
+    if (this.opts.onColdStartCatchUp) {
+      await this.opts.onColdStartCatchUp({ platform, botId, transport, watermarks });
+    }
     await transport.start();
     const current = this.sanitizeStatus(transport.getStatus(), creds);
     this.statuses.set(key, current);
@@ -424,6 +459,11 @@ export class WorldTransportSupervisor {
     this.transports.delete(key);
     this.transportFingerprints.delete(key);
     if (existing) {
+      try {
+        this.opts.onBeforeTransportStop?.(platform, botId, existing);
+      } catch {
+        // ignore snapshot flush errors
+      }
       try {
         await existing.stop();
       } catch {
@@ -438,6 +478,11 @@ export class WorldTransportSupervisor {
     this.transportFingerprints.clear();
     await Promise.all(
       running.map(async ([key, transport]) => {
+        try {
+          this.opts.onBeforeTransportStop?.(transport.platform, transport.botId, transport);
+        } catch {
+          // ignore snapshot flush errors
+        }
         try {
           await transport.stop();
         } catch {

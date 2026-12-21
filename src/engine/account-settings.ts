@@ -13,11 +13,13 @@ import type { MessagingHistory, WorldState } from "../storage/index.js";
 import {
   normalizeWorldControllers,
   normalizeWorldMemberToolPolicy,
+  normalizeWorldOfflineCatchUpMode,
   normalizeWorldSessionGranularity,
   normalizeWorldTurnProgressMode,
   type WorldAccountRecord,
   type WorldActivityEntry,
   type WorldMemberToolPolicy,
+  type WorldOfflineCatchUpMode,
   type WorldPlatform,
   type WorldRecentSpeakerRecord,
   type WorldSessionGranularity,
@@ -219,6 +221,24 @@ export function setAccountSessionGranularity(
     sessionGranularity: normalized,
     ...(updated.accountSessionId ? { accountSessionId: updated.accountSessionId } : {}),
   };
+}
+
+export function setAccountOfflineCatchUp(
+  port: Pick<AccountSettingsPort, "worldState" | "recordActivity">,
+  accountName: string,
+  mode: WorldOfflineCatchUpMode,
+): { account: WorldAccountRecord; offlineCatchUp: WorldOfflineCatchUpMode } {
+  const account = findAccountOrThrow(port.worldState, accountName);
+  const normalized = normalizeWorldOfflineCatchUpMode(mode) ?? "skip_to_now";
+  const updated = patchAccountConfig(port.worldState, account, { offlineCatchUp: normalized });
+  port.recordActivity({
+    kind: "action",
+    status: "ok",
+    platform: account.platform,
+    chatLabel: account.botLabel,
+    summary: `已更新账号离线补拉策略：「${normalized}」（${account.botLabel}）`,
+  });
+  return { account: updated, offlineCatchUp: normalized };
 }
 
 /** Merges recent speakers from world state and bound local history (newest 30). */

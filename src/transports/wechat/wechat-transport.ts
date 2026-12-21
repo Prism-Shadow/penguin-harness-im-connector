@@ -35,6 +35,7 @@ import {
   type WorldTransportOutboundRequest,
   type WorldTransportOutboundResult,
   type WorldTransportProbeResult,
+  type WorldTransportWatermarkUpdate,
 } from "../types.js";
 
 const CALL_TIMEOUT_MS = 15_000;
@@ -122,6 +123,12 @@ export class WeChatWorldTransport implements WorldPlatformTransport {
     this.pollIntervalMs = Math.max(20, opts.endpoints?.pollIntervalMs ?? 50);
     this.reconnectBaseMs = opts.endpoints?.reconnectBaseMs ?? 200;
     this.reconnectMaxMs = opts.endpoints?.reconnectMaxMs ?? 30_000;
+    if (
+      opts.initialWatermark?.cursorType === "wechat_sync_buf" &&
+      opts.initialWatermark.cursorValue.trim() !== ""
+    ) {
+      this.cursor = opts.initialWatermark.cursorValue.trim();
+    }
 
     this.status = {
       platform: "wechat",
@@ -136,6 +143,15 @@ export class WeChatWorldTransport implements WorldPlatformTransport {
 
   getStatus(): WorldTransportStatusInfo {
     return { ...this.status };
+  }
+
+  getWatermarkSnapshot(): WorldTransportWatermarkUpdate | null {
+    if (!this.cursor) return null;
+    return {
+      scopeKey: "*",
+      cursorType: "wechat_sync_buf",
+      cursorValue: this.cursor,
+    };
   }
 
   /** Returns the latest tracked iLink `context_token` for a given peer `from_user_id`. */
@@ -298,6 +314,8 @@ export class WeChatWorldTransport implements WorldPlatformTransport {
       await this.pollLoopPromise.catch(() => {});
       this.pollLoopPromise = null;
     }
+    const snap = this.getWatermarkSnapshot();
+    if (snap) this.opts.onWatermarkUpdate?.(snap);
     this.setStatus({ state: "disconnected" });
   }
 
@@ -330,6 +348,11 @@ export class WeChatWorldTransport implements WorldPlatformTransport {
         const nextCursor = res.body?.get_updates_buf;
         if (typeof nextCursor === "string" && nextCursor !== "") {
           this.cursor = nextCursor;
+          this.opts.onWatermarkUpdate?.({
+            scopeKey: "*",
+            cursorType: "wechat_sync_buf",
+            cursorValue: this.cursor,
+          });
         }
 
         const rawMsgs = Array.isArray(res.body?.msgs) ? res.body.msgs : [];

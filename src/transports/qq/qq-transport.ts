@@ -32,6 +32,7 @@ import {
   type WorldTransportOutboundRequest,
   type WorldTransportOutboundResult,
   type WorldTransportProbeResult,
+  type WorldTransportWatermarkUpdate,
 } from "../types.js";
 
 type QQOutboundAttachment = NonNullable<WorldTransportOutboundRequest["attachments"]>[number];
@@ -88,6 +89,7 @@ export class QQWorldTransport implements WorldPlatformTransport {
 
   private status: WorldTransportStatusInfo;
   private readonly gateway: QQGatewayClient;
+  private lastOnlineAt: string;
 
   constructor(private readonly opts: WorldTransportOptions) {
     this.botId = opts.botId;
@@ -96,6 +98,10 @@ export class QQWorldTransport implements WorldPlatformTransport {
     this.apiBaseUrl = normalizeBaseUrl(opts.endpoints?.apiBaseUrl, OFFICIAL_API_BASE_URLS.qq);
     this.configuredGatewayUrl = opts.endpoints?.gatewayUrl?.trim() || undefined;
     this.secrets = collectCredentialSecrets(opts.credentials);
+    this.lastOnlineAt =
+      opts.initialWatermark?.cursorType === "qq_online_at" && opts.initialWatermark.cursorValue.trim()
+        ? opts.initialWatermark.cursorValue.trim()
+        : new Date().toISOString();
 
     this.status = {
       platform: "qq",
@@ -108,6 +114,14 @@ export class QQWorldTransport implements WorldPlatformTransport {
       ...(this.configuredGatewayUrl ? { gatewayUrl: this.configuredGatewayUrl } : {}),
     };
 
+    const wrappedCallbacks = {
+      ...opts.callbacks,
+      onInbound: async (payload: Parameters<WorldTransportOptions["callbacks"]["onInbound"]>[0]) => {
+        this.touchOnlineWatermark();
+        await opts.callbacks.onInbound(payload);
+      },
+    };
+
     this.gateway = new QQGatewayClient({
       botId: this.botId,
       appId: this.appId,
@@ -115,7 +129,7 @@ export class QQWorldTransport implements WorldPlatformTransport {
       reconnectBaseMs: opts.endpoints?.reconnectBaseMs ?? 200,
       reconnectMaxMs: opts.endpoints?.reconnectMaxMs ?? 30_000,
       heartbeatOverrideMs: opts.endpoints?.heartbeatMs,
-      callbacks: opts.callbacks,
+      callbacks: wrappedCallbacks,
       mediaStager: opts.mediaStager,
       getStatus: () => this.getStatus(),
       setStatus: (patch) => this.setStatus(patch),
@@ -132,6 +146,23 @@ export class QQWorldTransport implements WorldPlatformTransport {
 
   getStatus(): WorldTransportStatusInfo {
     return { ...this.status };
+  }
+
+  private touchOnlineWatermark(): void {
+    this.lastOnlineAt = new Date().toISOString();
+    this.opts.onWatermarkUpdate?.({
+      scopeKey: "*",
+      cursorType: "qq_online_at",
+      cursorValue: this.lastOnlineAt,
+    });
+  }
+
+  getWatermarkSnapshot(): WorldTransportWatermarkUpdate {
+    return {
+      scopeKey: "*",
+      cursorType: "qq_online_at",
+      cursorValue: this.lastOnlineAt,
+    };
   }
 
   private setStatus(patch: Partial<WorldTransportStatusInfo>): void {
@@ -279,10 +310,12 @@ export class QQWorldTransport implements WorldPlatformTransport {
   }
 
   async start(): Promise<void> {
+    this.touchOnlineWatermark();
     await this.gateway.start();
   }
 
   async stop(): Promise<void> {
+    this.touchOnlineWatermark();
     await this.gateway.stop();
   }
 

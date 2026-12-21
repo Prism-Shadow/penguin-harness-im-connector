@@ -129,6 +129,8 @@ export interface ControllerPortsSource {
   bumpOutbound: (deliveredAt: string) => void;
   sync: () => void;
   recordActivity: (input: ActivityRecordInput) => WorldActivityEntry;
+  recordFeishuWatermark: (botId: string, scopeKey: string, messageId: string) => void;
+  flushWatermarks: () => void;
   deliverOutbound: (args: DeliverOutboundArgs) => Promise<WorldOutboxReceipt>;
   createRotatedSession: (anchor: WorldBindingRecord, title: string, prevId?: string) => Promise<WorldSessionRecord>;
   isTrustedController: (p: WorldPlatform, b: string, s?: string) => boolean;
@@ -458,6 +460,8 @@ export function buildLifecycleHost(src: ControllerPortsSource): ControllerLifecy
     bumpInbound: src.bumpInbound,
     sync: src.sync,
     recordActivity: src.recordActivity,
+    recordFeishuWatermark: src.recordFeishuWatermark,
+    flushWatermarks: src.flushWatermarks,
     deliverOutbound: src.deliverOutbound,
     createRotatedSession: src.createRotatedSession,
     answerQuestion: src.answerQuestion,

@@ -14,17 +14,21 @@ import {
   TRANSPORT_STATE_LABELS,
   collectCredentialSecrets,
   guessMimeType,
+  isRecord,
   normalizeBaseUrl,
   redactSecrets,
   sanitizeErrorText,
   sanitizeFileName,
   type WorldPlatformTransport,
   type WorldTransportActionResult,
+  type WorldTransportCatchUpInput,
   type WorldTransportHistoryResult,
+  type WorldTransportInboundPayload,
   type WorldTransportOptions,
   type WorldTransportOutboundRequest,
   type WorldTransportOutboundResult,
   type WorldTransportProbeResult,
+  type WorldTransportWatermarkUpdate,
 } from "../types.js";
 import {
   callDiscordAction,
@@ -82,6 +86,7 @@ export class DiscordWorldTransport implements WorldPlatformTransport {
   private selfId: string | null = null;
   private applicationId: string | null = null;
   private status: WorldTransportStatusInfo;
+  private readonly latestMsgIdByScope = new Map<string, string>();
 
   constructor(private readonly opts: WorldTransportOptions) {
     this.botId = opts.botId;
@@ -89,6 +94,12 @@ export class DiscordWorldTransport implements WorldPlatformTransport {
     this.apiBaseUrl = normalizeBaseUrl(opts.endpoints?.apiBaseUrl, OFFICIAL_API_BASE_URLS.discord);
     this.configuredGatewayUrl = opts.endpoints?.gatewayUrl?.trim() || undefined;
     this.secrets = collectCredentialSecrets(opts.credentials);
+
+    for (const wm of opts.initialWatermarks ?? []) {
+      if (wm.cursorType === "discord_msg_id" && wm.scopeKey !== "*" && wm.cursorValue.trim()) {
+        this.latestMsgIdByScope.set(wm.scopeKey, wm.cursorValue.trim());
+      }
+    }
 
     this.status = {
       platform: "discord",
@@ -99,6 +110,14 @@ export class DiscordWorldTransport implements WorldPlatformTransport {
       reconnectAttempts: 0,
       apiBaseUrl: this.apiBaseUrl,
       ...(this.configuredGatewayUrl ? { gatewayUrl: this.configuredGatewayUrl } : {}),
+    };
+
+    const wrappedCallbacks = {
+      ...this.opts.callbacks,
+      onInbound: async (payload: WorldTransportInboundPayload) => {
+        this.trackDiscordInboundWatermark(payload);
+        await this.opts.callbacks.onInbound(payload);
+      },
     };
 
     this.gateway = new DiscordGatewayClient({
@@ -112,7 +131,7 @@ export class DiscordWorldTransport implements WorldPlatformTransport {
       ...(opts.endpoints?.heartbeatMs !== undefined
         ? { heartbeatOverrideMs: opts.endpoints.heartbeatMs }
         : {}),
-      callbacks: this.opts.callbacks,
+      callbacks: wrappedCallbacks,
       mediaStager: this.opts.mediaStager,
       authHeaders: (extra) => this.authHeaders(extra),
       getStatus: () => this.status,
@@ -148,6 +167,125 @@ export class DiscordWorldTransport implements WorldPlatformTransport {
 
   getStatus(): WorldTransportStatusInfo {
     return { ...this.status };
+  }
+
+  private trackDiscordInboundWatermark(payload: WorldTransportInboundPayload): void {
+    const scopeKey = payload.scopeKey?.trim();
+    if (!scopeKey) return;
+    const d = isRecord(payload.frame.d) ? payload.frame.d : payload.frame;
+    const msgId = typeof d.id === "string" && d.id.trim() !== "" ? d.id.trim() : undefined;
+    if (!msgId) return;
+    this.latestMsgIdByScope.set(scopeKey, msgId);
+    this.opts.onWatermarkUpdate?.({
+      scopeKey,
+      cursorType: "discord_msg_id",
+      cursorValue: msgId,
+    });
+  }
+
+  getWatermarkSnapshot(): WorldTransportWatermarkUpdate[] | null {
+    if (this.latestMsgIdByScope.size === 0) return null;
+    const out: WorldTransportWatermarkUpdate[] = [];
+    for (const [scopeKey, cursorValue] of this.latestMsgIdByScope.entries()) {
+      out.push({ scopeKey, cursorType: "discord_msg_id", cursorValue });
+    }
+    return out;
+  }
+
+  private parseDiscordChannelFromScope(scopeKey: string): string | null {
+    const parts = scopeKey.split("/");
+    if (parts[0] !== "discord") return null;
+    if ((parts[4] === "thread" || parts[4] === "topic") && parts[5]?.trim()) {
+      return parts[5].trim();
+    }
+    return parts[3]?.trim() || null;
+  }
+
+  async fetchOfflineCatchUp(
+    input: WorldTransportCatchUpInput,
+  ): Promise<WorldTransportInboundPayload[]> {
+    if (!this.botToken) return [];
+    if (!this.selfId) {
+      await this.resolveApplicationId().catch(() => {});
+    }
+    const wmByScope = new Map<string, string>();
+    for (const [sk, id] of this.latestMsgIdByScope.entries()) wmByScope.set(sk, id);
+    for (const wm of input.watermarks) {
+      if (wm.cursorType === "discord_msg_id" && wm.scopeKey !== "*" && wm.cursorValue.trim()) {
+        wmByScope.set(wm.scopeKey, wm.cursorValue.trim());
+      }
+    }
+
+    const collected: WorldTransportInboundPayload[] = [];
+    for (const scope of input.boundScopes) {
+      const lastId = wmByScope.get(scope.scopeKey);
+      const targetChannel = this.parseDiscordChannelFromScope(scope.scopeKey);
+      if (!lastId || !targetChannel) continue;
+      const items = await this.fetchDiscordMissedMessages(
+        scope.scopeKey,
+        targetChannel,
+        lastId,
+        input.offlineDurationMs,
+      );
+      collected.push(...items);
+    }
+    return collected;
+  }
+
+  private async fetchDiscordMissedMessages(
+    scopeKey: string,
+    channelId: string,
+    afterId: string,
+    fallbackAgeMs: number,
+  ): Promise<WorldTransportInboundPayload[]> {
+    try {
+      const res = await fetch(
+        `${this.apiBaseUrl}/channels/${encodeURIComponent(channelId)}/messages?after=${encodeURIComponent(afterId)}&limit=50`,
+        {
+          method: "GET",
+          headers: this.authHeaders(),
+          signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+        },
+      );
+      if (!res.ok) return [];
+      const raw = (await res.json().catch(() => null)) as unknown;
+      if (!Array.isArray(raw) || raw.length === 0) return [];
+
+      const records = raw.filter(isRecord).sort((a, b) => {
+        const ta = typeof a.timestamp === "string" ? Date.parse(a.timestamp) : 0;
+        const tb = typeof b.timestamp === "string" ? Date.parse(b.timestamp) : 0;
+        return ta - tb;
+      });
+      const out: WorldTransportInboundPayload[] = [];
+      let newestId: string | undefined;
+      for (const msg of records) {
+        const msgId = typeof msg.id === "string" ? msg.id.trim() : "";
+        if (msgId) newestId = msgId;
+        const author = isRecord(msg.author) ? msg.author : {};
+        if (author.bot === true || (this.selfId && String(author.id ?? "") === this.selfId)) continue;
+        const tsMs = typeof msg.timestamp === "string" ? Date.parse(msg.timestamp) : Number.NaN;
+        const offlineAgeMs = Number.isFinite(tsMs) ? Math.max(0, Date.now() - tsMs) : fallbackAgeMs;
+        out.push({
+          platform: "discord",
+          botId: this.botId,
+          scopeKey,
+          frame: { ...msg, channel_id: channelId },
+          isOfflineCatchUp: true,
+          offlineAgeMs,
+        });
+      }
+      if (newestId) {
+        this.latestMsgIdByScope.set(scopeKey, newestId);
+        this.opts.onWatermarkUpdate?.({
+          scopeKey,
+          cursorType: "discord_msg_id",
+          cursorValue: newestId,
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
   }
 
   private setStatus(patch: Partial<WorldTransportStatusInfo>): void {
