@@ -582,7 +582,7 @@ export async function executeSerializedSessionTurn(
   const reactionTargetId = (frame.replyToMessageId ?? frame.eventId)?.trim() || undefined;
   const supportsLiveEdit =
     turnProgressMode === "live_edit" &&
-    (binding.platform === "telegram" || binding.platform === "discord") &&
+    (binding.platform === "telegram" || binding.platform === "discord" || binding.platform === "feishu") &&
     binding.back !== "off" &&
     Boolean(port.transportSupervisor.getTransport(binding.platform, binding.botId));
 

@@ -10,18 +10,27 @@ import {
   isRecord,
   normalizeAttachments,
   normalizeMessageParts,
+  normalizeQuotedMessage,
   omitUndefined,
+  parseScopeKey,
   UNAVAILABLE_SENTINEL,
   type KnownBotSelfIdentity,
   type NormalizedFrame,
   type WorldIngestRequest,
 } from "./shared.js";
 
+function hasAttachmentKey(list: unknown[], key: string): boolean {
+  return list.some(
+    (item) =>
+      isRecord(item) && (item.content === key || item.mediaId === key || item.image_key === key),
+  );
+}
+
 function extractPostNode(node: unknown, extraAttachments: unknown[]): string {
   if (!isRecord(node)) return "";
   if (typeof node.text === "string") return node.text;
   if (node.tag === "at" && typeof node.user_name === "string") return `@${node.user_name}`;
-  if (node.tag === "img" && typeof node.image_key === "string") {
+  if (node.tag === "img" && typeof node.image_key === "string" && !hasAttachmentKey(extraAttachments, node.image_key)) {
     extraAttachments.push({ kind: "image", content: node.image_key });
   }
   return "";
@@ -53,6 +62,7 @@ function parseFeishuMessageContent(
   rawContent: string,
   messageType: string,
   existingAttachments: unknown,
+  mergeForwardText?: string,
 ): { text: string; extraAttachments: unknown[] } {
   let parsedContent: Record<string, unknown> = {};
   try {
@@ -69,12 +79,17 @@ function parseFeishuMessageContent(
   if (messageType === "post") {
     return { text: extractPostContent(parsedContent, extraAttachments), extraAttachments };
   }
+  if (messageType === "merge_forward") {
+    return { text: mergeForwardText ?? "[合并转发消息]", extraAttachments };
+  }
   if (messageType === "audio") {
-    extraAttachments.push({
-      kind: "voice",
-      content: parsedContent.asr_text ?? parsedContent.text,
-      transcript: parsedContent.asr_text || parsedContent.text ? "platform_asr" : "unavailable",
-    });
+    if (!extraAttachments.some((item) => isRecord(item) && item.kind === "voice")) {
+      extraAttachments.push({
+        kind: "voice",
+        content: parsedContent.asr_text ?? parsedContent.text,
+        transcript: parsedContent.asr_text || parsedContent.text ? "platform_asr" : "unavailable",
+      });
+    }
   } else if (messageType === "image") {
     extraAttachments.push({ kind: "image", content: parsedContent.image_key ?? UNAVAILABLE_SENTINEL });
   } else if (messageType === "file") {
@@ -146,20 +161,33 @@ function normalizeFeishuCardAction(
   const action = asRecord(event.action);
   const value = asRecord(action.value);
 
-  const chatKind: WorldChatKind = value.chatKind === "private" ? "private" : "group";
-  const chatId = firstString(context.open_chat_id, event.open_chat_id, value.chatId) ?? "fs_chat";
+  const resolvedScopeKey = firstString(req.scopeKey, value.scopeKey);
+  const parsedScope = resolvedScopeKey
+    ? parseScopeKey(resolvedScopeKey, "feishu", req.botId?.trim() || appId)
+    : null;
+  const chatKind: WorldChatKind =
+    value.chatKind === "private"
+      ? "private"
+      : value.chatKind === "group"
+        ? "group"
+        : (parsedScope?.chatKind ?? "group");
+  const chatId =
+    firstString(context.open_chat_id, event.open_chat_id, value.chatId, parsedScope?.chatId) ?? "fs_chat";
+  const threadId = firstString(value.threadId, parsedScope?.threadId);
   const openMessageId = firstString(context.open_message_id, event.open_message_id, value.messageId);
   const senderId = firstString(operator.open_id, operator.user_id, event.open_id) ?? "fs_user";
   const chatLabel =
     firstString(req.chatLabel, value.chatName, event.chat_name) ??
     (chatKind === "private" ? "飞书私聊" : `飞书群 ${chatId.slice(-6)}`);
-  const text = firstString(value.callbackData, value.optionId, value.decision, action.tag) ?? "";
+  const callbackData = firstString(value.callbackData, value.data);
+  const text = firstString(callbackData, value.optionId, value.decision, action.tag) ?? "";
 
   return omitUndefined<NormalizedFrame>({
     platform: "feishu",
     botId: req.botId?.trim() || appId,
     chatKind,
     chatId,
+    threadId,
     chatLabel,
     eventId:
       firstString(header.event_id, event.token, req.interactionId, openMessageId) ??
@@ -174,7 +202,8 @@ function normalizeFeishuCardAction(
     metadata: omitUndefined({
       eventType: "card.action.trigger",
       openMessageId,
-      callbackData: asNonEmptyString(value.callbackData),
+      scopeKey: resolvedScopeKey,
+      callbackData,
       cardActionValue: value,
     }),
     rawFrame: req.frame,
@@ -213,9 +242,19 @@ export function normalizeFeishuFrame(
   const messageType = asNonEmptyString(message.message_type) ?? "text";
   const rawContent = typeof message.content === "string" ? message.content : JSON.stringify({ text: "" });
 
-  const { text, extraAttachments } = parseFeishuMessageContent(rawContent, messageType, message.attachments);
+  const mergeForwardText = asNonEmptyString(message._world_merge_forward_text);
+  const { text, extraAttachments } = parseFeishuMessageContent(
+    rawContent,
+    messageType,
+    message.attachments,
+    mergeForwardText,
+  );
   const { mentions, mentioned, cleanText } = resolveFeishuMentions(message, text, knownBotSelf);
   const att = normalizeAttachments(extraAttachments);
+  const quotedMessage = normalizeQuotedMessage(
+    req.quotedMessage ?? message._world_quoted_message ?? frame.quotedMessage,
+  );
+  const explicitTopicLabel = asNonEmptyString(message._world_topic_label);
   const feishuMeta = omitUndefined({
     appId,
     tenantKey,
@@ -237,12 +276,13 @@ export function normalizeFeishuFrame(
     chatId,
     threadId,
     chatLabel: resolvedChatLabel,
-    topicLabel: threadId ? `话题 ${threadId.slice(-6)}` : undefined,
+    topicLabel: threadId ? (explicitTopicLabel ?? `话题 ${threadId.slice(-6)}`) : explicitTopicLabel,
     eventId: asNonEmptyString(message.message_id) ?? `fs_${nowMs}_${randomUUID().slice(0, 8)}`,
     senderId,
     senderLabel: asNonEmptyString(sender.name),
     mentioned,
     text: cleanText,
+    quotedMessage,
     parts: normalizeMessageParts(message.parts ?? frame.parts),
     attachments: att.envelope,
     historyAttachments: att.history,

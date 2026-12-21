@@ -7945,4 +7945,727 @@ describe("Round 7: WorldLiveController real 5-platform transport integration (Mo
     expect(String(edits3b[0]!.body.text)).not.toContain("✅ 已完成");
     expect(JSON.stringify(edits3b[0]!.body.reply_markup)).toContain('"inline_keyboard":[]');
   });
+
+  it("Round 25 Test 1: Feishu live_edit full lifecycle (placeholder card + Stop button -> throttled feishu.card.update keeping button -> in-place final update clearing buttons)", async () => {
+    const gateways = new MockPlatformGateways();
+    await gateways.start();
+    closers.push(() => gateways.stop());
+
+    let fakeNow = Date.now();
+    const { controller, worldState, client } = await createLiveHarness({
+      now: () => fakeNow,
+      autoReply: async (call, ch) => {
+        ch.emit(call.sessionId, "server_event", { type: "task_state", state: "running" });
+        ch.emit(call.sessionId, "amsp", {
+          type: "model_msg",
+          payload: { role: "assistant", type: "tool_call", name: "read_file" },
+        });
+        fakeNow += 500;
+        ch.emit(call.sessionId, "amsp", {
+          type: "model_msg",
+          payload: { role: "assistant", type: "tool_call", name: "grep_search" },
+        });
+        fakeNow += 2_000;
+        ch.emit(call.sessionId, "amsp", {
+          type: "model_msg",
+          payload: { role: "assistant", type: "tool_call", name: "run_tests" },
+        });
+        ch.emit(call.sessionId, "amsp", {
+          type: "model_msg",
+          payload: { role: "assistant", type: "text", text: "**飞书原地更新最终回复**" },
+        });
+        ch.emit(call.sessionId, "server_event", { type: "task_state", state: "idle" });
+      },
+    });
+
+    const botId = DEFAULT_MOCK_CREDENTIALS.feishu.appId;
+    const accRes = await client.post("/api/world/accounts", {
+      name: "fs-r25-live",
+      platform: "feishu",
+      botId,
+      botLabel: "R25 飞书助手",
+      agentId: "default_agent",
+      autoSession: false,
+      credentials: {
+        appId: DEFAULT_MOCK_CREDENTIALS.feishu.appId,
+        appSecret: DEFAULT_MOCK_CREDENTIALS.feishu.appSecret,
+      },
+      config: {
+        liveTransport: true,
+        apiBaseUrl: gateways.apiBaseUrl("feishu"),
+        gatewayUrl: gateways.gatewayUrl("feishu"),
+        heartbeatMs: 5_000,
+      },
+    });
+    expect(accRes.status).toBe(201);
+    await waitForCondition(() => controller.getTransportStatus("feishu", botId).state === "connected");
+
+    const secRes = await client.patch("/api/world/accounts/fs-r25-live/security", {
+      turnProgressMode: "live_edit",
+    });
+    expect(secRes.status).toBe(200);
+
+    const scopeKey = `feishu/${botId}/group/oc_r25_live`;
+    worldState.upsertBinding({
+      name: "fs-r25-grp",
+      scopeKey,
+      sessionId: "sess-main",
+      botId,
+      platform: "feishu",
+      chatKind: "group",
+      chatLabel: "R25 研发群",
+      on: "all",
+      back: "reply",
+      emit: "final",
+      enabled: true,
+    });
+    await controller.syncAsync();
+
+    const sendsBefore = gateways.outboundSends.length;
+    const actionsBefore = gateways.actions.length;
+
+    const res = await controller.ingestFrame({
+      platform: "feishu",
+      botId,
+      scopeKey,
+      waitForReplyMs: 3_000,
+      frame: {
+        header: { event_type: "im.message.receive_v1", event_id: "evt_r25_1", app_id: botId },
+        event: {
+          sender: { sender_type: "user", sender_id: { open_id: "ou_r25_user" }, name: "张工" },
+          message: {
+            message_id: "om_r25_in_1",
+            chat_id: "oc_r25_live",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "跑一下飞书实时进度卡片" }),
+          },
+        },
+      },
+    });
+    expect(res.outcome).toBe("dispatched");
+
+    // Only 1 outbound message (the initial placeholder interactive card); final reply updated in place!
+    const feishuSends = gateways.outboundSends.slice(sendsBefore).filter((s) => s.platform === "feishu");
+    expect(feishuSends).toHaveLength(1);
+    expect(feishuSends[0]!.body?.msg_type).toBe("interactive");
+    const initCardStr = String(feishuSends[0]!.body?.content ?? "");
+    expect(initCardStr).toContain("⏳ 正在处理中…");
+    expect(initCardStr).toContain("⏹ 停止");
+    expect(initCardStr).toContain("wstop:sess-main");
+
+    await waitForCondition(() =>
+      gateways.actions
+        .slice(actionsBefore)
+        .some(
+          (a) =>
+            a.platform === "feishu" &&
+            a.action === "feishu.card.update" &&
+            String((a.body as Record<string, unknown>)?.content ?? "").includes("飞书原地更新最终回复"),
+        ),
+    );
+
+    const cardUpdates = gateways.actions
+      .slice(actionsBefore)
+      .filter((a) => a.platform === "feishu" && a.action === "feishu.card.update");
+    const contents = cardUpdates.map((u) => String((u.body as Record<string, unknown>)?.content ?? ""));
+
+    // Step 1 (read_file) and Step 3 (run_tests) updated with Stop button kept; Step 2 (grep_search) throttled
+    const step1 = contents.find((c) => c.includes("read_file"));
+    const step3 = contents.find((c) => c.includes("run_tests"));
+    expect(step1).toBeDefined();
+    expect(step1).toContain("⏹ 停止");
+    expect(step1).toContain("wstop:sess-main");
+    expect(contents.some((c) => c.includes("grep_search"))).toBe(false);
+    expect(step3).toBeDefined();
+    expect(step3).toContain("⏹ 停止");
+
+    // Final update turns into clean Markdown card with buttons removed
+    const finalContent = contents[contents.length - 1]!;
+    expect(finalContent).toContain("**飞书原地更新最终回复**");
+    expect(finalContent).not.toContain("⏹ 停止");
+    expect(finalContent).not.toContain("wstop:");
+  });
+
+  it("Round 25 Test 2: Feishu live_edit + wstop: card action fast-path aborts active turn immediately, freezes card, and preserves session FIFO", async () => {
+    const gateways = new MockPlatformGateways();
+    await gateways.start();
+    closers.push(() => gateways.stop());
+
+    let holdFirst = true;
+    const { controller, worldState, client, taskCalls, abortedSessionIds } = await createLiveHarness({
+      autoReply: async (call, ch) => {
+        if (holdFirst) {
+          holdFirst = false;
+          ch.emit(call.sessionId, "server_event", { type: "task_state", state: "running" });
+          return;
+        }
+        ch.emitAssistantTurn(call.sessionId, ["停止后同一飞书会话继续回复"]);
+      },
+    });
+
+    const botId = DEFAULT_MOCK_CREDENTIALS.feishu.appId;
+    const accRes = await client.post("/api/world/accounts", {
+      name: "fs-r25-stop",
+      platform: "feishu",
+      botId,
+      botLabel: "R25 飞书停止测试",
+      agentId: "default_agent",
+      autoSession: false,
+      credentials: {
+        appId: DEFAULT_MOCK_CREDENTIALS.feishu.appId,
+        appSecret: DEFAULT_MOCK_CREDENTIALS.feishu.appSecret,
+      },
+      config: {
+        liveTransport: true,
+        apiBaseUrl: gateways.apiBaseUrl("feishu"),
+        gatewayUrl: gateways.gatewayUrl("feishu"),
+        heartbeatMs: 5_000,
+        turnProgressMode: "live_edit",
+        controllers: [{ senderId: "ou_owner_fs", label: "主人", grantedAt: new Date().toISOString() }],
+      },
+    });
+    expect(accRes.status).toBe(201);
+    await waitForCondition(() => controller.getTransportStatus("feishu", botId).state === "connected");
+
+    const scopeKey = `feishu/${botId}/group/oc_r25_stop/topic/omt_r25_t1`;
+    worldState.upsertBinding({
+      name: "fs-r25-stop-topic",
+      scopeKey,
+      sessionId: "sess-main",
+      botId,
+      platform: "feishu",
+      chatKind: "group",
+      chatLabel: "R25 话题群",
+      topicLabel: "发布排查",
+      on: "all",
+      back: "reply",
+      emit: "final",
+      enabled: true,
+    });
+    await controller.syncAsync();
+
+    // 1. Start long-running turn 1 by user `ou_alice`
+    const firstTurn = await controller.ingestFrame({
+      platform: "feishu",
+      botId,
+      scopeKey,
+      waitForReplyMs: 0,
+      frame: {
+        header: { event_type: "im.message.receive_v1", event_id: "evt_stop_in_1", app_id: botId },
+        event: {
+          sender: { sender_type: "user", sender_id: { open_id: "ou_alice" }, name: "Alice" },
+          message: {
+            message_id: "om_stop_in_1",
+            chat_id: "oc_r25_stop",
+            thread_id: "omt_r25_t1",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "执行超长分析任务" }),
+          },
+        },
+      },
+    });
+    expect(firstTurn.outcome).toBe("dispatched");
+    await waitForCondition(() => taskCalls.length === 1);
+
+    // 2. Queue turn 2 behind turn 1 on the SAME session FIFO lock
+    const queuedTurn2 = controller.ingestFrame({
+      platform: "feishu",
+      botId,
+      scopeKey,
+      waitForReplyMs: 3_000,
+      frame: {
+        header: { event_type: "im.message.receive_v1", event_id: "evt_stop_in_2", app_id: botId },
+        event: {
+          sender: { sender_type: "user", sender_id: { open_id: "ou_alice" }, name: "Alice" },
+          message: {
+            message_id: "om_stop_in_2",
+            chat_id: "oc_r25_stop",
+            thread_id: "omt_r25_t1",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "切到新方向继续" }),
+          },
+        },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(taskCalls.length).toBe(1);
+
+    // 3. Untrusted bystander `ou_bob` clicks Feishu wstop: card button -> DENIED
+    const bobClick = await controller.ingestFrame({
+      platform: "feishu",
+      botId,
+      frame: {
+        header: { event_type: "card.action.trigger", event_id: "evt_card_bob", app_id: botId },
+        event: {
+          context: { open_chat_id: "oc_r25_stop", open_message_id: "om_out_1" },
+          operator: { open_id: "ou_bob", name: "Bob" },
+          action: {
+            tag: "button",
+            value: { callbackData: "wstop:sess-main", scopeKey, chatKind: "group", kind: "stop" },
+          },
+        },
+      },
+    });
+    expect(bobClick.outcome).toBe("denied");
+    expect(bobClick.reason).toBe("stop_unauthorized");
+    expect(abortedSessionIds).toHaveLength(0);
+
+    // 4. Trusted controller `ou_owner_fs` clicks wstop: card button -> bypasses FIFO, aborts turn 1, freezes card, releases FIFO!
+    const actionsBeforeStop = gateways.actions.length;
+    const ownerClick = await controller.ingestFrame({
+      platform: "feishu",
+      botId,
+      frame: {
+        header: { event_type: "card.action.trigger", event_id: "evt_card_owner", app_id: botId },
+        event: {
+          context: { open_chat_id: "oc_r25_stop", open_message_id: "om_out_1" },
+          operator: { open_id: "ou_owner_fs", name: "主人" },
+          action: {
+            tag: "button",
+            value: { callbackData: "wstop:sess-main", scopeKey, chatKind: "group", kind: "stop" },
+          },
+        },
+      },
+    });
+    expect(ownerClick.outcome).toBe("observed");
+    expect(ownerClick.reason).toBe("turn_aborted");
+    expect(ownerClick.scopeKey).toBe(scopeKey);
+    expect(abortedSessionIds).toEqual(["sess-main"]);
+
+    await waitForCondition(() =>
+      gateways.actions
+        .slice(actionsBeforeStop)
+        .some(
+          (a) =>
+            a.platform === "feishu" &&
+            a.action === "feishu.card.update" &&
+            String((a.body as Record<string, unknown>)?.content ?? "").includes("⏹ 已停止本轮任务，上下文已保留"),
+        ),
+    );
+    const stopCardPatch = gateways.actions
+      .slice(actionsBeforeStop)
+      .find(
+        (a) =>
+          a.platform === "feishu" &&
+          a.action === "feishu.card.update" &&
+          String((a.body as Record<string, unknown>)?.content ?? "").includes("⏹ 已停止本轮任务，上下文已保留"),
+      )!;
+    expect(String((stopCardPatch.body as Record<string, unknown>)?.content)).not.toContain("⏹ 停止");
+
+    // Turn 2 runs immediately on the EXACT SAME session!
+    const res2 = await queuedTurn2;
+    expect(res2.outcome).toBe("dispatched");
+    expect(res2.sessionId).toBe("sess-main");
+    expect(taskCalls).toHaveLength(2);
+    expect(taskCalls[1]!.sessionId).toBe("sess-main");
+  });
+
+  it("Round 25 Test 3: Feishu live_edit calls feishu.message.delete on outbound drop & NO_REPLY (zero ghost card) and falls back cleanly on delete failure", async () => {
+    const gateways = new MockPlatformGateways();
+    await gateways.start();
+    closers.push(() => gateways.stop());
+
+    let nextReply = "[FS_DROP] 内部草稿";
+    const { controller, worldState, client } = await createLiveHarness({
+      autoReply: async (call, ch) => {
+        ch.emit(call.sessionId, "server_event", { type: "task_state", state: "running" });
+        ch.emit(call.sessionId, "amsp", {
+          type: "model_msg",
+          payload: { role: "assistant", type: "text", text: nextReply },
+        });
+        ch.emit(call.sessionId, "server_event", { type: "task_state", state: "idle" });
+      },
+    });
+
+    const botId = DEFAULT_MOCK_CREDENTIALS.feishu.appId;
+    const accRes = await client.post("/api/world/accounts", {
+      name: "fs-r25-del",
+      platform: "feishu",
+      botId,
+      botLabel: "R25 飞书撤回测试",
+      agentId: "default_agent",
+      autoSession: false,
+      credentials: {
+        appId: DEFAULT_MOCK_CREDENTIALS.feishu.appId,
+        appSecret: DEFAULT_MOCK_CREDENTIALS.feishu.appSecret,
+      },
+      config: {
+        liveTransport: true,
+        apiBaseUrl: gateways.apiBaseUrl("feishu"),
+        gatewayUrl: gateways.gatewayUrl("feishu"),
+        heartbeatMs: 5_000,
+        turnProgressMode: "live_edit",
+      },
+    });
+    expect(accRes.status).toBe(201);
+    await waitForCondition(() => controller.getTransportStatus("feishu", botId).state === "connected");
+
+    const scopeKey = `feishu/${botId}/group/oc_r25_del`;
+    worldState.upsertBinding({
+      name: "fs-r25-del-grp",
+      scopeKey,
+      sessionId: "sess-main",
+      botId,
+      platform: "feishu",
+      chatKind: "group",
+      chatLabel: "R25 拦截群",
+      on: "all",
+      back: "reply",
+      emit: "final",
+      enabled: true,
+    });
+    await controller.syncAsync();
+
+    controller.registerOutboundFilter("fs-r25-drop", (ctx) => {
+      if (ctx.text.includes("[FS_DROP]")) return { action: "drop", reason: "fs_r25_drop" };
+      return { action: "send" };
+    });
+
+    // Spy on active transport callAction so we deterministically verify `feishu.message.delete` success & failure fallback
+    let failDelete = false;
+    const deleteCalls: Array<{ messageId: string }> = [];
+    const transport = (
+      controller as unknown as {
+        transportSupervisor: {
+          getTransport: (
+            p: string,
+            id: string,
+          ) => {
+            callAction?: (req: {
+              action: string;
+              args?: Record<string, unknown>;
+              scopeKey: string;
+              chatId: string;
+              chatKind: WorldChatKind;
+              threadId?: string;
+              eventId?: string;
+            }) => Promise<{ ok: boolean; action: string; errorCode?: string; errorMessage?: string }>;
+          };
+        };
+      }
+    ).transportSupervisor.getTransport("feishu", botId);
+    const origCallAction = transport.callAction!.bind(transport);
+    transport.callAction = async (req) => {
+      if (req.action === "feishu.message.delete") {
+        deleteCalls.push({ messageId: String(req.args?.messageId ?? "") });
+        if (failDelete) {
+          return { ok: false, action: req.action, errorCode: "feishu_delete_403", errorMessage: "no recall perm" };
+        }
+        return { ok: true, action: req.action };
+      }
+      return origCallAction(req);
+    };
+
+    const sendFsMsg = (seq: number, text: string) =>
+      controller.ingestFrame({
+        platform: "feishu",
+        botId,
+        scopeKey,
+        waitForReplyMs: 3_000,
+        frame: {
+          header: { event_type: "im.message.receive_v1", event_id: `evt_del_${seq}`, app_id: botId },
+          event: {
+            sender: { sender_type: "user", sender_id: { open_id: "ou_del_u" } },
+            message: {
+              message_id: `om_del_in_${seq}`,
+              chat_id: "oc_r25_del",
+              chat_type: "group",
+              message_type: "text",
+              content: JSON.stringify({ text }),
+            },
+          },
+        },
+      });
+
+    // 1. Outbound drop + feishu.message.delete succeeds -> recalled cleanly, 0 card updates
+    failDelete = false;
+    nextReply = "[FS_DROP] 内部草稿";
+    const actStart1 = gateways.actions.length;
+    const delStart1 = deleteCalls.length;
+    const r1 = await sendFsMsg(1, "触发飞书出站拦截撤回");
+    expect(r1.outcome).toBe("dispatched");
+    expect(r1.receipts ?? []).toHaveLength(0);
+    expect(deleteCalls.slice(delStart1)).toHaveLength(1);
+    expect(deleteCalls[delStart1]!.messageId).toMatch(/^om_out_/);
+    expect(gateways.actions.slice(actStart1).filter((a) => a.action === "feishu.card.update")).toHaveLength(0);
+
+    // 2. Outbound drop + feishu.message.delete fails -> fallback feishu.card.update with clearButtons
+    failDelete = true;
+    nextReply = "[FS_DROP] 内部草稿二";
+    const actStart2 = gateways.actions.length;
+    const delStart2 = deleteCalls.length;
+    const r2 = await sendFsMsg(2, "触发撤回失败回退");
+    expect(r2.outcome).toBe("dispatched");
+    expect(deleteCalls.slice(delStart2)).toHaveLength(1);
+    const updates2 = gateways.actions.slice(actStart2).filter((a) => a.action === "feishu.card.update");
+    expect(updates2).toHaveLength(1);
+    const content2 = String((updates2[0]!.body as Record<string, unknown>)?.content ?? "");
+    expect(content2).toContain("🔇 已由出站规则静默拦截");
+    expect(content2).not.toContain("⏹ 停止");
+
+    // 3. NO_REPLY + feishu.message.delete succeeds -> recalled cleanly, 0 card updates
+    failDelete = false;
+    nextReply = "NO_REPLY";
+    const actStart3 = gateways.actions.length;
+    const delStart3 = deleteCalls.length;
+    const r3 = await sendFsMsg(3, "触发 NO_REPLY 撤回");
+    expect(r3.outcome).toBe("dispatched");
+    expect(deleteCalls.slice(delStart3)).toHaveLength(1);
+    expect(gateways.actions.slice(actStart3).filter((a) => a.action === "feishu.card.update")).toHaveLength(0);
+  });
+
+  it("Round 25 Test 4: Feishu quotedMessage, Chinese senderLabel, topicLabel, merge_forward, and post multi-image staging propagate into Session envelope", async () => {
+    const { controller, worldState, taskCalls } = await createLiveHarness();
+    const botId = "cli_r25_norm";
+    const topicScope = `feishu/${botId}/group/oc_r25_norm/topic/omt_r25_root`;
+    worldState.upsertAccount({
+      name: "fs-r25-norm-acc",
+      platform: "feishu",
+      botId,
+      botLabel: "R25 标准化测试",
+      agentId: "default_agent",
+      autoSession: true,
+      enabled: true,
+      config: { groupJoinPolicy: "auto_bind" },
+    });
+    controller.sync();
+
+    // 1. Auto-creates topic binding with explicit _world_topic_label + quotedMessage + Chinese senderLabel
+    const r1 = await controller.ingestFrame({
+      platform: "feishu",
+      botId,
+      scopeKey: topicScope,
+      waitForReplyMs: 3_000,
+      frame: {
+        header: { event_type: "im.message.receive_v1", event_id: "evt_norm_1", app_id: botId },
+        event: {
+          sender: { sender_type: "user", sender_id: { open_id: "ou_xiaoming" }, name: "王小明" },
+          message: {
+            message_id: "om_norm_1",
+            chat_id: "oc_r25_norm",
+            chat_name: "产品需求群",
+            thread_id: "omt_r25_root",
+            chat_type: "group",
+            message_type: "text",
+            content: JSON.stringify({ text: "@_user_1 这条需求什么时候上线？" }),
+            mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_norm" } }],
+            _world_topic_label: "Q4 发版排期讨论",
+            _world_quoted_message: {
+              id: "om_parent_88",
+              senderName: "李华",
+              text: "周四下午 3 点封版",
+            },
+          },
+        },
+      },
+    });
+    expect(r1.outcome).toBe("dispatched");
+    const autoBinding = worldState.listBindings().find((b) => b.scopeKey === topicScope);
+    expect(autoBinding?.topicLabel).toBe("Q4 发版排期讨论");
+    // Switch binding to on="all" so subsequent merge_forward / post test frames dispatch cleanly without @mention
+    worldState.patchBinding(autoBinding!.name, { on: "all", back: "off" });
+    controller.sync();
+
+    const env1 = JSON.parse(
+      ((taskCalls[0]!.input[0]!.payload as { text?: string }).text ?? "{}"),
+    ) as Record<string, unknown>;
+    expect(env1.senderLabel).toBe("王小明");
+    expect(env1.quotedMessage).toEqual({
+      id: "om_parent_88",
+      senderName: "李华",
+      text: "周四下午 3 点封版",
+    });
+    expect(String(env1.text)).toContain("[引用回复 李华: 周四下午 3 点封版]");
+    expect(String(env1.text)).toContain("这条需求什么时候上线？");
+    expect((env1.origin as Record<string, unknown>).topicLabel).toBe("Q4 发版排期讨论");
+
+    // 2. merge_forward with _world_merge_forward_text (no unsupported attachment)
+    const r2 = await controller.ingestFrame({
+      platform: "feishu",
+      botId,
+      scopeKey: topicScope,
+      waitForReplyMs: 3_000,
+      frame: {
+        header: { event_type: "im.message.receive_v1", event_id: "evt_norm_2", app_id: botId },
+        event: {
+          sender: { sender_type: "user", sender_id: { open_id: "ou_xiaoming" }, name: "王小明" },
+          message: {
+            message_id: "om_norm_2",
+            chat_id: "oc_r25_norm",
+            thread_id: "omt_r25_root",
+            chat_type: "group",
+            message_type: "merge_forward",
+            content: "{}",
+            _world_merge_forward_text: "[合并转发]\n李华: 接口已就绪\n王小明: 收到，开始联调",
+          },
+        },
+      },
+    });
+    expect(r2.outcome).toBe("dispatched");
+    const env2 = JSON.parse(
+      ((taskCalls[1]!.input[0]!.payload as { text?: string }).text ?? "{}"),
+    ) as Record<string, unknown>;
+    expect(String(env2.text)).toContain("接口已就绪");
+    expect(String(env2.text)).toContain("开始联调");
+    expect(env2.attachments).toBeUndefined();
+
+    // 3. merge_forward fallback when _world_merge_forward_text is absent
+    const r3 = await controller.ingestFrame({
+      platform: "feishu",
+      botId,
+      scopeKey: topicScope,
+      waitForReplyMs: 3_000,
+      frame: {
+        header: { event_type: "im.message.receive_v1", event_id: "evt_norm_3", app_id: botId },
+        event: {
+          sender: { sender_type: "user", sender_id: { open_id: "ou_xiaoming" }, name: "王小明" },
+          message: {
+            message_id: "om_norm_3",
+            chat_id: "oc_r25_norm",
+            thread_id: "omt_r25_root",
+            chat_type: "group",
+            message_type: "merge_forward",
+            content: "{}",
+          },
+        },
+      },
+    });
+    expect(r3.outcome).toBe("dispatched");
+    const env3 = JSON.parse(
+      ((taskCalls[2]!.input[0]!.payload as { text?: string }).text ?? "{}"),
+    ) as Record<string, unknown>;
+    expect(env3.text).toBe("[合并转发消息]");
+    expect(env3.attachments).toBeUndefined();
+
+    // 4. post with multiple images + stagedAttachments -> preserved without drop or duplication
+    const r4 = await controller.ingestFrame({
+      platform: "feishu",
+      botId,
+      scopeKey: topicScope,
+      waitForReplyMs: 3_000,
+      stagedAttachments: [
+        { kind: "image", label: "img1.png", fileName: "img1.png", mediaId: "img_key_1" },
+        { kind: "image", label: "img2.png", fileName: "img2.png", mediaId: "img_key_2" },
+      ],
+      frame: {
+        header: { event_type: "im.message.receive_v1", event_id: "evt_norm_4", app_id: botId },
+        event: {
+          sender: { sender_type: "user", sender_id: { open_id: "ou_xiaoming" }, name: "王小明" },
+          message: {
+            message_id: "om_norm_4",
+            chat_id: "oc_r25_norm",
+            thread_id: "omt_r25_root",
+            chat_type: "group",
+            message_type: "post",
+            content: JSON.stringify({
+              zh_cn: {
+                title: "UI 截图",
+                content: [
+                  [{ tag: "text", text: "请对比这两张图" }],
+                  [{ tag: "img", image_key: "img_key_1" }, { tag: "img", image_key: "img_key_2" }],
+                ],
+              },
+            }),
+          },
+        },
+      },
+    });
+    expect(r4.outcome).toBe("dispatched");
+    const env4 = JSON.parse(
+      ((taskCalls[3]!.input[0]!.payload as { text?: string }).text ?? "{}"),
+    ) as Record<string, unknown>;
+    expect(String(env4.text)).toContain("UI 截图");
+    expect(String(env4.text)).toContain("请对比这两张图");
+    expect(Array.isArray(env4.attachments)).toBe(true);
+    expect((env4.attachments as Array<{ kind: string; content: string }>)).toHaveLength(2);
+    expect((env4.attachments as Array<{ kind: string; content: string }>).map((a) => a.content)).toEqual([
+      "img_key_1",
+      "img_key_2",
+    ]);
+  });
+
+  it("Round 25 Test 5: Feishu open_id (ou_...) automatic approval card DM fallback pushes card directly to owner DM", async () => {
+    const gateways = new MockPlatformGateways();
+    await gateways.start();
+    closers.push(() => gateways.stop());
+
+    const { controller, worldState, client } = await createLiveHarness();
+    const botId = DEFAULT_MOCK_CREDENTIALS.feishu.appId;
+    const accRes = await client.post("/api/world/accounts", {
+      name: "fs-r25-appr",
+      platform: "feishu",
+      botId,
+      botLabel: "R25 飞书审批助手",
+      agentId: "default_agent",
+      autoSession: false,
+      credentials: {
+        appId: DEFAULT_MOCK_CREDENTIALS.feishu.appId,
+        appSecret: DEFAULT_MOCK_CREDENTIALS.feishu.appSecret,
+      },
+      config: {
+        liveTransport: true,
+        apiBaseUrl: gateways.apiBaseUrl("feishu"),
+        gatewayUrl: gateways.gatewayUrl("feishu"),
+        heartbeatMs: 5_000,
+        // Notice: NO private DM binding and NO sourceScopeKey on controller — only `ou_...` senderId!
+        controllers: [{ senderId: "ou_owner_feishu_99", label: "飞书主人", grantedAt: new Date().toISOString() }],
+      },
+    });
+    expect(accRes.status).toBe(201);
+    await waitForCondition(() => controller.getTransportStatus("feishu", botId).state === "connected");
+
+    const grpScopeA = `feishu/${botId}/group/oc_appr_a`;
+    const grpScopeB = `feishu/${botId}/group/oc_appr_b`;
+    worldState.upsertBinding({
+      name: "fs-appr-a",
+      scopeKey: grpScopeA,
+      sessionId: "sess-main",
+      botId,
+      platform: "feishu",
+      chatKind: "group",
+      chatLabel: "审批源群A",
+      on: "mention",
+      back: "reply",
+      emit: "final",
+      enabled: true,
+    });
+    worldState.upsertBinding({
+      name: "fs-appr-b",
+      scopeKey: grpScopeB,
+      sessionId: "sess-b",
+      botId,
+      platform: "feishu",
+      chatKind: "group",
+      chatLabel: "审批目标群B",
+      on: "mention",
+      back: "reply",
+      emit: "final",
+      enabled: true,
+    });
+    await controller.syncAsync();
+
+    const sendsBefore = gateways.outboundSends.length;
+    const { approval } = controller.requestCrossGroupShare(grpScopeA, {
+      targetScopeKey: grpScopeB,
+      requestedBy: "ou_member_x",
+    });
+
+    await waitForCondition(() =>
+      gateways.outboundSends
+        .slice(sendsBefore)
+        .some((s) => s.platform === "feishu" && s.body?.receive_id === "ou_owner_feishu_99"),
+    );
+
+    const dmCard = gateways.outboundSends
+      .slice(sendsBefore)
+      .find((s) => s.platform === "feishu" && s.body?.receive_id === "ou_owner_feishu_99")!;
+    expect(dmCard.body?.msg_type).toBe("interactive");
+    const cardJson = String(dmCard.body?.content ?? "");
+    expect(cardJson).toContain(approval.id);
+    expect(cardJson).toContain("✅ 批准");
+    expect(cardJson).toContain("❌ 拒绝");
+  });
 });

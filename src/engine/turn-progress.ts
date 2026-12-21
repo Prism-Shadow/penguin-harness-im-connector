@@ -20,6 +20,7 @@ import type {
   WorldDeliveryRecord,
   WorldDeliveryState,
   WorldInboundFilterFn,
+  WorldOutboundButton,
   WorldOutboundFilterContext,
   WorldOutboundFilterDecision,
   WorldOutboxReceipt,
@@ -304,7 +305,47 @@ function recordInPlaceLiveEditReceipt(args: {
   );
 }
 
-/** Manages a serialized `live_edit` progress message lifecycle on Telegram and Discord. */
+function isLiveEditPlatform(platform: WorldPlatform): platform is "telegram" | "discord" | "feishu" {
+  return platform === "telegram" || platform === "discord" || platform === "feishu";
+}
+
+function resolveLiveEditAction(
+  platform: "telegram" | "discord" | "feishu",
+  kind: "edit" | "delete",
+): string {
+  if (kind === "delete") {
+    return platform === "telegram"
+      ? "telegram.message.delete"
+      : platform === "discord"
+        ? "discord.message.delete"
+        : "feishu.message.delete";
+  }
+  return platform === "telegram"
+    ? "telegram.message.edit"
+    : platform === "discord"
+      ? "discord.message.edit"
+      : "feishu.card.update";
+}
+
+function buildLiveEditArgs(
+  platform: "telegram" | "discord" | "feishu",
+  msgId: string,
+  text: string,
+  clearButtons: boolean,
+  stopButtons: WorldOutboundButton[][] | null,
+): Record<string, unknown> {
+  if (platform === "feishu") {
+    return {
+      messageId: msgId,
+      markdown: text,
+      text,
+      ...(clearButtons ? { clearButtons: true } : stopButtons ? { buttons: stopButtons } : {}),
+    };
+  }
+  return { messageId: msgId, text, ...(clearButtons ? { clearButtons: true } : {}) };
+}
+
+/** Manages a serialized `live_edit` progress message/card lifecycle on Telegram, Discord, and Feishu. */
 export function createLiveEditPlaceholderController(
   port: TurnDispatcherPort,
   binding: WorldBindingRecord,
@@ -313,15 +354,16 @@ export function createLiveEditPlaceholderController(
   enabled: boolean,
 ): LiveEditPlaceholderController {
   let placeholderMsgId: string | null = null;
+  let stopButtons: WorldOutboundButton[][] | null = null;
   let placeholderFinalized = false;
   let lastProgressEditAtMs = 0;
   let editChain: Promise<void> = Promise.resolve();
 
-  const editBestEffort = (text: string, clearButtons: boolean): Promise<boolean> => {
-    if (!placeholderMsgId) return Promise.resolve(false);
-    if (binding.platform !== "telegram" && binding.platform !== "discord") return Promise.resolve(false);
-    const msgId = placeholderMsgId;
-    const action = binding.platform === "telegram" ? "telegram.message.edit" : "discord.message.edit";
+  const callSerializedAction = (
+    action: string,
+    args: Record<string, unknown>,
+    msgId: string,
+  ): Promise<boolean> => {
     const op = editChain
       .catch(() => {})
       .then(async () => {
@@ -331,7 +373,7 @@ export function createLiveEditPlaceholderController(
           chatKind: binding.chatKind,
           ...(frame.threadId ? { threadId: frame.threadId } : {}),
           action,
-          args: { messageId: msgId, text, ...(clearButtons ? { clearButtons: true } : {}) },
+          args,
           eventId: msgId,
         });
         return res.ok;
@@ -341,28 +383,24 @@ export function createLiveEditPlaceholderController(
     return op;
   };
 
-  const deleteBestEffort = (): Promise<boolean> => {
-    if (!placeholderMsgId) return Promise.resolve(false);
-    if (binding.platform !== "telegram" && binding.platform !== "discord") return Promise.resolve(false);
+  const editBestEffort = (text: string, clearButtons: boolean): Promise<boolean> => {
+    if (!placeholderMsgId || !isLiveEditPlatform(binding.platform)) return Promise.resolve(false);
     const msgId = placeholderMsgId;
-    const action = binding.platform === "telegram" ? "telegram.message.delete" : "discord.message.delete";
-    const op = editChain
-      .catch(() => {})
-      .then(async () => {
-        const res = await port.transportSupervisor.callAction(binding.platform, binding.botId, {
-          scopeKey: binding.scopeKey,
-          chatId: frame.chatId,
-          chatKind: binding.chatKind,
-          ...(frame.threadId ? { threadId: frame.threadId } : {}),
-          action,
-          args: { messageId: msgId },
-          eventId: msgId,
-        });
-        return res.ok;
-      })
-      .catch(() => false);
-    editChain = op.then(() => {});
-    return op;
+    return callSerializedAction(
+      resolveLiveEditAction(binding.platform, "edit"),
+      buildLiveEditArgs(binding.platform, msgId, text, clearButtons, stopButtons),
+      msgId,
+    );
+  };
+
+  const deleteBestEffort = (): Promise<boolean> => {
+    if (!placeholderMsgId || !isLiveEditPlatform(binding.platform)) return Promise.resolve(false);
+    const msgId = placeholderMsgId;
+    return callSerializedAction(
+      resolveLiveEditAction(binding.platform, "delete"),
+      { messageId: msgId },
+      msgId,
+    );
   };
 
   return {
@@ -371,6 +409,7 @@ export function createLiveEditPlaceholderController(
       try {
         const replyId = binding.back === "reply" ? (frame.replyToMessageId ?? frame.eventId) : undefined;
         const stopBtnData = buildStopCallbackData(port.stopCallbackSessionAliases, runSessionId);
+        stopButtons = [[{ label: "⏹ 停止", callbackData: stopBtnData, style: "danger" }]];
         const res = await port.transportSupervisor.sendMessage(binding.platform, binding.botId, {
           scopeKey: binding.scopeKey,
           chatKind: binding.chatKind,
@@ -378,9 +417,9 @@ export function createLiveEditPlaceholderController(
           ...(frame.threadId ? { threadId: frame.threadId } : {}),
           ...(replyId ? { replyToMessageId: replyId } : {}),
           text: "⏳ 正在处理中…",
-          markdown: false,
+          markdown: binding.platform === "feishu",
           mode: replyId ? "reply" : "send",
-          buttons: [[{ label: "⏹ 停止", callbackData: stopBtnData, style: "danger" }]],
+          buttons: stopButtons,
         });
         if (res.ok && res.remoteMessageId) placeholderMsgId = res.remoteMessageId;
       } catch {
@@ -429,7 +468,9 @@ export function createLiveEditPlaceholderController(
       if (!placeholderMsgId || placeholderFinalized) return;
       placeholderFinalized = true;
       if (aborted || finishMode === "aborted") {
-        void editBestEffort("⏹ 已停止处理。", true);
+        const stopText =
+          binding.platform === "feishu" ? "⏹ 已停止本轮任务，上下文已保留" : "⏹ 已停止处理。";
+        void editBestEffort(stopText, true);
       } else if (finishMode === "completed") {
         void editBestEffort("✅ 已完成", true);
       }

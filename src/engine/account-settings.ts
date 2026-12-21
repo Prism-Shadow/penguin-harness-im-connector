@@ -156,7 +156,7 @@ export function setAccountTurnProgressMode(
   const labelMap: Record<WorldTurnProgressMode, string> = {
     off: "关闭进度提示",
     reaction: "表情进度提示（👀 → ✅）",
-    live_edit: "实时进度消息 + 停止按钮（Telegram/Discord）",
+    live_edit: "实时进度消息 + 停止按钮（Telegram/Discord/飞书）",
   };
   port.recordActivity({
     kind: "action",

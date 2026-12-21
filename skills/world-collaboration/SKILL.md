@@ -1,7 +1,7 @@
 ---
 name: world-collaboration
 description: "Guide Penguin Agents through Day 0 IM/GitHub onboarding, the 4-quadrant World communication model, multi-group collaboration, dual-direction scriptable hook filters, zero-code presets, scheduled cursor digests, and Router-Worker orchestration."
-version: 2026.12.20.2
+version: 2026.12.21.1
 ---
 
 # Penguin World Collaboration Guide
@@ -149,11 +149,12 @@ Combine a lightweight `per_account` Router with isolated Worktree Workers for co
    - Guarded by duplicate-dispatch protection (`worker_already_running`, override with `forceNew: true`) and concurrency cap (`maxConcurrentWorkers`, HTTP 429 `worker_concurrency_limit`).
    - Release and clean up after merge/completion with `world_handover_scope(action="release", cleanupWorktree=true)`.
 3. **Human Decision Cards (`world_ask_user`)**:
-   - Send 2–4 structured options (native buttons on Telegram/Discord; numbered fallback on QQ/Feishu/GitHub).
+   - Send 2–4 structured options (native buttons on Telegram/Discord/Feishu; numbered fallback on QQ/GitHub).
    - Enforces allowed respondents, idempotent single-resolution, expiration, and automatic resumption of the originating Session once answered.
 4. **Live Session Relay (`world_relay_session` / `/relay`)**:
    - Atomically unbinds `fromScopeKey`, binds the same `sessionId` onto `toScopeKey`, and notifies both sides—ideal for prototyping in a private DM and handing off into a team channel with full AI memory intact.
 5. **Turn Control & Real Telemetry (`/stop`, `/status`, `/sessions`, `world_stop_turn`)**:
-   - `/stop` or `world_stop_turn` immediately aborts the active turn and releases the FIFO lock while preserving full Session context.
-   - `turnProgressMode` supports `reaction` (`👀 -> ✅`), `live_edit` (in-place status card with a Stop button on Telegram/Discord), or `off`.
+   - `/stop`, `world_stop_turn`, or clicking a `⏹ 停止` (`wstop:`) button on Telegram/Discord/Feishu immediately aborts the active turn and releases the FIFO lock while preserving full Session context.
+   - `turnProgressMode` supports `reaction` (`👀 -> ✅`), `live_edit` (in-place status message/card with a Stop button on Telegram/Discord/Feishu, plus automatic delete/recall via `feishu.message.delete` on outbound drop or `NO_REPLY`), or `off`.
+   - **Feishu Native Enhancements**: supports `live_edit` interactive progress cards + `⏹ 停止` fast-path + auto-recall (`feishu.message.delete`), group member name lookup (`feishu.chat.members`), parent `quotedMessage` context, root topic title (`topicLabel`), rich-text (`post`) multi-image staging, `merge_forward` expansion, and `open_id` (`ou_*`) proactive owner DM fallback for approval cards.
    - Use `world_guide(topic=...)` at runtime to retrieve concise CLI/tool recipes for `onboarding`, `multi_group`, `group_timing`, `router_worker`, or `cli_atoms`.

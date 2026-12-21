@@ -108,7 +108,7 @@ flowchart TD
   - 高危审批（跨群共享、单群重开、外发文件、合并 GitHub PR）仅接受 **桌面审批弹窗** 或 **授权操作人在私聊中的按钮/指令确认**，群内任何 `/confirm` 一律拒绝。
 
 ### 3. 任务过程反馈、打断与交互控制
-- **过程反馈（`turnProgressMode`）**：账号级三档——`reaction`（默认：接单 `👀`、完成 `✅`，含飞书 `OnIt`/`DONE`、GitHub 评论 `eyes`/`+1`）、`live_edit`（Telegram/Discord 原地刷新进度占位消息并附 `⏹ 停止` 按钮，出站被过滤拦截时自动删除占位消息不留幽灵文本）、`off`。
+- **过程反馈（`turnProgressMode`）**：账号级三档——`reaction`（默认：接单 `👀`、完成 `✅`，含飞书 `OnIt`/`DONE`、GitHub 评论 `eyes`/`+1`）、`live_edit`（Telegram / Discord / **飞书**原地刷新进度占位消息/卡片并附 `⏹ 停止` 按钮，出站被过滤拦截或 `NO_REPLY` 时自动撤回/删除占位消息不留幽灵文本）、`off`。
 - **中途打断（`/stop`）**：IM 发 `/stop`、点进度卡 `⏹ 停止` 按钮、或 CLI/桌面触发 `abortScopeTurn`，立即调用 `SessionManager.abortTask` 中止当前轮并释放 FIFO 串行锁，**保留完整 Session 上下文**，后续消息直接纠偏续聊。
 - **会话接力（`/relay`）**：原子完成「源 `scopeKey` 摘绑 → 目标 `scopeKey` 挂载同一 `sessionId` → 双侧透明告知」，实现私聊调通后无缝迁入团队群（原聊天历史留在源处不泄露，AI 记忆连续）。
 - **通用交互提问卡（`world_ask_user`）**：Agent 需人工决策时发起 2–4 选项确认卡（Telegram / Discord / 飞书原生交互按钮，QQ / GitHub 自动降级编号文本；校验作答人、幂等防重、超时自动置 `expired`），作答后原地冻结卡片并将结果回流原 Session 续跑。
@@ -149,12 +149,12 @@ flowchart TD
 
 ---
 
-## 五、当前实现现状（Round 24）与演进对照
+## 五、当前实现现状（Round 25）与演进对照
 
-| 架构模块 | 当前状态（Round 24 实测） | 说明与剩余外部条件 |
+| 架构模块 | 当前状态（Round 25 实测） | 说明与剩余外部条件 |
 |---|---|---|
 | **① 主动接收 & ② 主动发送/动作** | ✅ **五平台真机全链路闭环**（QQ / Discord / Telegram / GitHub / **飞书**） | 微信待具备测试账号后补齐实网验收（协议层与 Mock 单测已 100% 绿）。 |
-| **飞书官方长连接与原生卡片** | ✅ 零依赖原生二进制 Protobuf（`pbbp2.Frame`）长连接、`im:chat:readonly` 真实群名缓存、普通群 2 层 + 话题群 3 层上下文隔离、`card.action.trigger` + `feishu.card.update` 原地冻结、远端历史与多模态均真机打通 | 已在开放平台免审发布 `v0.0.2` 并完成双群真机验收。 |
+| **飞书官方长连接与原生卡片** | ✅ 零依赖原生二进制 Protobuf（`pbbp2.Frame`）长连接、`im:chat:readonly` 真实群名与群成员名缓存（`feishu.chat.members`）、普通群 2 层 + 话题群 3 层上下文隔离（含话题根标题 `topicLabel`）、`live_edit` 流式进度卡片 + `⏹ 停止` 快通道 + 拦截自动撤回（`feishu.message.delete`）、`card.action.trigger` + `feishu.card.update` 原地冻结、引用回复原文（`quotedMessage`）、富文本多图、`merge_forward` 合并转发、远端历史与 `open_id` 主动私聊审批卡直达 | 已在开放平台免审发布并完成双群真机验收。 |
 | **③ 被动接收 & ④ 被动发送双端脚本 + 纯本地热演进** | ✅ 对称双端 Hook + 4 预设 + **纯本地优先（零 Git 强依赖）快照修订、Dry-Run 干跑、3 连败自动熔断回滚 + 宿主同 PID 进程内单插件热重载/回滚**全链路实测通过 | 见第八节 8.1（同时支持无 Git 本地目录与可选 Git 仓库同步）。 |
 | **离线恢复与冷启动消息洪峰治理（Offline Catch-Up）** | ✅ `world_transport_watermarks` 跨重启水位持久化 + 三档策略（`skip_to_now` / `digest_batch` / `replay_recent`）+ 15 分钟陈旧回复 TTL 硬拦截，经真实关机断网 → 多平台离线发消息 → 冷启动开机实网压测验证 | 见第八节 8.2（2 次重启幂等 0 重复触发）。 |
 | **独立插件化 & 工程架构整洁度** | ✅ `@penguinharness/world` 9 层单向无环独立插件（0 超 900 行、Web 全部 ≤450 行、0 超 150 行函数、0 嵌套 >4、0 循环依赖、0 `world-im` 残留、0 runtime deps、全量 Vitest 全绿、真实 `.tgz` 打包校验通过） | 极简宿主 `SXP-Simon/penguin-harness#6` 与独立插件 `Prism-Shadow/penguin-harness-im-connector#2` 待正式发版时转 Ready 提上游。 |
@@ -174,7 +174,7 @@ flowchart TD
 | **④ 被动发送（Passive Outbound Hook）** | 覆盖两类自动外发：`source: "inbound_reply"`（对入站消息的原路回传）与 `source: "desktop_sync"`（桌面主对话自动同步，**默认关闭**防桌面自言自语误发进群）→ **(a) 过滤内部 thinking/工具日志与 `NO_REPLY` 沉默出口** → **(b) 出站过滤脚本链**（先通配，再 Binding 专属 `outboundFilter`；返回 `drop` 或 `send(textOverride?, markdown?)`；5000ms 超时；零密钥环境变量；`onError` **严格 fail-closed 默认 `drop`**）→ **(c) `sendChecked` 复核**（账号指纹、稳定 `scopeKey`、原消息回复窗口 TTL 及离线陈旧保护 `stale_offline_reply_blocked`）→ **(d) 平台传输发送**（分片/格式适配 + 更新 `👀→✅` 或 `live_edit` 终态；若被出站脚本 `drop` 则自动删去 `live_edit` 占位消息）。 | 回复窗口过期或超过 15 分钟离线时效绝不偷偷群发；结果不明标 `uncertain` 不盲重发；`desktop_sync` 与 `inbound_reply` 严格互斥防双发；脚本异常绝不泄露未脱敏原文。 |
 
 ### 2. IM 群聊与私聊收益验收清单（100% 已验证）
-1. **五平台原生协议**：QQ 原生 Markdown 分片与 `qq.group.state`；Discord 三层子线程、2000 字分片、远端历史、原生按钮与 Slash 指令；Telegram 安全 HTML、4096 字分片、相册合批、Forum 话题名、多模态、`live_edit`+`⏹ 停止`、`world_ask_user` 冻结续跑；**飞书零依赖二进制 Protobuf WS 长连接、普通群/话题群 3 层上下文隔离、真实群名缓存、`OnIt`/`DONE` 贴表情、原生交互卡片按钮原地冻结**。
+1. **五平台原生协议**：QQ 原生 Markdown 分片与 `qq.group.state`；Discord 三层子线程、2000 字分片、远端历史、原生按钮与 Slash 指令；Telegram 安全 HTML、4096 字分片、相册合批、Forum 话题名、多模态、`live_edit`+`⏹ 停止`、`world_ask_user` 冻结续跑；**飞书零依赖二进制 Protobuf WS 长连接、普通群/话题群 3 层上下文隔离、真实群名与群成员名缓存（`feishu.chat.members`）、`OnIt`/`DONE` 贴表情、`live_edit` 流式进度卡片 + `⏹ 停止` 快通道 + 拦截自动撤回（`feishu.message.delete`）、原生交互卡片按钮原地冻结、引用回复原文（`quotedMessage`）、话题根标题、富文本多图、`merge_forward` 合并转发与 `open_id` 主动私聊**。
 2. **群聊定制与多人并发**：30% 概率触发、连发 3 秒防抖合批、VIP 发图触发、出站脱敏与草稿拦截、超时 fail-closed；同群/同 PR 多人并发严格 1:1 零重复、跨群 0 串台、陌生群友 `chat_only` 硬拦截。
 3. **Day 0 与零配置 CLI**：桌面聊天 `world_onboard` 内嵌接入卡；`penguin world` 省略 `--server` 自动探测连接本机 Penguin Server（`PORT` / `7364` / `7378`），彻底不依赖私有 `world-im`；桌面 Dock 滚动与 1024px 宽窄屏无缝切换不白屏。
 

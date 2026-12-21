@@ -238,7 +238,65 @@ function parseDiscordStopCallback(
   });
 }
 
-/** Extracts a `wstop:` button callback from direct, Telegram callback_query, or Discord interaction frames. */
+function parseFeishuStopCallback(
+  req: WorldIngestRequest,
+  botId: string,
+): ParsedStopCallback | null {
+  const { frame } = req;
+  const header = asRecord(frame.header);
+  const event = isRecord(frame.event) ? frame.event : frame;
+  const action = asRecord(event.action);
+  const value = asRecord(action.value);
+  const metadata = asRecord(frame.metadata);
+  const rawSessionToken = extractStopToken(
+    firstString(value.callbackData, value.data, metadata.callbackData),
+  );
+  if (!rawSessionToken) return null;
+
+  const operator = asRecord(event.operator);
+  const context = asRecord(event.context);
+  const senderId = firstString(operator.open_id, operator.user_id, event.open_id, frame.senderId);
+  const rawScopeKey = firstString(req.scopeKey, value.scopeKey);
+  const parsedScope = rawScopeKey ? parseScopeKey(rawScopeKey, "feishu", botId) : null;
+  const chatKind: WorldChatKind =
+    value.chatKind === "private"
+      ? "private"
+      : value.chatKind === "group"
+        ? "group"
+        : (parsedScope?.chatKind ?? "group");
+  const chatId = firstString(
+    context.open_chat_id,
+    event.open_chat_id,
+    value.chatId,
+    parsedScope?.chatId,
+  );
+  const threadId = firstString(value.threadId, parsedScope?.threadId);
+  const scopeKey =
+    rawScopeKey ??
+    (chatId
+      ? threadId
+        ? `feishu/${botId}/${chatKind}/${chatId}/topic/${threadId}`
+        : `feishu/${botId}/${chatKind}/${chatId}`
+      : undefined);
+  const messageId = firstString(context.open_message_id, event.open_message_id, value.messageId);
+
+  return omitUndefined<ParsedStopCallback>({
+    interactionId:
+      firstString(header.event_id, event.token, req.interactionId, messageId) ??
+      `fs_stop_${randomUUID().slice(0, 10)}`,
+    rawSessionToken,
+    senderId,
+    senderLabel: firstString(operator.name, senderId),
+    botId,
+    chatKind,
+    chatId,
+    threadId,
+    scopeKey,
+    messageId,
+  });
+}
+
+/** Extracts a `wstop:` button callback from direct, Telegram callback_query, Discord interaction, or Feishu card action frames. */
 export function extractStopCallback(req: WorldIngestRequest): ParsedStopCallback | null {
   const { platform, frame } = req;
   const botId = extractBotId(req);
@@ -250,6 +308,9 @@ export function extractStopCallback(req: WorldIngestRequest): ParsedStopCallback
   }
   if (platform === "discord" && asNonEmptyString(frame.t) === "INTERACTION_CREATE") {
     return parseDiscordStopCallback(req, botId);
+  }
+  if (platform === "feishu") {
+    return parseFeishuStopCallback(req, botId);
   }
   return null;
 }

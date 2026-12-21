@@ -130,6 +130,11 @@ export function resolveAutoApprovalCardTarget(
       const numericCtrl = controllers.find((c) => /^-?\d+$/.test(c.senderId.trim()));
       if (numericCtrl) return `telegram/${bot.botId}/private/${numericCtrl.senderId.trim()}`;
     }
+
+    if (bot.platform === "feishu" && port.transportSupervisor.getTransport("feishu", bot.botId)) {
+      const openIdCtrl = controllers.find((c) => c.senderId.trim().startsWith("ou_"));
+      if (openIdCtrl) return `feishu/${bot.botId}/private/${openIdCtrl.senderId.trim()}`;
+    }
   }
   return null;
 }
