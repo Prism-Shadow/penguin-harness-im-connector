@@ -4,18 +4,24 @@
  * Pure simulation: zero DB writes, zero inbox writes, zero tasks, zero outbound sends.
  */
 
-import type {
-  WorldAccountRecord,
-  WorldBindingRecord,
-  WorldCompatibilityResult,
-  WorldConsumerManifest,
-  WorldExplainAction,
-  WorldExplainMatch,
-  WorldExplainPreset,
-  WorldExplainRequest,
-  WorldExplainResponse,
-  WorldMessagePart,
-  WorldPlatformManifest,
+import {
+  normalizeWorldControllers,
+  normalizeWorldMemberToolPolicy,
+  normalizeWorldTurnProgressMode,
+  type WorldAccountRecord,
+  type WorldBindingRecord,
+  type WorldCompatibilityResult,
+  type WorldConsumerManifest,
+  type WorldExplainAction,
+  type WorldExplainMatch,
+  type WorldExplainPipelineStep,
+  type WorldExplainPreset,
+  type WorldExplainRequest,
+  type WorldExplainResponse,
+  type WorldHookFilterDirection,
+  type WorldHookFilterRule,
+  type WorldMessagePart,
+  type WorldPlatformManifest,
 } from "../shared/vocabulary.js";
 import { getConsumerManifest, getPlatformManifest } from "./manifests.js";
 import {
@@ -28,6 +34,7 @@ export interface ExplainEvaluationContext {
   bindings: readonly WorldBindingRecord[];
   accounts: readonly WorldAccountRecord[];
   isHistoryRetained: (scopeKey: string) => boolean;
+  filters?: readonly WorldHookFilterRule[];
 }
 
 interface ResolvedScenario {
@@ -477,6 +484,204 @@ function evaluateAutoSessionAccountMatches(params: {
   return { matches, allowsReply, allowsSend };
 }
 
+function matchesFilterScopePattern(ruleScopeKey: string, eventScopeKey: string): boolean {
+  const rule = ruleScopeKey.trim();
+  const event = eventScopeKey.trim();
+  if (!rule || rule === "*") return true;
+  if (rule === event) return true;
+  if (rule.endsWith("*")) return event.startsWith(rule.slice(0, -1));
+  return false;
+}
+
+function findMatchingExplainFilters(params: {
+  filters: readonly WorldHookFilterRule[] | undefined;
+  direction: WorldHookFilterDirection;
+  scopeKey: string;
+  matchedBindings: readonly WorldBindingRecord[];
+}): WorldHookFilterRule[] {
+  const { filters, direction, scopeKey, matchedBindings } = params;
+  if (!filters || filters.length === 0) return [];
+  const attachedNames = new Set<string>();
+  const matchedBindingNames = new Set<string>();
+  for (const b of matchedBindings) {
+    matchedBindingNames.add(b.name);
+    const attached = direction === "inbound" ? b.inboundFilter : b.outboundFilter;
+    if (attached?.trim()) attachedNames.add(attached.trim());
+  }
+  const out: WorldHookFilterRule[] = [];
+  for (const rule of filters) {
+    if (!rule.enabled || rule.direction !== direction) continue;
+    const bindingMatch =
+      attachedNames.has(rule.name) ||
+      (rule.bindingName ? matchedBindingNames.has(rule.bindingName) : false);
+    const scopeMatch = !rule.bindingName && matchesFilterScopePattern(rule.scopeKey, scopeKey);
+    if (bindingMatch || scopeMatch) out.push(rule);
+  }
+  return out;
+}
+
+function describeTrustTierSummary(
+  senderId: string | undefined,
+  account: WorldAccountRecord | undefined,
+): string {
+  const controllers = account ? normalizeWorldControllers(account.config.controllers) : [];
+  if (senderId && controllers.some((c) => c.senderId === senderId)) {
+    return `发送者 ${senderId} 命中可信控制者（trusted_controller）`;
+  }
+  if (senderId) {
+    return `发送者 ${senderId} 为普通成员（untrusted_member）`;
+  }
+  return controllers.length > 0
+    ? `已配置 ${controllers.length} 位可信控制者（未指定 senderId，按普通成员预演）`
+    : "未指定 senderId（默认按普通成员沙箱策略预演）";
+}
+
+function buildExplainPipelineSteps(params: {
+  req: WorldExplainRequest;
+  scenario: ResolvedScenario;
+  targetScopeKey?: string;
+  targetBinding?: WorldBindingRecord;
+  matches: readonly WorldExplainMatch[];
+  actions: readonly WorldExplainAction[];
+  platformManifest: WorldPlatformManifest;
+  eventCompat: WorldCompatibilityResult;
+  ctx: ExplainEvaluationContext;
+}): WorldExplainPipelineStep[] {
+  const { req, scenario, targetScopeKey, targetBinding, matches, actions, platformManifest, eventCompat, ctx } =
+    params;
+  const matchedResults = matches.filter((m) => m.decision === "matched");
+  const anyMatched = matchedResults.length > 0;
+  const anyIncompatible = !anyMatched && matches.some((m) => m.decision === "incompatible");
+  const matchedBindings = ctx.bindings.filter((b) =>
+    matchedResults.some((m) => m.bindingName === b.name),
+  );
+  const primaryBinding = matchedBindings[0] ?? targetBinding;
+  const effectiveScopeKey = targetScopeKey ?? primaryBinding?.scopeKey ?? `${scenario.platform}/*`;
+  const matchedAccount = ctx.accounts.find((a) =>
+    primaryBinding
+      ? a.platform === primaryBinding.platform && a.botId === primaryBinding.botId
+      : a.enabled && a.platform === scenario.platform,
+  );
+
+  const inboundFilters = findMatchingExplainFilters({
+    filters: ctx.filters,
+    direction: "inbound",
+    scopeKey: effectiveScopeKey,
+    matchedBindings: matchedBindings.length > 0 ? matchedBindings : primaryBinding ? [primaryBinding] : [],
+  });
+  const outboundFilters = findMatchingExplainFilters({
+    filters: ctx.filters,
+    direction: "outbound",
+    scopeKey: effectiveScopeKey,
+    matchedBindings: matchedBindings.length > 0 ? matchedBindings : primaryBinding ? [primaryBinding] : [],
+  });
+
+  const isInteraction = scenario.eventType === "interaction.created";
+  const isControlCmd = /^\/(new|reset|stop|status|help|approve|confirm|reject|bind|unbind)\b/i.test(
+    scenario.text.trim(),
+  );
+  const firstMatch = matchedResults[0] ?? matches[0];
+  const stoppedAtInbound = !anyMatched;
+  const inboundFilterNames = inboundFilters.map((f) => f.name);
+  const inboundFact = anyMatched
+    ? `命中唤醒规则「${firstMatch?.bindingName ?? "自动会话"}」${inboundFilterNames.length > 0 ? `；入站过滤脚本：${inboundFilterNames.join("、")}` : "；无额外入站过滤脚本"}`
+    : `未唤醒会话（${firstMatch?.code ?? "skipped"}）：${firstMatch?.reason ?? "事件被跳过"}${inboundFilterNames.length > 0 ? `；入站过滤脚本：${inboundFilterNames.join("、")}` : ""}`;
+
+  const matchedSessionId = matchedResults.find((m) => m.sessionId)?.sessionId;
+  const isAutoSession = matchedResults.some((m) => m.code === "auto_session");
+  const fifoFact = stoppedAtInbound
+    ? "入站未放行，跳过会话串行排队"
+    : matchedSessionId
+      ? `按目标会话 ${matchedSessionId} 进入 FIFO 串行队列`
+      : isAutoSession
+        ? "由整号 autoSession 创建/复用目标会话并进入 FIFO 串行队列"
+        : "按目标会话进入 FIFO 串行队列";
+
+  const memberPolicy = normalizeWorldMemberToolPolicy(matchedAccount?.config?.memberToolPolicy);
+  const progressMode = normalizeWorldTurnProgressMode(
+    matchedAccount?.turnProgressMode ?? matchedAccount?.config?.turnProgressMode,
+  );
+  const backMode =
+    primaryBinding?.back ??
+    matchedAccount?.defaultBack ??
+    (platformManifest.readOnly ? "off" : "reply");
+  const outboundFilterNames = outboundFilters.map((f) => f.name);
+  const replyAction = actions.find((a) => a.name === "reply");
+  const sendAction = actions.find((a) => a.name === "send");
+  const compatStatus = firstMatch?.compatibility?.status ?? eventCompat.status;
+  const ttlText = replyAction?.ttlMs ? `${Math.round(replyAction.ttlMs / 1000)}s 回复窗口` : "无回复窗口";
+  const deliverBlocked =
+    anyIncompatible ||
+    compatStatus === "incompatible" ||
+    (!stoppedAtInbound && !replyAction?.available && !sendAction?.available);
+  const deliverState: WorldExplainPipelineStep["state"] = deliverBlocked
+    ? "failed"
+    : stoppedAtInbound
+      ? "pending"
+      : "done";
+
+  return [
+    {
+      key: "ingest",
+      title: "收到平台事件",
+      state: "done",
+      fact: `平台 ${scenario.platform} · 空间 ${targetScopeKey ?? primaryBinding?.scopeKey ?? "未指定"} · 事件 ${scenario.eventType} (v${scenario.version})`,
+    },
+    {
+      key: "identity",
+      title: "识别身份与来源",
+      state: "done",
+      fact: `会话类型 ${scenario.kind} · 来源 ${effectiveScopeKey} · ${describeTrustTierSummary(req.senderId, matchedAccount)}`,
+    },
+    {
+      key: "fast_path",
+      title: "控制指令与交互快通道",
+      state: "done",
+      fact: isInteraction
+        ? `命中交互快通道（interaction.created${scenario.action ? ` · ${scenario.action}` : ""}）`
+        : isControlCmd
+          ? "命中斜杠控制指令快通道，优先执行控制命令"
+          : "常规消息路径，进入入站规则与过滤脚本链路",
+    },
+    {
+      key: "inbound_gate",
+      title: "入站规则与过滤脚本",
+      state: stoppedAtInbound ? "stopped" : "done",
+      fact: inboundFact,
+      ...(firstMatch?.reason ? { detail: firstMatch.reason } : {}),
+      ...(inboundFilters[0]?.name ? { filterName: inboundFilters[0].name } : {}),
+    },
+    {
+      key: "fifo_queue",
+      title: "会话串行排队",
+      state: stoppedAtInbound ? "pending" : "done",
+      fact: fifoFact,
+    },
+    {
+      key: "execute_guard",
+      title: "模型执行与工具守卫",
+      state: stoppedAtInbound ? "pending" : "done",
+      fact: `untrusted_member 沙箱策略：${memberPolicy} · 进度反馈模式：${progressMode}`,
+    },
+    {
+      key: "outbound_gate",
+      title: "出站把关（NO_REPLY 与脚本）",
+      state: stoppedAtInbound ? "pending" : "done",
+      fact: `回传模式 back=${backMode} · ${outboundFilterNames.length > 0 ? `出站脚本：${outboundFilterNames.join("、")}` : "无出站脚本"} · 异常 fail-closed 保护`,
+      ...(outboundFilters[0]?.name ? { filterName: outboundFilters[0].name } : {}),
+    },
+    {
+      key: "deliver",
+      title: "sendChecked 复核送达",
+      state: deliverState,
+      fact: `兼容性 ${compatStatus} · ${ttlText} · 原渠道目标 ${effectiveScopeKey}`,
+      ...(deliverBlocked && (firstMatch?.reason || replyAction?.reason)
+        ? { detail: firstMatch?.reason ?? replyAction?.reason }
+        : {}),
+    },
+  ];
+}
+
 /**
  * Side-Effect-Free Routing & Capability Explain.
  * Pure evaluation: zero DB writes, zero inbox writes, zero tasks, zero outbound sends.
@@ -570,6 +775,18 @@ export function evaluateExplain(
     isHistoryRetained: ctx.isHistoryRetained,
   });
 
+  const pipelineSteps = buildExplainPipelineSteps({
+    req,
+    scenario,
+    targetScopeKey,
+    targetBinding,
+    matches,
+    actions,
+    platformManifest,
+    eventCompat,
+    ctx,
+  });
+
   return {
     sideEffects: false,
     eventSummary: {
@@ -586,5 +803,6 @@ export function evaluateExplain(
     },
     matches,
     actions,
+    pipelineSteps,
   };
 }

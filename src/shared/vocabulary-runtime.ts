@@ -287,6 +287,24 @@ export interface WorldExplainAction {
   ttlMs?: number;
 }
 
+export interface WorldExplainPipelineStep {
+  key: string;
+  title: string;
+  state: "done" | "stopped" | "failed" | "pending";
+  fact: string;
+  detail?: string;
+  filterName?: string;
+}
+
+export interface WorldFilterSourceRecord {
+  name: string;
+  scriptPath: string;
+  content: string;
+  sha256: string;
+  currentRevision: number;
+  updatedAt: string;
+}
+
 export interface WorldExplainResponse {
   sideEffects: false;
   eventSummary: {
@@ -303,6 +321,7 @@ export interface WorldExplainResponse {
   };
   matches: WorldExplainMatch[];
   actions: WorldExplainAction[];
+  pipelineSteps?: WorldExplainPipelineStep[];
 }
 
 export type WorldDeliveryState =

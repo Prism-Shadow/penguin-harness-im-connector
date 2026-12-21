@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import type { PatchWorldGlobalSettingsInput, UpsertWorldInboundFilterInput, WorldGlobalSettings } from "../storage/index.js";
 import { buildScopeCapabilityMatrix, checkBindingCompatibility, evaluateExplain, getPlatformManifest, getScopePromptExamples, getSetupGuides, redactDiagnosticSecrets, type BindingCompatibilityInput, type BuildScopeCapabilityMatrixInput } from "../capabilities/index.js";
 import { WorldTransportSupervisor, type WorldPlatformTransport, type WorldTransportCredentials, type WorldTransportWatermarkUpdate } from "../transports/index.js";
-import type { WorldAccountTestRequest, WorldActivityEntry, WorldApprovalEffect, WorldApprovalRecord, WorldBindingRecord, WorldCompatibilityResult, WorldDeliveryRecord, WorldDeliveryState, WorldDiagnosticResult, WorldExplainRequest, WorldExplainResponse, WorldFilterRevisionRecord, WorldFilterTestResult, WorldHookFilterDirection, WorldHookFilterRule, WorldInboundFilterFn, WorldInboundFilterRule, WorldMemberToolPolicy, WorldOfflineCatchUpMode, WorldOneTimeAuthSubmit, WorldOutboundFilterContext, WorldOutboundFilterDecision, WorldOutboxReceipt, WorldPendingOwnerClaim, WorldPlatform, WorldPlatformManifest, WorldPlatformSetupGuide, WorldPromptExample, WorldQuestionRecord, WorldQuestionStatus, WorldRecentSpeakerRecord, WorldRelaySessionResult, WorldRuntimeStatus, WorldScopeCapabilityItem, WorldScopeMessagesResponse, WorldSessionGranularity, WorldSessionTriggerOrigin, WorldStopTurnResult, WorldTransportStatusInfo, WorldTransportWatermarkRecord, WorldTrustedControllerRecord, WorldTurnProgressMode } from "../shared/vocabulary.js";
+import type { WorldAccountTestRequest, WorldActivityEntry, WorldApprovalEffect, WorldApprovalRecord, WorldBindingRecord, WorldCompatibilityResult, WorldDeliveryRecord, WorldDeliveryState, WorldDiagnosticResult, WorldExplainRequest, WorldExplainResponse, WorldFilterRevisionRecord, WorldFilterSourceRecord, WorldFilterTestResult, WorldHookFilterDirection, WorldHookFilterRule, WorldInboundFilterFn, WorldInboundFilterRule, WorldMemberToolPolicy, WorldOfflineCatchUpMode, WorldOneTimeAuthSubmit, WorldOutboundFilterContext, WorldOutboundFilterDecision, WorldOutboxReceipt, WorldPendingOwnerClaim, WorldPlatform, WorldPlatformManifest, WorldPlatformSetupGuide, WorldPromptExample, WorldQuestionRecord, WorldQuestionStatus, WorldRecentSpeakerRecord, WorldRelaySessionResult, WorldRuntimeStatus, WorldScopeCapabilityItem, WorldScopeMessagesResponse, WorldSessionGranularity, WorldSessionTriggerOrigin, WorldStopTurnResult, WorldTransportStatusInfo, WorldTransportWatermarkRecord, WorldTrustedControllerRecord, WorldTurnProgressMode } from "../shared/vocabulary.js";
 
 // ---- Subsystem Modules (strict DAG, zero circular imports) ----
 import { getAccountTurnProgressMode, getMemberToolPolicy, grantAccountController, isTrustedController, listBotControllers, listBotRecentSpeakers, revokeAccountController, setAccountMemberToolPolicy, setAccountOfflineCatchUp, setAccountSecuritySettings, setAccountSessionGranularity, setAccountTurnProgressMode } from "./account-settings.js";
@@ -16,7 +16,7 @@ import { dispatchNativeApprovalCard, executeApproval, requestCrossGroupShare, re
 import { claimFirstOwner, getAuthStatus, listPendingOwnerClaims, OneTimeAuthTokenManager, startAuthFlow, testAccountConnection, testLiveConnection, type WorldAuthStatusResponse, type WorldClaimFirstOwnerInput, type WorldClaimFirstOwnerResult, type WorldStartAuthFlowResult } from "./auth-flows.js";
 import { manageScopeBinding, splitScopeToIndependentSession } from "./binding-manager.js";
 import { buildAccountSettingsPort, buildApprovalsPort, buildAuthVaultHost, buildAutoSessionPort, buildDeliveryPort, buildImCommandsPort, buildLifecycleHost, buildProactiveOpsPort, buildQuestionsPort, buildTransportStatusPort, buildTurnDispatcherPort, buildWorkersHost, type ControllerPortsSource } from "./controller-ports.js";
-import { captureScriptSnapshotForRule, dispatchCircuitBreakerAlert, FilterCircuitBreakerTracker, rollbackFilterRevision, syncFilterRulesFromDir, testFilterRule, type FilterCircuitBreakerTripEvent, type SyncFilterRulesFromDirOptions, type TestFilterRuleInput, type WorldFilterDirSyncResult, type WorldFilterRollbackResult } from "./filter-revisions.js";
+import { captureScriptSnapshotForRule, dispatchCircuitBreakerAlert, FilterCircuitBreakerTracker, FilterSourceError, readFilterSource, rollbackFilterRevision, syncFilterRulesFromDir, testFilterRule, writeFilterSource, type FilterCircuitBreakerTripEvent, type SyncFilterRulesFromDirOptions, type TestFilterRuleInput, type WorldFilterDirSyncResult, type WorldFilterRollbackResult, type WriteFilterSourceResult } from "./filter-revisions.js";
 import { compilePersistedInboundRule, compilePersistedOutboundRule, evaluateOutboundFilterChain, PERSISTED_FILTER_PREFIX, validatePersistedFilterInput, type CompiledPersistedInboundRule, type CompiledPersistedOutboundRule, type DeferredScopeBuffer, type WorldOutboundFilterFn } from "./hook-filters.js";
 import { relaySession } from "./im-commands.js";
 import { buildRuntimeStatus, disposeControllerResources, handleTransportInboundPayload, runInboundIngest, syncDesktopOutputHooks, syncMountedReceivers } from "./lifecycle.js";
@@ -29,7 +29,7 @@ import { getWorkerRun, handoverScope, listWorkerRuns, type WorldHandoverScopeArg
 
 // ---- Re-Exports ----
 export { buildWorldAuthChallenge, getWorldAuthChallengeKind, type WorldAuthPlatformSummary, type WorldAuthStatusResponse, type WorldClaimFirstOwnerInput, type WorldClaimFirstOwnerResult, type WorldStartAuthFlowResult } from "./auth-flows.js";
-export { captureScriptSnapshotForRule, FilterCircuitBreakerTracker, rollbackFilterRevision, syncFilterRulesFromDir, testFilterRule, type FilterCircuitBreakerTripEvent, type SyncFilterRulesFromDirOptions, type TestFilterRuleInput, type WorldFilterDirSyncResult, type WorldFilterRollbackResult } from "./filter-revisions.js";
+export { captureScriptSnapshotForRule, FilterCircuitBreakerTracker, FilterSourceError, readFilterSource, rollbackFilterRevision, syncFilterRulesFromDir, testFilterRule, writeFilterSource, type FilterCircuitBreakerTripEvent, type SyncFilterRulesFromDirOptions, type TestFilterRuleInput, type WorldFilterDirSyncResult, type WorldFilterRollbackResult, type WriteFilterSourceResult } from "./filter-revisions.js";
 export { createDebounceInboundFilter, evaluateInboundFilterChain, evaluateOutboundFilterChain, executeExternalHookScript, matchesFilterScope, sanitizeFilterChildEnv, type WorldOutboundFilterFn } from "./hook-filters.js";
 export { buildOfflineDigestEnvelope, resolveOfflineCatchUpPolicy, runColdStartCatchUp, TransportWatermarkTracker, type ColdStartCatchUpSummary, type ResolvedOfflineCatchUpPolicy } from "./offline-catchup.js";
 export { extractPrUrlFromText, type WorldHandoverScopeArgs, type WorldHandoverScopeResult, type WorldWorkerRunView } from "./worktree-workers.js";
@@ -353,6 +353,7 @@ export class WorldLiveController {
       bindings: this.deps.worldState.listBindings(),
       accounts: this.deps.worldState.listAccounts(),
       isHistoryRetained: (scopeKey) => this.deps.messagingHistory.getPolicy(scopeKey).retain,
+      filters: this.deps.worldState.listHookFilters(),
     });
   }
 
@@ -469,6 +470,40 @@ export class WorldLiveController {
       ruleName,
       revision,
     );
+  }
+  async readFilterSource(ruleName: string): Promise<WorldFilterSourceRecord> {
+    try {
+      return await readFilterSource({ worldState: this.deps.worldState }, ruleName);
+    } catch (err) {
+      if (err instanceof FilterSourceError) {
+        throw new WorldControllerError(err.statusCode, err.code, err.message);
+      }
+      throw err;
+    }
+  }
+  async writeFilterSource(
+    ruleName: string,
+    content: string,
+    note?: string,
+  ): Promise<WriteFilterSourceResult> {
+    try {
+      return await writeFilterSource(
+        {
+          worldState: this.deps.worldState,
+          circuitBreaker: this.filterCircuitBreaker,
+          rehydrateFilters: () => this.hydratePersistedFilters(),
+          reportActivity: this.portsSource.recordActivity,
+        },
+        ruleName,
+        content,
+        note,
+      );
+    } catch (err) {
+      if (err instanceof FilterSourceError) {
+        throw new WorldControllerError(err.statusCode, err.code, err.message);
+      }
+      throw err;
+    }
   }
   syncFilterRulesFromDir(dirPath: string, opts: SyncFilterRulesFromDirOptions = {}): Promise<WorldFilterDirSyncResult> {
     return syncFilterRulesFromDir(

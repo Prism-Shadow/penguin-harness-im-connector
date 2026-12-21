@@ -34,9 +34,12 @@ import {
 import {
   captureScriptSnapshotForRule,
   FilterCircuitBreakerTracker,
+  FilterSourceError,
+  readFilterSource,
   rollbackFilterRevision,
   syncFilterRulesFromDir,
   testFilterRule,
+  writeFilterSource,
   type FilterCircuitBreakerTripEvent,
 } from "../src/engine/filter-revisions.js";
 import { MessagingHistoryRepo, openWorldDb, WorldStateRepo } from "../src/storage/index.js";
@@ -912,6 +915,90 @@ describe("world/hook-filters symmetric inbound & outbound filter engine", () => 
       expect(state.findInboundFilter("outbound-redact")?.direction).toBe("outbound");
       expect(state.listFilterRevisions("team-gate")).toHaveLength(1);
       expect(state.listFilterRevisions("outbound-redact")).toHaveLength(1);
+    } finally {
+      handle.close();
+    }
+  });
+
+  it("12. Controlled `readFilterSource` & `writeFilterSource`: valid save creates rev+1, syntax error leaves disk untouched, non-command rejected", async () => {
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), "world-filter-src-db-"));
+    tempDirs.push(dbDir);
+    const handle = openWorldDb({ dataRoot: dbDir, skipMigration: true });
+    try {
+      const state = new WorldStateRepo(handle.db);
+      const breaker = new FilterCircuitBreakerTracker();
+      const v1Code = `import fs from "node:fs"; fs.readFileSync(0, "utf8"); process.stdout.write(JSON.stringify({ action: "dispatch", reason: "v1" }));`;
+      const v2Code = `import fs from "node:fs"; fs.readFileSync(0, "utf8"); process.stdout.write(JSON.stringify({ action: "dispatch", reason: "v2_saved" }));`;
+      const scriptPath = makeTempScript("editable-rule.mjs", v1Code);
+
+      const cmdRule = state.upsertInboundFilter({
+        name: "editable-rule",
+        scopeKey: "*",
+        direction: "inbound",
+        kind: "command",
+        config: { command: process.execPath, args: [scriptPath], timeoutMs: 3000 },
+        enabled: true,
+      });
+      captureScriptSnapshotForRule(state, cmdRule, "initial");
+
+      state.upsertInboundFilter({
+        name: "debounce-only",
+        scopeKey: "*",
+        direction: "inbound",
+        kind: "debounce",
+        config: { windowMs: 3000 },
+        enabled: true,
+      });
+
+      // Read v1 source
+      const src1 = await readFilterSource({ worldState: state }, "editable-rule");
+      expect(src1.name).toBe("editable-rule");
+      expect(src1.scriptPath).toBe(path.resolve(scriptPath));
+      expect(src1.content).toBe(v1Code);
+      expect(src1.currentRevision).toBe(1);
+      expect(src1.sha256).toMatch(/^[a-f0-9]{64}$/);
+
+      // Simulate 2 prior errors to verify successful write resets consecutiveErrors to 0
+      breaker.recordFailure({ worldState: state, rule: cmdRule, errorCode: "boom", detail: "err1" });
+      breaker.recordFailure({ worldState: state, rule: cmdRule, errorCode: "boom", detail: "err2" });
+      expect(breaker.getErrorCount("editable-rule")).toBe(2);
+
+      // Syntax error rejected BEFORE touching disk
+      await expect(
+        writeFilterSource({ worldState: state, circuitBreaker: breaker }, "editable-rule", "const broken = ((;"),
+      ).rejects.toMatchObject({ statusCode: 400, code: "filter_syntax_error" });
+      expect(fs.readFileSync(scriptPath, "utf8")).toBe(v1Code);
+      expect(state.listFilterRevisions("editable-rule")).toHaveLength(1);
+
+      // Valid save creates rev #2, updates disk, refreshes sha256, resets circuit breaker & sets active
+      const saved = await writeFilterSource(
+        { worldState: state, circuitBreaker: breaker },
+        "editable-rule",
+        v2Code,
+        "local",
+      );
+      expect(saved.currentRevision).toBe(2);
+      expect(saved.revision.revision).toBe(2);
+      expect(saved.revision.status).toBe("active");
+      expect(saved.content).toBe(v2Code);
+      expect(saved.sha256).not.toBe(src1.sha256);
+      expect(fs.readFileSync(scriptPath, "utf8")).toBe(v2Code);
+      expect(breaker.getErrorCount("editable-rule")).toBe(0);
+
+      // Non-command (debounce) & missing rules rejected cleanly
+      await expect(readFilterSource({ worldState: state }, "debounce-only")).rejects.toBeInstanceOf(FilterSourceError);
+      await expect(readFilterSource({ worldState: state }, "debounce-only")).rejects.toMatchObject({
+        statusCode: 400,
+        code: "filter_not_command",
+      });
+      await expect(writeFilterSource({ worldState: state }, "debounce-only", v2Code)).rejects.toMatchObject({
+        statusCode: 400,
+        code: "filter_not_command",
+      });
+      await expect(readFilterSource({ worldState: state }, "missing-rule")).rejects.toMatchObject({
+        statusCode: 404,
+        code: "filter_not_found",
+      });
     } finally {
       handle.close();
     }

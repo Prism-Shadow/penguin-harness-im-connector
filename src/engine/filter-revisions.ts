@@ -7,8 +7,6 @@
  * - `syncFilterRulesFromDir` validates syntax (`node --check`) + dry-run for EVERY `.mjs` before mutating rules.
  * - Strict DAG: imports ONLY `../storage/`, `../shared/`, and `./hook-filter-exec.js`.
  */
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { MessagingHistory, UpsertWorldInboundFilterInput, WorldState } from "../storage/index.js";
@@ -28,19 +26,42 @@ import {
   type WorldPlatform,
 } from "../shared/vocabulary.js";
 import {
+  atomicWriteScriptFile,
+  FilterSourceError,
+  isSafeScriptPath,
+  MAX_FILTER_SOURCE_BYTES,
+  readFilterSource,
+  resolveRuleScriptPath,
+  runNodeSyntaxCheck,
+  sha256Text,
+  writeFilterSource,
+  type FilterSourceDeps,
+  type WriteFilterSourceResult,
+} from "./filter-source.js";
+import {
   asNonEmpty,
   createDebounceInboundFilter,
   executeExternalHookScript,
   isPlainObject,
   parseInboundDecisionObject,
   parseOutboundDecisionObject,
-  sanitizeFilterChildEnv,
   type HookFilterActivityReporter,
 } from "./hook-filter-exec.js";
 
+export {
+  atomicWriteScriptFile,
+  FilterSourceError,
+  MAX_FILTER_SOURCE_BYTES,
+  readFilterSource,
+  resolveRuleScriptPath,
+  runNodeSyntaxCheck,
+  sha256Text,
+  writeFilterSource,
+  type FilterSourceDeps,
+  type WriteFilterSourceResult,
+};
+
 export const DEFAULT_CIRCUIT_BREAKER_THRESHOLD = 3;
-const SCRIPT_EXTENSIONS = new Set([".mjs", ".js", ".cjs", ".ts", ".py", ".sh"]);
-const SYNTAX_CHECK_TIMEOUT_MS = 5_000;
 
 export interface TestFilterRuleInput {
   eventId?: string;
@@ -104,52 +125,7 @@ export interface WorldFilterDirSyncResult {
   errors: WorldFilterDirSyncError[];
 }
 
-// ---- Script Path Resolution & Atomic Local Snapshots ----
-
-function isSafeScriptPath(candidate: string): boolean {
-  return candidate.trim() !== "" && !candidate.includes("\0");
-}
-
-function resolveExistingScriptFile(raw: string, cwd?: string): string | null {
-  const trimmed = raw.trim();
-  if (!isSafeScriptPath(trimmed)) return null;
-  if (!SCRIPT_EXTENSIONS.has(path.extname(trimmed).toLowerCase())) return null;
-  const fullPath = cwd && !path.isAbsolute(trimmed) ? path.resolve(cwd, trimmed) : path.resolve(trimmed);
-  try {
-    return fs.existsSync(fullPath) && fs.statSync(fullPath).isFile() ? fullPath : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Finds the first existing script file path referenced by a `command` hook filter rule. */
-export function resolveRuleScriptPath(rule: WorldHookFilterRule): string | null {
-  if (rule.kind !== "command") return null;
-  const cwd = asNonEmpty(rule.config.cwd);
-  const args = Array.isArray(rule.config.args) ? rule.config.args : [];
-  for (const arg of args) {
-    if (typeof arg !== "string") continue;
-    const found = resolveExistingScriptFile(arg, cwd);
-    if (found) return found;
-  }
-  const cmd = asNonEmpty(rule.config.command);
-  return cmd ? resolveExistingScriptFile(cmd, cwd) : null;
-}
-
-/** Computes lowercase hex SHA-256 of UTF-8 source text. */
-export function sha256Text(sourceCode: string): string {
-  return createHash("sha256").update(sourceCode, "utf8").digest("hex");
-}
-
-/** Atomically writes UTF-8 source code back to `targetPath` via a sibling temp file rename. */
-export function atomicWriteScriptFile(targetPath: string, sourceCode: string): void {
-  if (!isSafeScriptPath(targetPath)) throw new Error("无效的脚本路径。");
-  const resolved = path.resolve(targetPath);
-  fs.mkdirSync(path.dirname(resolved), { recursive: true });
-  const tmpPath = `${resolved}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, sourceCode, "utf8");
-  fs.renameSync(tmpPath, resolved);
-}
+// ---- Atomic Local Snapshots ----
 
 /** Captures a local-first revision snapshot into SQLite (deduplicated by SHA-256). */
 export function captureScriptSnapshotForRule(
@@ -640,44 +616,6 @@ export function rollbackFilterRevision(
 }
 
 // ---- Local Directory / Git Repo Sync (`syncFilterRulesFromDir`) ----
-
-function runNodeSyntaxCheck(filePath: string): Promise<{ ok: boolean; message?: string }> {
-  return new Promise((resolve) => {
-    let settled = false;
-    let stderr = "";
-    const finish = (res: { ok: boolean; message?: string }) => {
-      if (settled) return;
-      settled = true;
-      resolve(res);
-    };
-    let child: ReturnType<typeof spawn>;
-    try {
-      child = spawn(process.execPath, ["--check", filePath], {
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-        env: sanitizeFilterChildEnv(process.env),
-      });
-    } catch (err) {
-      finish({ ok: false, message: err instanceof Error ? err.message : String(err) });
-      return;
-    }
-    const timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch { /* ignore */ }
-      finish({ ok: false, message: `node --check timed out after ${SYNTAX_CHECK_TIMEOUT_MS}ms` });
-    }, SYNTAX_CHECK_TIMEOUT_MS);
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      if (stderr.length < 4096) stderr += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    });
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      finish({ ok: false, message: err.message });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      finish(code === 0 ? { ok: true } : { ok: false, message: stderr.trim() || `exit ${code}` });
-    });
-  });
-}
 
 function inferDirectionForFile(
   fileName: string,

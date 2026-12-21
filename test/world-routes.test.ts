@@ -37,6 +37,7 @@ import type {
   WorldDiagnosticResult,
   WorldExplainResponse,
   WorldFilterRevisionRecord,
+  WorldFilterSourceRecord,
   WorldFilterTestResult,
   WorldHookFilterRule,
   WorldInboundFilterRule,
@@ -2936,5 +2937,178 @@ describe("World Management HTTP API (/api/world/...)", () => {
     expect((await noCtrlClient.post("/api/world/filters/hello-guard/test", {})).status).toBe(503);
     expect((await noCtrlClient.post("/api/world/filters/hello-guard/rollback", { revision: 1 })).status).toBe(503);
     expect((await noCtrlClient.post("/api/world/filters/sync", { dirPath: syncGoodDir })).status).toBe(503);
+  });
+
+  it("supports GET/PUT /filters/:name/source (200 valid save, 400 syntax error) and POST /runtime/explain 8-step pipelineSteps", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "world-r26-routes-"));
+    const scriptPath = path.join(tmpDir, "in-prob.mjs");
+    const outScriptPath = path.join(tmpDir, "out-guard.mjs");
+    const v1Code = `import fs from "node:fs"; fs.readFileSync(0, "utf8"); process.stdout.write(JSON.stringify({ action: "dispatch", reason: "v1" }));`;
+    const v2Code = `import fs from "node:fs"; fs.readFileSync(0, "utf8"); process.stdout.write(JSON.stringify({ action: "dispatch", reason: "v2" }));`;
+    const outCode = `import fs from "node:fs"; fs.readFileSync(0, "utf8"); process.stdout.write(JSON.stringify({ action: "send" }));`;
+    fs.writeFileSync(scriptPath, v1Code, "utf8");
+    fs.writeFileSync(outScriptPath, outCode, "utf8");
+
+    const stores = makeStores();
+    const messagingHistory = new MessagingHistoryRepo(stores.db);
+    const worldState = new WorldStateRepo(stores.db);
+    const controller = new WorldLiveController({
+      worldState,
+      messagingHistory,
+      runner: {
+        statusOf: () => "idle",
+        startTask: async (sessionId: string) => ({ sessionId, queued: false }),
+        keepLoaded: () => {},
+        ensureLoaded: async () => {},
+      },
+      channels: { get: () => ({ subscribe: () => () => {} }) },
+    });
+    await controller.start();
+    closers.push(async () => {
+      await controller.stopAsync();
+      stores.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    const identities = new TestIdentities();
+    const user = identities.add("owner-r26", true);
+    const app = new Hono<AppEnv>();
+    app.onError(handleError);
+    app.use("*", identities.middleware());
+    app.route(
+      "/api/world",
+      worldRoutes({
+        worldState,
+        messagingHistory,
+        messagingRepo: stores.messagingRepo,
+        messaging: stubBridge(),
+        controller,
+      }),
+    );
+    const client = testClient(app, user);
+
+    // Register binding + inbound & outbound command filters
+    const scopeKey = "discord/dc-r26/group/chan_r26";
+    expect(
+      (
+        await client.post("/api/world/bindings", {
+          name: "dc-r26-bind",
+          scopeKey,
+          sessionId: "sess-r26",
+          botId: "dc-r26",
+          platform: "discord",
+          chatKind: "group",
+          chatLabel: "R26 研发群",
+          on: "mention",
+          back: "reply",
+        })
+      ).status,
+    ).toBe(201);
+
+    expect(
+      (
+        await client.post("/api/world/filters", {
+          name: "r26-inbound",
+          scopeKey: "discord/*",
+          direction: "inbound",
+          kind: "command",
+          config: { command: process.execPath, args: [scriptPath], timeoutMs: 3000 },
+          enabled: true,
+        })
+      ).status,
+    ).toBe(201);
+
+    expect(
+      (
+        await client.post("/api/world/filters", {
+          name: "r26-outbound",
+          scopeKey: "discord/*",
+          direction: "outbound",
+          kind: "command",
+          config: { command: process.execPath, args: [outScriptPath], timeoutMs: 3000 },
+          enabled: true,
+        })
+      ).status,
+    ).toBe(201);
+
+    // 1. GET /filters/:name/source -> 200
+    const getSrcRes = await client.get("/api/world/filters/r26-inbound/source");
+    expect(getSrcRes.status).toBe(200);
+    const getSrcBody = (await getSrcRes.json()) as { ok: boolean; source: WorldFilterSourceRecord };
+    expect(getSrcBody.ok).toBe(true);
+    expect(getSrcBody.source.name).toBe("r26-inbound");
+    expect(getSrcBody.source.content).toBe(v1Code);
+    expect(getSrcBody.source.currentRevision).toBe(1);
+
+    // Missing filter -> 404
+    expect((await client.get("/api/world/filters/nonexistent-filter/source")).status).toBe(404);
+
+    // 2. PUT /filters/:name/source with syntax error -> 400 and disk untouched
+    const badPutRes = await client.put("/api/world/filters/r26-inbound/source", {
+      content: "export const bad = ((;",
+    });
+    expect(badPutRes.status).toBe(400);
+    expect(fs.readFileSync(scriptPath, "utf8")).toBe(v1Code);
+
+    // 3. PUT /filters/:name/source with valid JS -> 200, rev #2, disk updated
+    const okPutRes = await client.put("/api/world/filters/r26-inbound/source", {
+      content: v2Code,
+      note: "web_edit",
+    });
+    expect(okPutRes.status).toBe(200);
+    const okPutBody = (await okPutRes.json()) as {
+      ok: boolean;
+      source: WorldFilterSourceRecord & { revision: WorldFilterRevisionRecord };
+    };
+    expect(okPutBody.ok).toBe(true);
+    expect(okPutBody.source.currentRevision).toBe(2);
+    expect(okPutBody.source.revision.revision).toBe(2);
+    expect(okPutBody.source.revision.status).toBe("active");
+    expect(okPutBody.source.content).toBe(v2Code);
+    expect(fs.readFileSync(scriptPath, "utf8")).toBe(v2Code);
+
+    // 4. POST /runtime/explain returns exactly 8 pipelineSteps (matched mention_group + stopped plain_group + failed board_event)
+    const mentionRes = await client.post("/api/world/runtime/explain", {
+      preset: "mention_group",
+      scopeKey,
+    });
+    expect(mentionRes.status).toBe(200);
+    const mentionBody = (await mentionRes.json()) as WorldExplainResponse;
+    expect(mentionBody.pipelineSteps).toHaveLength(8);
+    expect(mentionBody.pipelineSteps!.map((s) => s.key)).toEqual([
+      "ingest",
+      "identity",
+      "fast_path",
+      "inbound_gate",
+      "fifo_queue",
+      "execute_guard",
+      "outbound_gate",
+      "deliver",
+    ]);
+    expect(mentionBody.pipelineSteps![3]!.state).toBe("done");
+    expect(mentionBody.pipelineSteps![3]!.filterName).toBe("r26-inbound");
+    expect(mentionBody.pipelineSteps![4]!.state).toBe("done");
+    expect(mentionBody.pipelineSteps![4]!.fact).toContain("sess-r26");
+    expect(mentionBody.pipelineSteps![6]!.filterName).toBe("r26-outbound");
+    expect(mentionBody.pipelineSteps![7]!.state).toBe("done");
+
+    const plainRes = await client.post("/api/world/runtime/explain", {
+      preset: "plain_group",
+      scopeKey,
+    });
+    expect(plainRes.status).toBe(200);
+    const plainBody = (await plainRes.json()) as WorldExplainResponse;
+    expect(plainBody.pipelineSteps).toHaveLength(8);
+    expect(plainBody.pipelineSteps![3]!.state).toBe("stopped");
+    expect(plainBody.pipelineSteps![4]!.state).toBe("pending");
+    expect(plainBody.pipelineSteps![7]!.state).toBe("pending");
+
+    const boardRes = await client.post("/api/world/runtime/explain", {
+      preset: "board_event",
+    });
+    expect(boardRes.status).toBe(200);
+    const boardBody = (await boardRes.json()) as WorldExplainResponse;
+    expect(boardBody.pipelineSteps).toHaveLength(8);
+    expect(boardBody.pipelineSteps![7]!.state).toBe("failed");
   });
 });

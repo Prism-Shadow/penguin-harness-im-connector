@@ -212,6 +212,7 @@ function registerRuntimeStatusAndIngest(app: Hono<AppEnv>, deps: WorldRouteDeps)
           bindings: deps.worldState.listBindings(),
           accounts: deps.worldState.listAccounts(),
           isHistoryRetained: (key) => deps.messagingHistory.getPolicy(key).retain,
+          filters: deps.worldState.listHookFilters(),
         });
     return c.json(result);
   });

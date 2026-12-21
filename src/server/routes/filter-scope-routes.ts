@@ -12,8 +12,11 @@ import type { Context, Hono } from "hono";
 import { HttpError, type AppEnv } from "@prismshadow/penguin-server/plugin";
 import type { UpsertWorldInboundFilterInput } from "../../storage/index.js";
 import {
+  FilterSourceError,
   listWorldFilterPresets,
   materializeWorldFilterPreset,
+  readFilterSource,
+  writeFilterSource,
 } from "../../engine/index.js";
 import type {
   WorldHookFilterDirection,
@@ -172,11 +175,52 @@ async function handleRollbackFilterRevision(c: Context<AppEnv>, deps: WorldRoute
   }
 }
 
+function rethrowFilterSourceError(err: unknown): never {
+  if (err instanceof FilterSourceError) {
+    throw new HttpError(err.statusCode, err.code, err.message);
+  }
+  rethrowControllerError(err);
+}
+
+async function handleReadFilterSource(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+  if (!name) throw badRequest("name 不能为空。");
+  try {
+    const source = deps.controller
+      ? await deps.controller.readFilterSource(name)
+      : await readFilterSource({ worldState: deps.worldState }, name);
+    return c.json({ ok: true, source }, 200);
+  } catch (err) {
+    rethrowFilterSourceError(err);
+  }
+}
+
+async function handleWriteFilterSource(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+  if (!name) throw badRequest("name 不能为空。");
+  const body = await readJson(c);
+  const rawContent = (body as { content?: unknown }).content;
+  if (typeof rawContent !== "string") {
+    throw badRequest("content 必须为字符串。");
+  }
+  const note = optionalString(body, "note", { maxLen: 200 })?.trim() || undefined;
+  try {
+    const source = deps.controller
+      ? await deps.controller.writeFilterSource(name, rawContent, note)
+      : await writeFilterSource({ worldState: deps.worldState }, name, rawContent, note);
+    return c.json({ ok: true, source }, 200);
+  } catch (err) {
+    rethrowFilterSourceError(err);
+  }
+}
+
 function registerFilterLifecycleEndpoints(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
   app.post("/filters/sync", (c) => handleSyncFilterDir(c, deps));
   app.post("/filters/:name/test", (c) => handleTestFilterRule(c, deps));
   app.get("/filters/:name/revisions", (c) => handleListFilterRevisions(c, deps));
   app.post("/filters/:name/rollback", (c) => handleRollbackFilterRevision(c, deps));
+  app.get("/filters/:name/source", (c) => handleReadFilterSource(c, deps));
+  app.put("/filters/:name/source", (c) => handleWriteFilterSource(c, deps));
   app.delete("/filters/:name", (c) => {
     const name = safeDecodeParam(c.req.param("name")).trim();
     if (!name) throw badRequest("name 不能为空。");
