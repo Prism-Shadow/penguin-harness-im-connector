@@ -9,12 +9,14 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import {
   Button,
   CopyButton,
+  Dot,
   FieldLabel,
   InfoPopover,
   Input,
   KeyValue,
   KeyValueRow,
   Notice,
+  TextAction,
   toastSuccess,
 } from "@prismshadow/penguin-ui";
 import type { WorldFilterSourceRecord, WorldHookFilterRule } from "../../shared/vocabulary.js";
@@ -22,6 +24,10 @@ import { fetchWorldFilterSource, saveWorldFilterSource } from "../api-filters";
 import { extractExactFilterError } from "./filter-preset-meta";
 
 type SavingMode = null | "save" | "save_and_run";
+
+const MIN_EDITOR_LINES = 18;
+const EDITOR_HEIGHT_PX = 380;
+const EDITOR_LINE_HEIGHT_PX = 20;
 
 /** Applies 2-space Tab indentation (or Shift+Tab unindent) and returns updated text + caret offset. */
 function applyCodeTabKey(
@@ -46,22 +52,29 @@ function applyCodeTabKey(
   };
 }
 
-/** Monospace code editor with synced line-number gutter and Tab=2 spaces support. */
+/** Monospace code editor with synced line-number gutter, wrap toggle, and Tab=2 spaces support. */
 function LineNumberCodeEditor({
   value,
+  dirty,
   disabled,
   onChange,
+  onReset,
 }: {
   value: string;
+  dirty: boolean;
   disabled: boolean;
   onChange: (next: string) => void;
+  onReset: () => void;
 }) {
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [wrapSoft, setWrapSoft] = useState(false);
+
+  const lineCount = useMemo(() => Math.max(1, value.split("\n").length), [value]);
   const lineNumbers = useMemo(() => {
-    const count = Math.max(1, value.split("\n").length);
-    return Array.from({ length: count }, (_, idx) => idx + 1);
-  }, [value]);
+    const rendered = Math.max(MIN_EDITOR_LINES, lineCount);
+    return Array.from({ length: rendered }, (_, idx) => idx + 1);
+  }, [lineCount]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== "Tab") return;
@@ -79,22 +92,62 @@ function LineNumberCodeEditor({
     });
   };
 
+  const lineStyle = {
+    lineHeight: `${EDITOR_LINE_HEIGHT_PX}px`,
+    height: "100%",
+  };
+
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center gap-1.5">
-        <FieldLabel>脚本源码</FieldLabel>
-        <InfoPopover label="脚本源码校验说明">
-          保存前自动运行 node --check 语法校验，通过后原子写入并生成本地快照；按 Tab 插入 2 个空格。
-        </InfoPopover>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <FieldLabel>脚本源码</FieldLabel>
+            <InfoPopover label="脚本源码校验说明">
+              保存前自动运行 node --check 语法校验，通过后原子写入并生成本地快照；按 Tab 插入 2 个空格，Shift+Tab 减少缩进。
+            </InfoPopover>
+          </div>
+          <span className="text-[11px] tabular-nums text-fg-muted">{lineCount} 行</span>
+          {dirty && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-tone-attention-fg">
+              <Dot tone="attention" />
+              <span>未保存修改</span>
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-3">
+          <TextAction
+            disabled={disabled}
+            onClick={() => setWrapSoft((prev) => !prev)}
+          >
+            {wrapSoft ? "自动换行 · 开" : "自动换行"}
+          </TextAction>
+          {dirty && (
+            <TextAction disabled={disabled} onClick={onReset}>
+              还原
+            </TextAction>
+          )}
+        </div>
       </div>
-      <div className="flex h-72 overflow-hidden rounded-md border border-line-muted bg-surface font-mono text-xs leading-5 focus-within:border-line">
+
+      <div
+        style={{ height: `${EDITOR_HEIGHT_PX}px` }}
+        className="flex items-stretch overflow-hidden rounded-md border border-line bg-surface font-mono text-xs focus-within:border-accent"
+      >
         <div
           ref={gutterRef}
           aria-hidden="true"
-          className="min-w-10 select-none overflow-hidden border-r border-line-muted bg-surface-muted/50 px-2 py-2 text-right tabular-nums text-fg-muted"
+          style={lineStyle}
+          className="min-w-10 shrink-0 select-none overflow-hidden border-r border-line-muted bg-surface-muted/50 px-2 py-2 text-right tabular-nums text-fg-muted"
         >
           {lineNumbers.map((num) => (
-            <div key={num} className="leading-5">
+            <div
+              key={num}
+              style={{
+                height: `${EDITOR_LINE_HEIGHT_PX}px`,
+                lineHeight: `${EDITOR_LINE_HEIGHT_PX}px`,
+              }}
+            >
               {num}
             </div>
           ))}
@@ -102,16 +155,18 @@ function LineNumberCodeEditor({
         <textarea
           ref={textareaRef}
           aria-label="脚本源码"
-          wrap="off"
+          rows={MIN_EDITOR_LINES}
+          wrap={wrapSoft ? "soft" : "off"}
           spellCheck={false}
           value={value}
           disabled={disabled}
+          style={lineStyle}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
           onScroll={(e) => {
             if (gutterRef.current) gutterRef.current.scrollTop = e.currentTarget.scrollTop;
           }}
-          className="h-full min-w-0 flex-1 resize-none overflow-auto whitespace-pre bg-transparent px-3 py-2 font-mono text-xs leading-5 text-fg outline-none disabled:opacity-60"
+          className={`${wrapSoft ? "whitespace-pre-wrap break-all" : "whitespace-pre"} min-w-0 flex-1 resize-none overflow-auto bg-transparent px-3 py-2 font-mono text-xs text-fg outline-none disabled:opacity-60`}
         />
       </div>
     </div>
@@ -169,6 +224,7 @@ export function FilterSourceTab({
     try {
       const res = await saveWorldFilterSource(rule.name, code, note.trim() || undefined);
       setSource(res.source);
+      setCode(res.source.content);
       setNote("");
       toastSuccess(`已保存并生成快照 v${res.source.revision.revision}`);
       await onSaved();
@@ -180,6 +236,7 @@ export function FilterSourceTab({
     }
   };
 
+  const dirty = source !== null && code !== source.content;
   const actionDisabled = loading || savingMode !== null || !source;
 
   return (
@@ -199,7 +256,17 @@ export function FilterSourceTab({
         </KeyValue>
       )}
 
-      <LineNumberCodeEditor value={code} disabled={loading || savingMode !== null} onChange={setCode} />
+      <LineNumberCodeEditor
+        value={code}
+        dirty={dirty}
+        disabled={loading || savingMode !== null}
+        onChange={setCode}
+        onReset={() => {
+          if (!source) return;
+          setCode(source.content);
+          setSaveError(null);
+        }}
+      />
 
       {saveError && (
         <Notice tone="danger">

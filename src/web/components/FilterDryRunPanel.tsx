@@ -29,7 +29,6 @@ import {
 } from "../../shared/vocabulary.js";
 import { testWorldFilter } from "../api-filters";
 import {
-  decisionMeta,
   defaultSampleText,
   extractExactFilterError,
   formatActivityOptionLabel,
@@ -45,41 +44,71 @@ export interface FilterDryRunPanelProps {
   onClose?: () => void;
 }
 
+function resolveDryRunDecisionSummary(
+  action: string,
+  hasTextOverride: boolean,
+): { label: string; tone: "success" | "attention" | "danger" } {
+  if (action === "drop") return { label: "拦截", tone: "danger" };
+  if (action === "defer") return { label: "暂缓合批", tone: "attention" };
+  if ((action === "send" || action === "dispatch") && hasTextOverride) {
+    return { label: "改写后发送", tone: "success" };
+  }
+  return { label: "放行", tone: "success" };
+}
+
 function DryRunResultView({ result }: { result: WorldFilterTestResult }) {
   const dec = result.decision;
-  const meta = decisionMeta(dec.action);
   const textOverride =
     "textOverride" in dec && typeof dec.textOverride === "string" ? dec.textOverride : null;
+  const summary = resolveDryRunDecisionSummary(dec.action, textOverride !== null);
+  const hasDetails = !result.ok || Boolean(dec.reason) || Boolean(result.detail);
+
   return (
     <RuledSection title="试跑结果" level={3}>
-      <KeyValue size="xs">
-        <KeyValueRow label="结果">
-          <span className="inline-flex items-center gap-1.5">
-            <Dot tone={meta.tone} />
-            <span>{meta.label}</span>
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-muted bg-surface-muted/40 px-3 py-2.5">
+          <span className="inline-flex items-center gap-2 text-sm font-medium text-fg">
+            <Dot tone={summary.tone} />
+            <span>{summary.label}</span>
+            {!result.ok && <span className="text-xs font-normal text-tone-danger-fg">· 执行异常</span>}
           </span>
-        </KeyValueRow>
-        <KeyValueRow label="耗时">{result.durationMs}ms</KeyValueRow>
-        {!result.ok && (
-          <KeyValueRow label="状态">
-            <span className="text-tone-danger-fg">执行异常</span>
-          </KeyValueRow>
+          <span className="font-mono text-xs tabular-nums text-fg-muted">
+            耗时 {result.durationMs}ms
+          </span>
+        </div>
+
+        {hasDetails && (
+          <KeyValue size="xs">
+            {!result.ok && (
+              <KeyValueRow label="状态">
+                <span className="text-tone-danger-fg">执行异常</span>
+              </KeyValueRow>
+            )}
+            {dec.reason && <KeyValueRow label="原因">{dec.reason}</KeyValueRow>}
+            {result.detail && <KeyValueRow label="详情">{result.detail}</KeyValueRow>}
+          </KeyValue>
         )}
+
         {textOverride !== null && (
-          <KeyValueRow label="改写正文" mono>
-            {textOverride}
-          </KeyValueRow>
-        )}
-        {dec.reason && <KeyValueRow label="原因">{dec.reason}</KeyValueRow>}
-        {result.detail && <KeyValueRow label="详情">{result.detail}</KeyValueRow>}
-        {result.stderr && (
-          <KeyValueRow label="stderr" mono>
-            <pre className="overflow-x-auto whitespace-pre-wrap text-tone-danger-fg">
-              {result.stderr}
+          <div className="space-y-1">
+            <div className="text-xs font-medium text-fg-muted">改写后正文</div>
+            <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-md border border-line-muted bg-surface px-3 py-2 font-mono text-xs text-fg">
+              {textOverride}
             </pre>
-          </KeyValueRow>
+          </div>
         )}
-      </KeyValue>
+
+        {result.stderr && (
+          <Notice tone="danger">
+            <div className="space-y-1">
+              <div className="text-xs font-medium">脚本错误输出 (stderr)</div>
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap font-mono text-xs">
+                {result.stderr}
+              </pre>
+            </div>
+          </Notice>
+        )}
+      </div>
     </RuledSection>
   );
 }
@@ -165,7 +194,7 @@ export function FilterDryRunPanel({
 
       <Textarea
         label="样例消息"
-        rows={3}
+        rows={4}
         value={sampleText}
         disabled={running}
         placeholder="输入模拟消息正文"
@@ -200,7 +229,10 @@ export function FilterDryRunPanel({
         </div>
       </CollapsibleSection>
 
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <span className="text-xs text-fg-muted">
+          {direction === "outbound" ? "出站规则 · 发回聊天前触发（无副作用试跑）" : "入站规则 · 进入对话前触发（无副作用试跑）"}
+        </span>
         <Button variant="primary" size="sm" disabled={running} onClick={() => void handleRunTest()}>
           {running ? "试跑中…" : "运行试跑"}
         </Button>

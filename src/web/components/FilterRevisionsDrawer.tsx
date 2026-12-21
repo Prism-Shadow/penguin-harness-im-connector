@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  Button,
   DiffViewer,
   Dot,
   Drawer,
@@ -31,6 +32,106 @@ import { FilterSourceTab } from "./FilterSourceEditor";
 
 export { FilterDryRunPanel, type FilterDryRunPanelProps };
 export type FilterDrawerTab = "source" | "revisions" | "dryrun";
+
+function formatRevisionTimestamp(raw?: string): string {
+  if (!raw) return "";
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+}
+
+function formatRevisionDescription(rev: WorldFilterRevisionRecord): string {
+  const rawSource = (rev as WorldFilterRevisionRecord & { source?: string }).source?.trim();
+  const rawNote = rev.note?.trim();
+  const isBareLocalNote = rawNote?.toLowerCase() === "local";
+  const notePart = rawNote && !isBareLocalNote ? rawNote : "";
+  const sourceLabel =
+    rawSource === "local" || isBareLocalNote
+      ? "本地保存"
+      : rawSource || (notePart ? "" : "系统快照");
+  const timeLabel = formatRevisionTimestamp(rev.createdAt);
+  return [notePart, sourceLabel, timeLabel].filter(Boolean).join(" · ");
+}
+
+/** Comparison selectors, swap button, identical-source notice, and scrollable DiffViewer. */
+function RevisionDiffSection({
+  revisions,
+  revANum,
+  revBNum,
+  onChangeA,
+  onChangeB,
+  onSwap,
+}: {
+  revisions: readonly WorldFilterRevisionRecord[];
+  revANum: string;
+  revBNum: string;
+  onChangeA: (next: string) => void;
+  onChangeB: (next: string) => void;
+  onSwap: () => void;
+}) {
+  const revA = revisions.find((r) => String(r.revision) === revANum) ?? revisions[1] ?? revisions[0];
+  const revB = revisions.find((r) => String(r.revision) === revBNum) ?? revisions[0];
+  if (!revB) return null;
+
+  const isIdenticalSource =
+    revisions.length > 1 && revA !== undefined && revA.sourceCode === revB.sourceCode;
+
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-2">
+        <Select
+          label="对比版本 A"
+          size="sm"
+          value={revANum}
+          onChange={(e) => onChangeA(e.target.value)}
+        >
+          {revisions.map((r) => (
+            <option key={`a-${r.revision}`} value={String(r.revision)}>
+              {formatRevisionOption(r)}
+            </option>
+          ))}
+        </Select>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={revisions.length < 2 || revANum === revBNum}
+          onClick={onSwap}
+        >
+          ⇄ 交换
+        </Button>
+        <Select
+          label="对比版本 B"
+          size="sm"
+          value={revBNum}
+          onChange={(e) => onChangeB(e.target.value)}
+        >
+          {revisions.map((r) => (
+            <option key={`b-${r.revision}`} value={String(r.revision)}>
+              {formatRevisionOption(r)}
+            </option>
+          ))}
+        </Select>
+      </div>
+      {isIdenticalSource ? (
+        <Notice tone="info">所选两个版本源码完全一致，请切换其他版本对比。</Notice>
+      ) : (
+        <div
+          style={{ maxHeight: "360px" }}
+          className="overflow-auto rounded-md border border-line-muted"
+        >
+          <DiffViewer
+            before={revisions.length === 1 ? "" : (revA?.sourceCode ?? "")}
+            after={revB.sourceCode}
+            language="javascript"
+            mode="unified"
+            label="脚本版本差异"
+          />
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** Tab 2: snapshot diff comparison via `DiffViewer` and one-click revision rollback. */
 function FilterRevisionsTab({
@@ -63,8 +164,19 @@ function FilterRevisionsTab({
     return <Notice tone="info">防抖合批为内置规则，无版本快照。</Notice>;
   }
 
-  const revA = revisions.find((r) => String(r.revision) === revANum) ?? revisions[1] ?? revisions[0];
-  const revB = revisions.find((r) => String(r.revision) === revBNum) ?? revisions[0];
+  const handleSwapVersions = () => {
+    setRevANum(revBNum);
+    setRevBNum(revANum);
+  };
+
+  const handleCompareRevision = (revision: number) => {
+    const target = String(revision);
+    const latest = revisions[0] ? String(revisions[0].revision) : "";
+    setRevANum(target);
+    if (revBNum === target && latest && latest !== target) {
+      setRevBNum(latest);
+    }
+  };
 
   const handleRollback = async (revision: number) => {
     setRollingBackRev(revision);
@@ -87,36 +199,15 @@ function FilterRevisionsTab({
   return (
     <div data-testid={`filter-revisions-${rule.name}`} className="space-y-4">
       {errorText && <Notice tone="danger">{errorText}</Notice>}
-      {revisions.length > 0 && revB && (
-        <div className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            {[
-              { label: "对比版本 A", key: "a", value: revANum, onChange: setRevANum },
-              { label: "对比版本 B", key: "b", value: revBNum, onChange: setRevBNum },
-            ].map((picker) => (
-              <Select
-                key={picker.key}
-                label={picker.label}
-                size="sm"
-                value={picker.value}
-                onChange={(e) => picker.onChange(e.target.value)}
-              >
-                {revisions.map((r) => (
-                  <option key={`${picker.key}-${r.revision}`} value={String(r.revision)}>
-                    {formatRevisionOption(r)}
-                  </option>
-                ))}
-              </Select>
-            ))}
-          </div>
-          <DiffViewer
-            before={revisions.length === 1 ? "" : (revA?.sourceCode ?? "")}
-            after={revB.sourceCode}
-            language="javascript"
-            mode="unified"
-            label="脚本版本差异"
-          />
-        </div>
+      {revisions.length > 0 && (
+        <RevisionDiffSection
+          revisions={revisions}
+          revANum={revANum}
+          revBNum={revBNum}
+          onChangeA={setRevANum}
+          onChangeB={setRevBNum}
+          onSwap={handleSwapVersions}
+        />
       )}
       <RuledSection
         title="快照历史"
@@ -135,21 +226,32 @@ function FilterRevisionsTab({
           <div className="divide-y divide-line-muted">
             {revisions.map((rev) => {
               const st = REVISION_STATUS_META[rev.status] ?? REVISION_STATUS_META.history;
+              const revStr = String(rev.revision);
+              const isLatestAndCurrentB =
+                revStr === revBNum && revStr === String(revisions[0]?.revision ?? "");
               return (
                 <ListRow
                   key={`${rev.ruleName}-v${rev.revision}`}
                   leading={<Dot tone={st.tone} />}
                   title={`v${rev.revision} · ${st.label}`}
-                  description={rev.note || undefined}
-                  meta={<span className="font-mono">sha256:{rev.contentSha256.slice(0, 10)}</span>}
+                  description={formatRevisionDescription(rev) || undefined}
+                  meta={<span className="font-mono">{rev.contentSha256.slice(0, 8)}</span>}
                   trailing={
-                    <TextAction
-                      busy={rollingBackRev === rev.revision}
-                      disabled={rev.status === "active" || rollingBackRev !== null}
-                      onClick={() => void handleRollback(rev.revision)}
-                    >
-                      回滚到此版本
-                    </TextAction>
+                    <span className="inline-flex items-center gap-3">
+                      <TextAction
+                        disabled={revisions.length < 2 || isLatestAndCurrentB}
+                        onClick={() => handleCompareRevision(rev.revision)}
+                      >
+                        对比
+                      </TextAction>
+                      <TextAction
+                        busy={rollingBackRev === rev.revision}
+                        disabled={rev.status === "active" || rollingBackRev !== null}
+                        onClick={() => void handleRollback(rev.revision)}
+                      >
+                        回滚到此版本
+                      </TextAction>
+                    </span>
                   }
                 />
               );
