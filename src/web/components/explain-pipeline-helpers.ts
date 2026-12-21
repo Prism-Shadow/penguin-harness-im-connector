@@ -1,17 +1,29 @@
-/** Pure helpers for deriving 8-step explain pipeline items and filtering live activity. */
+/** Pure helpers for separating message pipeline traces from transport logs and building 8-step views. */
 import type {
   WorldActivityEntry,
+  WorldBotInfo,
   WorldExplainPipelineStep,
   WorldExplainResponse,
   WorldOverviewResponse,
 } from "../../shared/vocabulary.js";
-import { WORLD_PLATFORM_META } from "../api-meta";
+import { getTransportBadgeMeta, WORLD_PLATFORM_META } from "../api-meta";
 
-export type ActivityStatusFilter = "all" | "blocked" | "error" | "offline";
+export type ActivityViewFilter = "messages" | "blocked" | "error" | "transport";
 
 export interface CollapsedActivityItem {
   entry: WorldActivityEntry;
   count: number;
+}
+
+export interface TransportEventDetail {
+  platformLabel: string;
+  botLabel: string;
+  liveStatusLabel: string;
+  liveTone: "success" | "attention" | "danger" | "neutral";
+  timeLabel: string;
+  summary: string;
+  detail?: string;
+  advice: string;
 }
 
 export const STEP_STATE_TAG: Readonly<Record<WorldExplainPipelineStep["state"], string>> = {
@@ -50,6 +62,10 @@ export const IDLE_PIPELINE_STEPS: readonly WorldExplainPipelineStep[] = [
   makeStep("deliver", "sendChecked 复核送达", "pending", "待模拟"),
 ];
 
+export function isTransportActivity(entry: WorldActivityEntry): boolean {
+  return entry.kind === "transport";
+}
+
 export function formatShortTime(iso: string): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return iso;
@@ -71,22 +87,52 @@ export function activityDotTone(
   return "neutral";
 }
 
-export function matchesStatusFilter(
+export function matchesViewFilter(
   entry: WorldActivityEntry,
-  filter: ActivityStatusFilter,
+  filter: ActivityViewFilter,
 ): boolean {
-  if (filter === "all") return true;
+  const transport = isTransportActivity(entry);
+  if (filter === "transport") return transport;
+  if (filter === "messages") return !transport;
   const hay = `${entry.summary} ${entry.detail ?? ""}`;
   if (filter === "blocked") {
-    return entry.kind === "skipped" || /拦截|跳过|drop|blocked|静音|未命中/i.test(hay);
+    return !transport && (entry.kind === "skipped" || /拦截|跳过|drop|blocked|静音|未命中/i.test(hay));
   }
-  if (filter === "error") {
-    return entry.status === "error" || /失败|异常|出错|错误|error|expired/i.test(hay);
-  }
-  return /离线|恢复|水位|catch.?up|replay|digest|重连/i.test(hay);
+  return entry.status === "error" || /失败|异常|出错|错误|error|expired/i.test(hay);
 }
 
-/** Collapses consecutive identical activity entries so repetitive noise stays compact. */
+/** Checks whether an activity entry belongs to the active Penguin chat session or any of its bound scopes. */
+export function matchesSessionScopes(
+  entry: WorldActivityEntry,
+  sessionId: string | undefined,
+  sessionScopeKeys: ReadonlySet<string>,
+): boolean {
+  if (!sessionId) return true;
+  if (entry.sessionId && entry.sessionId === sessionId) return true;
+  if (entry.scopeKey && sessionScopeKeys.has(entry.scopeKey)) return true;
+  return false;
+}
+
+/** Counts entries in each view bucket (after optional platform/session narrowing). */
+export function countActivityBuckets(
+  entries: readonly WorldActivityEntry[],
+): Record<ActivityViewFilter, number> {
+  const counts: Record<ActivityViewFilter, number> = {
+    messages: 0,
+    blocked: 0,
+    error: 0,
+    transport: 0,
+  };
+  for (const entry of entries) {
+    if (matchesViewFilter(entry, "messages")) counts.messages += 1;
+    if (matchesViewFilter(entry, "blocked")) counts.blocked += 1;
+    if (matchesViewFilter(entry, "error")) counts.error += 1;
+    if (matchesViewFilter(entry, "transport")) counts.transport += 1;
+  }
+  return counts;
+}
+
+/** Collapses consecutive identical activity entries so repetitive bursts stay compact. */
 export function collapseActivityStream(
   entries: readonly WorldActivityEntry[],
 ): CollapsedActivityItem[] {
@@ -109,12 +155,54 @@ export function collapseActivityStream(
   return collapsed;
 }
 
-/** Picks the newest real routing/message activity item to drive the initial 8-step view. */
-export function pickDefaultActivity(
+/** Picks the newest non-transport item to drive the initial 8-step message view. */
+export function pickDefaultMessageActivity(
   items: readonly CollapsedActivityItem[],
 ): WorldActivityEntry | null {
-  const real = items.find((item) => item.entry.kind !== "transport");
-  return (real ?? items[0])?.entry ?? null;
+  const real = items.find((item) => !isTransportActivity(item.entry));
+  return real?.entry ?? null;
+}
+
+/** Builds an honest transport diagnostic summary (never pretends a reconnect walked the 8-step message pipeline). */
+export function buildTransportEventDetail(
+  entry: WorldActivityEntry,
+  overview: WorldOverviewResponse,
+): TransportEventDetail {
+  const platformLabel = entry.platform
+    ? (WORLD_PLATFORM_META[entry.platform]?.label ?? entry.platform)
+    : "系统";
+  const matchingBot: WorldBotInfo | undefined = overview.bots.find(
+    (b) => b.platform === entry.platform && entry.summary.includes(b.label),
+  ) ?? overview.bots.find((b) => b.platform === entry.platform);
+  const transportMeta = matchingBot ? getTransportBadgeMeta(matchingBot) : null;
+  const isConnectedNow =
+    matchingBot?.transportState === "connected" || matchingBot?.state === "connected";
+  const raw = `${entry.summary} ${entry.detail ?? ""}`;
+
+  let advice = "这是机器人底层长连接状态日志，不经过 8 步消息路由链路。";
+  if (entry.status === "error" || /断开|重连|fetch failed|4009|TLS|timeout/i.test(raw)) {
+    advice = isConnectedNow
+      ? "属于网络波动导致的短暂断线重连，当前机器人已恢复在线，无需额外处理。"
+      : "当前连接尚未恢复；请检查本机网络/代理设置，或切到「空间」选中该机器人点击「检测连接」。";
+  } else if (/就绪|已连接|connected/i.test(raw)) {
+    advice = "长连接已正常建立，可以实时收发该平台的群聊与私聊消息。";
+  }
+
+  return {
+    platformLabel,
+    botLabel: matchingBot?.label ?? `${platformLabel} 机器人`,
+    liveStatusLabel: transportMeta?.label ?? matchingBot?.statusLabel ?? "未知",
+    liveTone:
+      transportMeta?.tone === "success" ||
+      transportMeta?.tone === "attention" ||
+      transportMeta?.tone === "danger"
+        ? transportMeta.tone
+        : "neutral",
+    timeLabel: formatShortTime(entry.at),
+    summary: entry.summary,
+    ...(entry.detail ? { detail: entry.detail } : {}),
+    advice,
+  };
 }
 
 export function synthesizeStepsFromActivity(
@@ -122,7 +210,9 @@ export function synthesizeStepsFromActivity(
   overview: WorldOverviewResponse,
 ): WorldExplainPipelineStep[] {
   const binding = entry.scopeKey
-    ? overview.bindings.find((b) => b.scopeKey === entry.scopeKey)
+    ? (overview.bindings.find(
+        (b) => b.scopeKey === entry.scopeKey && (!entry.sessionId || b.sessionId === entry.sessionId),
+      ) ?? overview.bindings.find((b) => b.scopeKey === entry.scopeKey))
     : undefined;
   const pLabel = entry.platform ? (WORLD_PLATFORM_META[entry.platform]?.label ?? entry.platform) : "系统";
   const isError = entry.status === "error";

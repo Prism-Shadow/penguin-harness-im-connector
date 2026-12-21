@@ -105,6 +105,8 @@ function WorkspaceActiveSubView({
     return (
       <WorldExplainPanel
         overview={ws.overview}
+        currentSessionId={sessionId}
+        selectedScopeKey={ws.selectedScopeKey}
         onOpenFilterDrawer={ws.openFilterDrawer}
       />
     );
@@ -193,7 +195,7 @@ function WorkspaceBody({
     );
   }
 
-  if (ws.subView === "tree" && !isEmptyWorkspace) {
+  if ((ws.subView === "tree" && !isEmptyWorkspace) || ws.subView === "explain") {
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <WorkspaceActiveSubView ws={ws} sessionId={sessionId} />

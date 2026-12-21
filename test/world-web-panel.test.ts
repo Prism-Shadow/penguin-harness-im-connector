@@ -1692,4 +1692,59 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       if (!state.has(node)) visit(node, []);
     }
   });
+
+  it("separates transport reconnect logs from default message pipeline view and avoids fake 8-step green checks", async () => {
+    const overview = makeSampleOverview();
+    overview.recentActivity = [
+      {
+        id: "act-tr-1",
+        kind: "transport",
+        status: "warning",
+        platform: "telegram",
+        summary: "Telegram 机器人 (@dev_bot) 正在自动重连（已重试 1 次）",
+        detail: "fetch failed: TLS disconnected",
+        at: "2026-12-21T13:46:00Z",
+      },
+      {
+        id: "act-tr-2",
+        kind: "transport",
+        status: "ok",
+        platform: "telegram",
+        summary: "Telegram 机器人 (@dev_bot) 实时连接已就绪",
+        at: "2026-12-21T13:46:21Z",
+      },
+    ];
+
+    const helpers = await importWeb<{
+      countActivityBuckets: (entries: unknown[]) => Record<string, number>;
+      buildTransportEventDetail: (entry: unknown, ov: WorldOverviewResponse) => {
+        liveStatusLabel: string;
+        advice: string;
+      };
+    }>("../src/web/components/explain-pipeline-helpers.ts");
+    const { WorldExplainPanel } = await importWeb<{
+      WorldExplainPanel: React.ComponentType<Record<string, unknown>>;
+    }>("../src/web/components/WorldExplainPanel.tsx");
+
+    const counts = helpers.countActivityBuckets(overview.recentActivity);
+    expect(counts.messages).toBe(0);
+    expect(counts.transport).toBe(2);
+
+    const transportInfo = helpers.buildTransportEventDetail(overview.recentActivity[0], overview);
+    expect(transportInfo.advice).toContain("恢复在线");
+
+    const html = renderToStaticMarkup(
+      h(WorldExplainPanel, {
+        overview,
+        currentSessionId: "s1",
+      }),
+    );
+    expect(html).toContain("data-ui=\"split-pane\"");
+    expect(html).toContain("仅看当前对话");
+    expect(html).toContain("消息动态 (0)");
+    expect(html).toContain("连接日志 (2)");
+    expect(html).toContain("暂无消息流转记录");
+    expect(html).toContain("待模拟");
+    expect(html).not.toContain("正在自动重连");
+  });
 });
