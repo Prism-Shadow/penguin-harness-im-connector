@@ -1450,7 +1450,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     );
     expect(simpleHtml).toContain("核心研发群");
     expect(simpleHtml).toContain('data-platform-icon="telegram"');
-    expect(simpleHtml).toContain("#26A5E4");
+    expect(simpleHtml).toContain("#229ED9");
     expect(simpleHtml).toContain("自动回复");
     expect(simpleHtml).toContain("未启用的群聊");
     expect(simpleHtml).not.toContain("未启用发现群");
@@ -1486,11 +1486,11 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     );
     expect(brandsHtml).toContain("#3370FF");
     expect(brandsHtml).toContain("#00D6B9");
-    expect(brandsHtml).toContain("#26A5E4");
+    expect(brandsHtml).toContain("#133C9A");
+    expect(brandsHtml).toContain("#229ED9");
     expect(brandsHtml).toContain("#5865F2");
-    expect(brandsHtml).toContain("#E62E2D");
+    expect(brandsHtml).toContain("#1EBAFC");
     expect(brandsHtml).toContain("#07C160");
-    expect(brandsHtml).toContain("#24292F");
 
     const { WorldChatComposer } = await importWeb<{
       WorldChatComposer: (props: Record<string, unknown>) => unknown;
