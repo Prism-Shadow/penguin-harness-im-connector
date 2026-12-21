@@ -12,6 +12,8 @@ export interface WorldChatComposerProps {
   focusToken?: number;
   sending?: boolean;
   placeholder?: string;
+  inspirations?: readonly { label: string; prompt: string }[];
+  onPickInspiration?: (prompt: string) => void;
   lastSentNote?: string | null;
   lastSentSessionId?: string | null;
   onOpenSession?: (sessionId: string) => void;
@@ -26,6 +28,8 @@ export function WorldChatComposer({
   focusToken = 0,
   sending = false,
   placeholder = DEFAULT_PLACEHOLDER,
+  inspirations,
+  onPickInspiration,
   lastSentNote,
   lastSentSessionId,
   onOpenSession,
@@ -64,6 +68,30 @@ export function WorldChatComposer({
         onKeyDown={handleKeyDown}
         className="w-full resize-y rounded-control border border-line bg-control px-3 py-2 text-sm text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none disabled:opacity-60"
       />
+
+      {inspirations && inspirations.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5" aria-label="快捷表达示例">
+          <span className="text-xs text-fg-muted">例如这样说：</span>
+          {inspirations.map((item) => {
+            const active = draft === item.prompt;
+            return (
+              <button
+                key={item.label}
+                type="button"
+                disabled={sending}
+                onClick={() => onPickInspiration?.(item.prompt)}
+                className={`rounded-full border px-2.5 py-0.5 text-xs transition-colors disabled:opacity-60 ${
+                  active
+                    ? "border-line-emphasis bg-surface-muted text-fg"
+                    : "border-line bg-surface-muted/60 text-fg-subtle hover:border-line-emphasis hover:text-fg"
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted">

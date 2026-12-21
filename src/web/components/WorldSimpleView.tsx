@@ -26,7 +26,7 @@ import {
   buildTogglePausePatch, findSimplePrimaryBinding, formatPlainBotStatus, formatPlainScopeStatus,
   formatSimpleScopeRowTitle, resolveActiveSimpleBot, resolveBotPrimarySessionId,
   resolveInitialSimpleScopeKey, resolveSelectedSimpleScope,
-  type SimpleBotGroupData, type SimpleChatIntent,
+  type SimpleBotGroupData, type SimpleChatIntent, type SimpleIntentInspiration,
 } from "./WorldSimpleIntents";
 import { ProactiveSendDrawer } from "./scope-detail/ProactiveSendDrawer";
 import { formatScopeHeaderTitle } from "./scope-detail/scope-helpers";
@@ -82,6 +82,7 @@ function useSimpleViewState(props: WorldSimpleViewProps) {
     overview.bots[0] ? `${overview.bots[0].platform}:${overview.bots[0].botId}` : null,
   );
   const [draft, setDraft] = useState("");
+  const [activeInspirations, setActiveInspirations] = useState<readonly SimpleIntentInspiration[]>([]);
   const [focusToken, setFocusToken] = useState(0);
   const [togglingBinding, setTogglingBinding] = useState(false);
   const [testingBotKey, setTestingBotKey] = useState<string | null>(null);
@@ -90,6 +91,7 @@ function useSimpleViewState(props: WorldSimpleViewProps) {
   useEffect(() => {
     if (!externalDraft || !externalDraft.seq) return;
     setDraft(externalDraft.text);
+    setActiveInspirations([]);
     setFocusToken((n) => n + 1);
     setMobileShowDetail(true);
   }, [externalDraft?.seq, externalDraft?.text]);
@@ -112,8 +114,21 @@ function useSimpleViewState(props: WorldSimpleViewProps) {
     [activeBot, selectedScope],
   );
 
-  const sendDraft = async () => { if (await onSendChat(draft)) setDraft(""); };
-  const fillIntent = (prompt: string) => { setDraft(prompt); setFocusToken((n) => n + 1); };
+  const sendDraft = async () => {
+    if (await onSendChat(draft)) {
+      setDraft("");
+      setActiveInspirations([]);
+    }
+  };
+  const fillIntent = (prompt: string, nextInspirations: readonly SimpleIntentInspiration[] = []) => {
+    setDraft(prompt);
+    setActiveInspirations(nextInspirations);
+    setFocusToken((n) => n + 1);
+  };
+  const pickInspiration = (prompt: string) => {
+    setDraft(prompt);
+    setFocusToken((n) => n + 1);
+  };
   const togglePause = async () => {
     if (!primaryBinding || !onPatchBinding) return;
     setTogglingBinding(true);
@@ -146,10 +161,20 @@ function useSimpleViewState(props: WorldSimpleViewProps) {
     paneWidth, setPaneWidth, searchQuery, setSearchQuery, mobileShowDetail, setMobileShowDetail,
     expandedBots, setExpandedBots, expandedUnbound, setExpandedUnbound,
     selectedScope, activeBot, activeBotKey, primaryBinding, filteredGroups, intents,
-    draft, setDraft, focusToken, togglingBinding, testingBotKey, sendDrawerOpen, setSendDrawerOpen,
-    sendDraft, fillIntent, togglePause, testBot,
-    selectBot: (key: string) => { setSelectedBotKey(key); setInspectBotMode(true); setMobileShowDetail(true); },
-    selectScope: (key: string) => { setInspectBotMode(false); setSelectedScopeKey(key); setMobileShowDetail(true); },
+    draft, setDraft, activeInspirations, focusToken, togglingBinding, testingBotKey, sendDrawerOpen, setSendDrawerOpen,
+    sendDraft, fillIntent, pickInspiration, togglePause, testBot,
+    selectBot: (key: string) => {
+      setSelectedBotKey(key);
+      setInspectBotMode(true);
+      setActiveInspirations([]);
+      setMobileShowDetail(true);
+    },
+    selectScope: (key: string) => {
+      setInspectBotMode(false);
+      setSelectedScopeKey(key);
+      setActiveInspirations([]);
+      setMobileShowDetail(true);
+    },
   };
 }
 
@@ -320,6 +345,7 @@ function SimpleRightPane({ props, st, isNarrow }: {
         <RuledSection title="跟 AI 说一声" level={2}>
           <WorldChatComposer
             draft={st.draft} onDraftChange={st.setDraft} focusToken={st.focusToken}
+            inspirations={st.activeInspirations} onPickInspiration={st.pickInspiration}
             sending={props.chatSending} lastSentNote={props.lastSentNote}
             lastSentSessionId={props.lastSentSessionId} onOpenSession={props.onOpenSession}
             onSend={st.sendDraft}
@@ -333,7 +359,7 @@ function SimpleRightPane({ props, st, isNarrow }: {
                   title={item.title}
                   description={item.example}
                   meta="填入"
-                  onClick={() => st.fillIntent(item.prompt)}
+                  onClick={() => st.fillIntent(item.prompt, item.inspirations)}
                 />
               ))}
             </div>
