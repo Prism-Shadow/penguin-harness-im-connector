@@ -1,7 +1,7 @@
 /**
  * Dual-Direction Hook Filters Panel ("双向过滤脚本（被动收 / 发）"):
  * Renders "被动接收脚本（进 AI 前）" & "被动发送脚本（发出前）" subsections,
- * one-click "开启防连发合批 (4秒)", and the collapsible `FilterRuleForm`.
+ * one-click "开启防连发合批 (4秒)", inline dry-run / revisions drawers, and `FilterRuleForm`.
  */
 import { useMemo, useState } from "react";
 import { Badge, Button, toastError, toastSuccess } from "@prismshadow/penguin-ui";
@@ -16,6 +16,7 @@ import {
   type UpsertWorldFilterInput,
 } from "../api";
 import { friendlyWorldError } from "../api-meta";
+import { FilterDryRunPanel, FilterRevisionsDrawer } from "./FilterRevisionsDrawer";
 import { FilterRuleForm } from "./FilterRuleForm";
 
 /** Formats a debounce rule's `windowMs` config into a compact Chinese badge label. */
@@ -26,82 +27,139 @@ function formatDebounceWindowLabel(config?: Record<string, unknown>): string | n
   return `${ms}ms`;
 }
 
-/** Renders a single passive inbound or outbound filter rule row with metadata badges and remove button. */
-function FilterRuleRow({
-  rule,
-  disabled,
-  onDelete,
-}: {
-  rule: WorldHookFilterRule;
-  disabled: boolean;
-  onDelete: (name: string) => void;
-}) {
+/** Formats command and optional args preview for a command filter rule. */
+function formatCommandPreview(rule: WorldHookFilterRule): string | null {
+  if (rule.kind !== "command" || typeof rule.config?.command !== "string") return null;
+  const args = Array.isArray(rule.config.args) ? rule.config.args.map(String) : [];
+  return [rule.config.command, ...args].join(" ").trim() || null;
+}
+
+/** Renders metadata badges and script/scope details for a single filter rule. */
+function FilterRuleMeta({ rule }: { rule: WorldHookFilterRule }) {
   const direction = normalizeWorldHookFilterDirection(rule.direction);
   const windowLabel = rule.kind === "debounce" ? formatDebounceWindowLabel(rule.config) : null;
   const isFailClosed = rule.onError !== "dispatch" && rule.onError !== "send";
-  const commandPreview =
-    rule.kind === "command" && typeof rule.config?.command === "string"
-      ? [
-          rule.config.command,
-          ...(Array.isArray(rule.config.args) ? rule.config.args.map(String) : []),
-        ]
-          .join(" ")
-          .trim()
-      : null;
+  const commandPreview = formatCommandPreview(rule);
   const timeoutMs =
     rule.kind === "command" && typeof rule.config?.timeoutMs === "number"
       ? rule.config.timeoutMs
       : null;
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line/70 bg-surface px-2.5 py-1.5">
-      <div className="min-w-0 flex-1 space-y-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge tone={direction === "outbound" ? "attention" : "info"} size="sm">
-            {direction === "outbound" ? "被动发送" : "被动接收"}
+    <div className="min-w-0 flex-1 space-y-1">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Badge tone={direction === "outbound" ? "attention" : "info"} size="sm">
+          {direction === "outbound" ? "被动发送" : "被动接收"}
+        </Badge>
+        <span className="font-medium text-fg">{rule.name}</span>
+        <Badge tone={rule.kind === "debounce" ? "info" : "neutral"} size="sm">
+          {rule.kind === "debounce" ? "连发防抖" : "自定义脚本"}
+        </Badge>
+        {windowLabel && (
+          <Badge tone="neutral" size="sm">
+            {windowLabel}
           </Badge>
-          <span className="font-medium text-fg">{rule.name}</span>
-          <Badge tone={rule.kind === "debounce" ? "info" : "neutral"} size="sm">
-            {rule.kind === "debounce" ? "连发防抖" : "自定义脚本"}
-          </Badge>
-          {windowLabel && (
-            <Badge tone="neutral" size="sm">
-              {windowLabel}
-            </Badge>
-          )}
-          <Badge tone={rule.bindingName ? "info" : "neutral"} size="sm">
-            {rule.bindingName ? `绑定专属：${rule.bindingName}` : `空间/通配：${rule.scopeKey}`}
-          </Badge>
-          {isFailClosed ? (
-            <Badge tone="success" size="sm">
-              异常默认拦截
-            </Badge>
-          ) : (
-            <Badge tone="attention" size="sm">
-              {rule.onError === "send" ? "异常仍发出" : "异常仍放行"}
-            </Badge>
-          )}
-          <Badge tone={rule.enabled ? "success" : "neutral"} size="sm">
-            {rule.enabled ? "已启用" : "已暂停"}
-          </Badge>
-        </div>
-        {(commandPreview || rule.bindingName) && (
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-fg-muted">
-            {commandPreview && (
-              <span className="truncate font-mono">
-                脚本：{commandPreview}
-                {timeoutMs ? ` (${timeoutMs}ms)` : ""}
-              </span>
-            )}
-            {rule.bindingName && (
-              <span className="truncate font-mono">作用范围：{rule.scopeKey}</span>
-            )}
-          </div>
         )}
+        <Badge tone={rule.bindingName ? "info" : "neutral"} size="sm">
+          {rule.bindingName ? `绑定专属：${rule.bindingName}` : `空间/通配：${rule.scopeKey}`}
+        </Badge>
+        {isFailClosed ? (
+          <Badge tone="success" size="sm">
+            异常默认拦截
+          </Badge>
+        ) : (
+          <Badge tone="attention" size="sm">
+            {rule.onError === "send" ? "异常仍发出" : "异常仍放行"}
+          </Badge>
+        )}
+        <Badge tone={rule.enabled ? "success" : "neutral"} size="sm">
+          {rule.enabled ? "已启用" : "已暂停"}
+        </Badge>
       </div>
-      <Button variant="secondary" size="sm" disabled={disabled} onClick={() => onDelete(rule.name)}>
-        移除
-      </Button>
+      {(commandPreview || rule.bindingName) && (
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-fg-muted">
+          {commandPreview && (
+            <span className="truncate font-mono">
+              脚本：{commandPreview}
+              {timeoutMs ? ` (${timeoutMs}ms)` : ""}
+            </span>
+          )}
+          {rule.bindingName && <span className="truncate font-mono">作用范围：{rule.scopeKey}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Renders a single passive inbound or outbound filter rule row with actions and drawers. */
+function FilterRuleRow({
+  rule,
+  defaultScopeKey,
+  disabled,
+  dryRunOpen,
+  revisionsOpen,
+  onToggleDryRun,
+  onToggleRevisions,
+  onDelete,
+  onRefresh,
+}: {
+  rule: WorldHookFilterRule;
+  defaultScopeKey?: string;
+  disabled: boolean;
+  dryRunOpen: boolean;
+  revisionsOpen: boolean;
+  onToggleDryRun: (name: string) => void;
+  onToggleRevisions: (name: string) => void;
+  onDelete: (name: string) => void;
+  onRefresh: () => Promise<void>;
+}) {
+  const isCommand = rule.kind === "command";
+  return (
+    <div className="rounded-lg border border-line/70 bg-surface px-2.5 py-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <FilterRuleMeta rule={rule} />
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isCommand && (
+            <>
+              <Button
+                variant={dryRunOpen ? "primary" : "secondary"}
+                size="sm"
+                disabled={disabled}
+                onClick={() => onToggleDryRun(rule.name)}
+              >
+                试跑
+              </Button>
+              <Button
+                variant={revisionsOpen ? "primary" : "secondary"}
+                size="sm"
+                disabled={disabled}
+                onClick={() => onToggleRevisions(rule.name)}
+              >
+                版本/回滚
+              </Button>
+            </>
+          )}
+          <Button variant="secondary" size="sm" disabled={disabled} onClick={() => onDelete(rule.name)}>
+            移除
+          </Button>
+        </div>
+      </div>
+
+      {isCommand && dryRunOpen && (
+        <FilterDryRunPanel
+          rule={rule}
+          defaultScopeKey={defaultScopeKey}
+          onClose={() => onToggleDryRun(rule.name)}
+        />
+      )}
+
+      {isCommand && revisionsOpen && (
+        <FilterRevisionsDrawer
+          ruleName={rule.name}
+          onRestored={onRefresh}
+          onClose={() => onToggleRevisions(rule.name)}
+        />
+      )}
     </div>
   );
 }
@@ -113,16 +171,28 @@ function FilterDirectionSubsection({
   emptyHint,
   badgeTone,
   rules,
+  defaultScopeKey,
   disabled,
+  dryRunRuleName,
+  revisionsRuleName,
+  onToggleDryRun,
+  onToggleRevisions,
   onDelete,
+  onRefresh,
 }: {
   title: string;
   description: string;
   emptyHint: string;
   badgeTone: "info" | "attention";
   rules: readonly WorldHookFilterRule[];
+  defaultScopeKey?: string;
   disabled: boolean;
+  dryRunRuleName: string | null;
+  revisionsRuleName: string | null;
+  onToggleDryRun: (name: string) => void;
+  onToggleRevisions: (name: string) => void;
   onDelete: (name: string) => void;
+  onRefresh: () => Promise<void>;
 }) {
   return (
     <div className="space-y-1.5 rounded-lg border border-line/70 bg-surface/60 p-2">
@@ -138,7 +208,18 @@ function FilterDirectionSubsection({
       {rules.length > 0 ? (
         <div className="space-y-1.5">
           {rules.map((rule) => (
-            <FilterRuleRow key={rule.name} rule={rule} disabled={disabled} onDelete={onDelete} />
+            <FilterRuleRow
+              key={rule.name}
+              rule={rule}
+              defaultScopeKey={defaultScopeKey}
+              disabled={disabled}
+              dryRunOpen={dryRunRuleName === rule.name}
+              revisionsOpen={revisionsRuleName === rule.name}
+              onToggleDryRun={onToggleDryRun}
+              onToggleRevisions={onToggleRevisions}
+              onDelete={onDelete}
+              onRefresh={onRefresh}
+            />
           ))}
         </div>
       ) : (
@@ -161,27 +242,23 @@ export interface WorldFiltersPanelProps {
   onRefresh: () => Promise<void>;
 }
 
-/** Panel listing passive inbound/outbound filter scripts with quick debounce enable and creation form. */
-export function WorldFiltersPanel({
-  filters,
-  bindings,
-  selectedScopeKey,
-  busy,
-  onUpsertFilter,
-  onDeleteFilter,
-  onRefresh,
-}: WorldFiltersPanelProps) {
+/** Manages filter save/delete mutations and inline dry-run / revisions drawer toggles. */
+function useWorldFiltersState(props: WorldFiltersPanelProps) {
+  const { onUpsertFilter, onDeleteFilter, onRefresh } = props;
   const [filterBusy, setFilterBusy] = useState(false);
   const [filterFormOpen, setFilterFormOpen] = useState(false);
+  const [dryRunRuleName, setDryRunRuleName] = useState<string | null>(null);
+  const [revisionsRuleName, setRevisionsRuleName] = useState<string | null>(null);
 
-  const inboundHookFilters = useMemo(
-    () => filters.filter((rule) => normalizeWorldHookFilterDirection(rule.direction) === "inbound"),
-    [filters],
-  );
-  const outboundHookFilters = useMemo(
-    () => filters.filter((rule) => normalizeWorldHookFilterDirection(rule.direction) === "outbound"),
-    [filters],
-  );
+  const toggleDryRun = (name: string) => {
+    setDryRunRuleName((cur) => (cur === name ? null : name));
+    setRevisionsRuleName((cur) => (cur === name ? null : cur));
+  };
+
+  const toggleRevisions = (name: string) => {
+    setRevisionsRuleName((cur) => (cur === name ? null : name));
+    setDryRunRuleName((cur) => (cur === name ? null : cur));
+  };
 
   const handleSaveRule = async (input: UpsertWorldFilterInput) => {
     setFilterBusy(true);
@@ -190,13 +267,13 @@ export function WorldFiltersPanel({
         await onUpsertFilter(input);
       } else {
         await upsertWorldFilter(input);
-        toastSuccess(
+        const msg =
           input.kind === "debounce"
             ? "已开启防连发合批 (4秒)"
             : input.direction === "outbound"
               ? `已保存被动发送脚本「${input.name}」`
-              : `已保存被动接收脚本「${input.name}」`,
-        );
+              : `已保存被动接收脚本「${input.name}」`;
+        toastSuccess(msg);
         await onRefresh();
       }
       setFilterFormOpen(false);
@@ -228,7 +305,33 @@ export function WorldFiltersPanel({
     }
   };
 
-  const controlsDisabled = busy || filterBusy;
+  return {
+    filterBusy,
+    filterFormOpen,
+    setFilterFormOpen,
+    dryRunRuleName,
+    revisionsRuleName,
+    toggleDryRun,
+    toggleRevisions,
+    handleSaveRule,
+    handleDeleteFilter,
+  };
+}
+
+/** Panel listing passive inbound/outbound filter scripts with quick debounce enable and creation form. */
+export function WorldFiltersPanel(props: WorldFiltersPanelProps) {
+  const { filters, bindings, selectedScopeKey, busy, onRefresh } = props;
+  const st = useWorldFiltersState(props);
+
+  const inboundHookFilters = useMemo(
+    () => filters.filter((rule) => normalizeWorldHookFilterDirection(rule.direction) === "inbound"),
+    [filters],
+  );
+  const outboundHookFilters = useMemo(
+    () => filters.filter((rule) => normalizeWorldHookFilterDirection(rule.direction) === "outbound"),
+    [filters],
+  );
+  const controlsDisabled = busy || st.filterBusy;
 
   return (
     <div className="space-y-2.5 rounded-xl border border-line/80 bg-surface-subtle/40 p-2.5 text-xs">
@@ -247,7 +350,7 @@ export function WorldFiltersPanel({
             size="sm"
             disabled={controlsDisabled}
             onClick={() =>
-              void handleSaveRule({
+              void st.handleSaveRule({
                 name: "default-debounce",
                 scopeKey: selectedScopeKey || "*",
                 kind: "debounce",
@@ -258,24 +361,24 @@ export function WorldFiltersPanel({
             开启防连发合批 (4秒)
           </Button>
           <Button
-            variant={filterFormOpen ? "primary" : "secondary"}
+            variant={st.filterFormOpen ? "primary" : "secondary"}
             size="sm"
-            aria-expanded={filterFormOpen}
+            aria-expanded={st.filterFormOpen}
             disabled={controlsDisabled}
-            onClick={() => setFilterFormOpen((v) => !v)}
+            onClick={() => st.setFilterFormOpen((v) => !v)}
           >
-            {filterFormOpen ? "收起表单" : "+ 新增过滤规则"}
+            {st.filterFormOpen ? "收起表单" : "+ 新增过滤规则"}
           </Button>
         </div>
       </div>
 
-      {filterFormOpen && (
+      {st.filterFormOpen && (
         <FilterRuleForm
           bindings={bindings}
           defaultScopeKey={selectedScopeKey || "*"}
           busy={controlsDisabled}
-          onSubmit={handleSaveRule}
-          onCancel={() => setFilterFormOpen(false)}
+          onSubmit={st.handleSaveRule}
+          onCancel={() => st.setFilterFormOpen(false)}
           onRefresh={onRefresh}
         />
       )}
@@ -286,8 +389,14 @@ export function WorldFiltersPanel({
         emptyHint="暂未配置被动接收脚本；需要把连发消息自动合并后再唤醒 AI，点上方「开启防连发合批 (4秒)」或「+ 新增过滤规则」。"
         badgeTone="info"
         rules={inboundHookFilters}
+        defaultScopeKey={selectedScopeKey ?? undefined}
         disabled={controlsDisabled}
-        onDelete={(name) => void handleDeleteFilter(name)}
+        dryRunRuleName={st.dryRunRuleName}
+        revisionsRuleName={st.revisionsRuleName}
+        onToggleDryRun={st.toggleDryRun}
+        onToggleRevisions={st.toggleRevisions}
+        onDelete={(name) => void st.handleDeleteFilter(name)}
+        onRefresh={onRefresh}
       />
 
       <FilterDirectionSubsection
@@ -296,8 +405,14 @@ export function WorldFiltersPanel({
         emptyHint="暂未配置被动发送脚本；如需发出前脱敏或拦截草稿，点上方「+ 新增过滤规则」并选择「被动发送（发出前）」。"
         badgeTone="attention"
         rules={outboundHookFilters}
+        defaultScopeKey={selectedScopeKey ?? undefined}
         disabled={controlsDisabled}
-        onDelete={(name) => void handleDeleteFilter(name)}
+        dryRunRuleName={st.dryRunRuleName}
+        revisionsRuleName={st.revisionsRuleName}
+        onToggleDryRun={st.toggleDryRun}
+        onToggleRevisions={st.toggleRevisions}
+        onDelete={(name) => void st.handleDeleteFilter(name)}
+        onRefresh={onRefresh}
       />
 
       <div className="text-[11px] leading-relaxed text-fg-muted">

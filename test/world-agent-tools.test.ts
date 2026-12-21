@@ -3,6 +3,9 @@
  * `Environment.listTools()` / `toolPermission()` / `executeTool()`) and the 6 controlled World
  * Agent tools (`world-agent-tools.ts`).
  */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   Environment,
@@ -13,6 +16,7 @@ import {
   type ToolConfig,
 } from "@prismshadow/penguin-core";
 import { MessagingHistoryRepo, openWorldDb, WorldStateRepo } from "../src/storage/index.js";
+import { WorldLiveController } from "../src/engine/index.js";
 import {
   buildScopeCapabilityMatrix,
   evaluateExplain,
@@ -2812,5 +2816,189 @@ describe("Host Tools Seam (packages/core) + World Agent Tools", () => {
       "relaySessionTool",
       "stopTurnTool",
     ]);
+  });
+
+  it("Round 24: world_filter supports test/revisions/rollback/sync, world_manage_binding supports offlineCatchUp, and untrusted_member is blocked", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "penguin-r24-agent-"));
+    const scriptPath = path.join(tmpDir, "agent-filter.mjs");
+    const v1Code =
+      'let s=""; for await (const c of process.stdin) s+=c; const d=JSON.parse(s||"{}"); process.stdout.write(JSON.stringify(String(d.text||"").includes("go") ? { action:"dispatch" } : { action:"drop" }));';
+    const v2Code = 'for await (const _ of process.stdin) {} process.stdout.write(JSON.stringify({ action:"drop" }));';
+    fs.writeFileSync(scriptPath, v1Code, "utf8");
+
+    const dbHandle = openWorldDb(":memory:");
+    const worldState = new WorldStateRepo(dbHandle.db);
+    const messagingHistory = new MessagingHistoryRepo(dbHandle.db);
+    const controller = new WorldLiveController({
+      worldState,
+      messagingHistory,
+      runner: {
+        statusOf: () => "idle",
+        startTask: async (sessionId: string) => ({ sessionId, queued: false }),
+        keepLoaded: () => {},
+        ensureLoaded: async () => {},
+      },
+      channels: { get: () => ({ subscribe: () => () => {} }) },
+    });
+    await controller.start();
+
+    let activeTier: "local_desktop" | "trusted_controller" | "untrusted_member" = "local_desktop";
+    const wrappedController: WorldAgentToolsController = {
+      status: () => controller.status(),
+      explainEvent: (req) => controller.explainEvent(req),
+      buildScopeCapabilityMatrix: (input) => controller.buildScopeCapabilityMatrix(input),
+      getSetupGuides: () => controller.getSetupGuides(),
+      requestCrossGroupShare: (s, o) => controller.requestCrossGroupShare(s, o),
+      requestGroupReopenApproval: (s, o) => controller.requestGroupReopenApproval(s, o),
+      requestFileSendApproval: (s, o) => controller.requestFileSendApproval(s, o),
+      sendProactiveMessage: (a) => controller.sendProactiveMessage(a),
+      manageScopeBinding: (a) => controller.manageScopeBinding(a),
+      callScopeAction: (a) => controller.callScopeAction(a),
+      listPersistedFilters: (f) => controller.listPersistedFilters(f),
+      upsertPersistedFilter: (i) => controller.upsertPersistedFilter(i),
+      deletePersistedFilter: (n) => controller.deletePersistedFilter(n),
+      testFilterRule: (n, i) => controller.testFilterRule(n, i),
+      listFilterRevisions: (n, l) => controller.listFilterRevisions(n, l),
+      rollbackFilterRevision: (n, r) => controller.rollbackFilterRevision(n, r),
+      syncFilterRulesFromDir: (d, o) => controller.syncFilterRulesFromDir(d, o),
+      getActiveTriggerOrigin: () => ({ tier: activeTier, startedAtMs: Date.now() }),
+      getMemberToolPolicy: () => "chat_only",
+    };
+
+    const unregister = registerHostToolsProvider("test.r24.tools", (ctx) =>
+      createWorldAgentTools({ worldState, messagingHistory, controller: wrappedController }, ctx),
+    );
+    const unregisterGuard = registerHostToolGuard(
+      "test.r24.guard",
+      createWorldHostToolGuard(wrappedController),
+    );
+    cleanups.push(() => {
+      unregisterGuard();
+      unregister();
+      controller.stop();
+      dbHandle.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    const env = new Environment({
+      workspaceDir: tmpDir,
+      toolConfig: { customTools: [], mcpServers: [] },
+      sessionContext: {
+        projectId: "proj_r24",
+        sessionId: "sess_r24_agent",
+        agentId: "agent_r24",
+      },
+    });
+
+    // 1. Canonical 18 World tools preserved
+    const worldTools = (await env.listTools()).filter((t) => t.name.startsWith("world_"));
+    expect(worldTools).toHaveLength(18);
+
+    // 2. world_filter set v1 -> test -> set v2 -> revisions -> rollback -> verify v1 restored
+    const setV1 = await runTool(env, "world_filter", {
+      action: "set",
+      name: "agent-filter",
+      scopeKey: "qq/bot1/group/777",
+      direction: "inbound",
+      kind: "command",
+      config: { command: process.execPath, args: [scriptPath], timeoutMs: 3000 },
+    });
+    expect(setV1.parsed.ok).toBe(true);
+
+    const testRes = await runTool(env, "world_filter", {
+      action: "test",
+      name: "agent-filter",
+      sample: { text: "let us go" },
+    });
+    expect(testRes.parsed.ok).toBe(true);
+    expect((testRes.parsed.result as { decision: { action: string } }).decision.action).toBe("dispatch");
+
+    fs.writeFileSync(scriptPath, v2Code, "utf8");
+    await runTool(env, "world_filter", {
+      action: "set",
+      name: "agent-filter",
+      scopeKey: "qq/bot1/group/777",
+      direction: "inbound",
+      kind: "command",
+      config: { command: process.execPath, args: [scriptPath], timeoutMs: 3000 },
+    });
+
+    const revRes = await runTool(env, "world_filter", {
+      action: "revisions",
+      name: "agent-filter",
+      limit: 5,
+    });
+    expect(revRes.parsed.ok).toBe(true);
+    expect((revRes.parsed.revisions as Array<{ revision: number }>).length).toBeGreaterThanOrEqual(2);
+
+    const rbRes = await runTool(env, "world_filter", {
+      action: "rollback",
+      name: "agent-filter",
+      revision: 1,
+    });
+    expect(rbRes.parsed.ok).toBe(true);
+    expect((rbRes.parsed.result as { restoredRevision: number }).restoredRevision).toBe(1);
+    expect(fs.readFileSync(scriptPath, "utf8")).toBe(v1Code);
+
+    // 3. world_filter sync on a local folder
+    const syncDir = path.join(tmpDir, "sync-folder");
+    fs.mkdirSync(syncDir);
+    fs.writeFileSync(path.join(syncDir, "synced-rule.mjs"), v1Code, "utf8");
+    const syncRes = await runTool(env, "world_filter", {
+      action: "sync",
+      dirPath: syncDir,
+      scopeKey: "qq/bot1/group/777",
+    });
+    expect(syncRes.parsed.ok).toBe(true);
+    expect((syncRes.parsed.result as { syncedCount: number }).syncedCount).toBe(1);
+
+    // 4. world_manage_binding supports offlineCatchUp upsert/update and rejects invalid values
+    const bindUpsert = await runTool(env, "world_manage_binding", {
+      operation: "upsert",
+      scopeKey: "qq/bot1/group/777",
+      chatLabel: "R24 测试群",
+      on: "mention",
+      back: "reply",
+      offlineCatchUp: "digest_batch",
+    });
+    expect(bindUpsert.parsed.ok).toBe(true);
+    expect((bindUpsert.parsed.binding as { offlineCatchUp?: string }).offlineCatchUp).toBe("digest_batch");
+
+    const bindUpdate = await runTool(env, "world_manage_binding", {
+      operation: "update",
+      scopeKey: "qq/bot1/group/777",
+      offlineCatchUp: "replay_recent",
+    });
+    expect(bindUpdate.parsed.ok).toBe(true);
+    expect((bindUpdate.parsed.binding as { offlineCatchUp?: string }).offlineCatchUp).toBe("replay_recent");
+
+    const bindBad = await runTool(env, "world_manage_binding", {
+      operation: "update",
+      scopeKey: "qq/bot1/group/777",
+      offlineCatchUp: "invalid_mode",
+    });
+    expect(bindBad.status).toBe("fatal");
+    expect(bindBad.parsed.code).toBe("invalid_offline_catchup");
+
+    // 5. untrusted_member blocked from world_filter test/revisions/rollback/sync via HostToolGuard
+    activeTier = "untrusted_member";
+    for (const blockedAction of ["test", "revisions", "rollback", "sync"] as const) {
+      const records: AmspRecord[] = [];
+      for await (const rec of env.executeTool({
+        toolCall: toolCall({
+          name: "world_filter",
+          toolCallId: `tc_r24_deny_${blockedAction}`,
+          arguments: JSON.stringify({
+            action: blockedAction,
+            name: "agent-filter",
+            revision: 1,
+            dirPath: syncDir,
+          }),
+        }),
+      })) {
+        records.push(rec);
+      }
+      expect((records.at(-1)!.payload as { status: string }).status).toBe("fatal");
+    }
   });
 });

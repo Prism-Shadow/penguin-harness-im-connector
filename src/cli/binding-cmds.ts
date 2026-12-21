@@ -16,6 +16,7 @@ import {
   VALID_BACK_MODES,
   VALID_CHAT_KINDS,
   VALID_EMIT_MODES,
+  VALID_OFFLINE_CATCHUP_MODES,
   VALID_ON_MODES,
   VALID_PLATFORMS,
   type ParsedSubcommandArgs,
@@ -27,6 +28,7 @@ import {
   type WorldEmitMode,
   type WorldHookFilterDirection,
   type WorldHookFilterRule,
+  type WorldOfflineCatchUpMode,
   type WorldOnMode,
   type WorldOverviewResponse,
   type WorldServerRequestConfig,
@@ -127,6 +129,7 @@ interface ValidatedBindingSetInput {
   rawOn?: WorldOnMode;
   rawBack?: WorldBackMode;
   rawEmit?: WorldEmitMode;
+  rawOfflineCatchUp?: WorldOfflineCatchUpMode;
   rawInboundScript?: string;
   rawOutboundScript?: string;
   inboundFilterName?: string;
@@ -193,7 +196,13 @@ function validateBindingSetArgs(
   const emitRes = parseOptionalEnumFlag<WorldEmitMode>(
     parsed.strings.emit, VALID_EMIT_MODES, "参数 --emit 必须为 final 或 each。", io,
   );
-  if (!chatKindRes.ok || !onRes.ok || !backRes.ok || !emitRes.ok) return null;
+  const catchUpRes = parseOptionalEnumFlag<WorldOfflineCatchUpMode>(
+    parsed.strings["offline-catchup"],
+    VALID_OFFLINE_CATCHUP_MODES,
+    "参数 --offline-catchup 必须为 skip_to_now、digest_batch 或 replay_recent。",
+    io,
+  );
+  if (!chatKindRes.ok || !onRes.ok || !backRes.ok || !emitRes.ok || !catchUpRes.ok) return null;
 
   const explicitName = parsed.strings.name?.trim() || parsed.positionals[0]?.trim();
   const rawInboundScript = parsed.strings["inbound-script"]?.trim() || undefined;
@@ -213,6 +222,7 @@ function validateBindingSetArgs(
     rawOn: onRes.value,
     rawBack: backRes.value,
     rawEmit: emitRes.value,
+    rawOfflineCatchUp: catchUpRes.value,
     rawInboundScript,
     rawOutboundScript,
     inboundFilterName: parsed.strings["inbound-filter"]?.trim() || undefined,
@@ -234,11 +244,12 @@ function formatBindingSavedOutput(
   const outF = b.outboundFilter ?? outboundFilterName;
   if (inF) filterParts.push(`入站脚本=${inF}`);
   if (outF) filterParts.push(`出站脚本=${outF}`);
+  const catchUpPart = b.offlineCatchUp ? ` | 离线追平=${b.offlineCatchUp}` : "";
   const lines = [
     `已保存空间挂载规则：${b.name}`,
     `  空间：${b.scopeKey} (${b.platform}/${b.botId} · ${kind} · ${b.chatLabel}${b.topicLabel ? ` / ${b.topicLabel}` : ""})`,
     `  会话：${b.sessionId}`,
-    `  策略：on=${b.on}${b.observe ? " (全量观察)" : ""} | back=${b.back} | emit=${b.emit} | split=${b.split ? "开" : "关"} | markdown=${b.markdown ? "开" : "关"} | 历史留存=${b.retainHistory ? "开" : "关"} | 主动工具=${b.allowProactiveTool === false ? "关" : "开"} | 桌面播报=${b.syncDesktopOutput ? "开" : "关"}`,
+    `  策略：on=${b.on}${b.observe ? " (全量观察)" : ""} | back=${b.back} | emit=${b.emit} | split=${b.split ? "开" : "关"} | markdown=${b.markdown ? "开" : "关"} | 历史留存=${b.retainHistory ? "开" : "关"} | 主动工具=${b.allowProactiveTool === false ? "关" : "开"} | 桌面播报=${b.syncDesktopOutput ? "开" : "关"}${catchUpPart}`,
     ...(filterParts.length > 0 ? [`  脚本 Hook：${filterParts.join(" | ")}`] : []),
   ];
   const warnings = data.compatibility?.warnings ?? b.compatibility?.warnings ?? [];
@@ -273,6 +284,7 @@ async function runBindingSet(
       "outbound-filter",
       "inbound-script",
       "outbound-script",
+      "offline-catchup",
     ],
     booleanFlags: [
       "observe",
@@ -294,7 +306,7 @@ async function runBindingSet(
   });
   if (parsed.booleans.help) {
     io.stdout.write(
-      `用法：penguin world [--server <url>] ${cmd} set --scope <scopeKey> --session <sessionId> [--name <name>] [--platform <p>] [--bot <id>] [--chat-kind group|private] [--chat-label <label>] [--topic <t>] [--on off|mention|all] [--back off|reply|send] [--emit final|each] [--observe] [--split] [--markdown] [--retain-history] [--allow-proactive-tool|--no-allow-proactive-tool] [--sync-desktop-output|--no-sync-desktop-output] [--inbound-filter <name>] [--outbound-filter <name>] [--inbound-script <cmd>] [--outbound-script <cmd>] [--json]\n`,
+      `用法：penguin world [--server <url>] ${cmd} set --scope <scopeKey> --session <sessionId> [--name <name>] [--platform <p>] [--bot <id>] [--chat-kind group|private] [--chat-label <label>] [--topic <t>] [--on off|mention|all] [--back off|reply|send] [--emit final|each] [--observe] [--split] [--markdown] [--retain-history] [--allow-proactive-tool|--no-allow-proactive-tool] [--sync-desktop-output|--no-sync-desktop-output] [--offline-catchup skip_to_now|digest_batch|replay_recent] [--inbound-filter <name>] [--outbound-filter <name>] [--inbound-script <cmd>] [--outbound-script <cmd>] [--json]\n`,
     );
     return 0;
   }
@@ -356,6 +368,7 @@ async function runBindingSet(
       : {}),
     ...(inboundFilterName ? { inboundFilter: inboundFilterName } : {}),
     ...(outboundFilterName ? { outboundFilter: outboundFilterName } : {}),
+    ...(input.rawOfflineCatchUp ? { offlineCatchUp: input.rawOfflineCatchUp } : {}),
   };
 
   const res = await requestWorldApi<{
@@ -434,7 +447,7 @@ export async function runBindingSubcommand(
       [
         `用法：penguin world [--server <url>] ${cmd} <ls|set|rm|explain> [参数...]`,
         `  ${cmd} ls [--json]`,
-        `  ${cmd} set --scope <scopeKey> --session <sessionId> [--name <name>] [--platform <p>] [--bot <id>] [--chat-kind group|private] [--chat-label <label>] [--topic <t>] [--on off|mention|all] [--back off|reply|send] [--emit final|each] [--observe] [--split] [--markdown] [--retain-history] [--inbound-filter <name>] [--outbound-filter <name>] [--inbound-script <cmd>] [--outbound-script <cmd>] [--json]`,
+        `  ${cmd} set --scope <scopeKey> --session <sessionId> [--name <name>] [--platform <p>] [--bot <id>] [--chat-kind group|private] [--chat-label <label>] [--topic <t>] [--on off|mention|all] [--back off|reply|send] [--emit final|each] [--observe] [--split] [--markdown] [--retain-history] [--offline-catchup skip_to_now|digest_batch|replay_recent] [--inbound-filter <name>] [--outbound-filter <name>] [--inbound-script <cmd>] [--outbound-script <cmd>] [--json]`,
         `  ${cmd} rm <name> [--purge-history] [--json]`,
         "",
       ].join("\n"),

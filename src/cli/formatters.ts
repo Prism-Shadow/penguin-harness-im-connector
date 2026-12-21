@@ -229,6 +229,7 @@ export function formatBindingsList(bindings: readonly WorldBindingRecord[]): str
     const filterParts: string[] = [];
     if (b.inboundFilter) filterParts.push(`入站脚本=${b.inboundFilter}`);
     if (b.outboundFilter) filterParts.push(`出站脚本=${b.outboundFilter}`);
+    if (b.offlineCatchUp) filterParts.push(`离线追平=${b.offlineCatchUp}`);
     const filterSuffix = filterParts.length > 0 ? ` | ${filterParts.join(" | ")}` : "";
     lines.push(
       `  会话：${b.sessionId} | 触发：on=${b.on}${b.observe ? " (全量观察)" : ""} | 回复：back=${b.back} | 输出：emit=${b.emit} | 历史：${b.retainHistory ? "开启" : "关闭"} | 主动工具：${b.allowProactiveTool === false ? "关" : "开"} | 桌面播报：${b.syncDesktopOutput ? "开" : "关"}${filterSuffix}`,

@@ -40,6 +40,7 @@ import type {
   WorldExplainPreset,
   WorldHookFilterDirection,
   WorldHookFilterOnError,
+  WorldOfflineCatchUpMode,
   WorldOnMode,
   WorldPlatform,
   WorldBotInfo,
@@ -585,6 +586,10 @@ export function isWorldHookFilterDirection(v: unknown): v is WorldHookFilterDire
 
 export function isWorldHookFilterOnError(v: unknown): v is WorldHookFilterOnError {
   return v === "drop" || v === "dispatch" || v === "send";
+}
+
+export function isWorldOfflineCatchUpMode(v: unknown): v is WorldOfflineCatchUpMode {
+  return v === "skip_to_now" || v === "digest_batch" || v === "replay_recent";
 }
 
 export function validateFilterOnErrorForDirection(

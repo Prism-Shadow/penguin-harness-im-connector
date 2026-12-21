@@ -119,6 +119,7 @@ interface MockBinding {
   syncDesktopOutput?: boolean;
   inboundFilter?: string;
   outboundFilter?: string;
+  offlineCatchUp?: string;
   isPassThrough?: boolean;
   enabled: boolean;
   createdAt: string;
@@ -839,6 +840,7 @@ describe("penguin world — live Penguin Server sync mode", () => {
           retainHistory: Boolean(body.retainHistory ?? false),
           ...(typeof body.inboundFilter === "string" ? { inboundFilter: body.inboundFilter } : {}),
           ...(typeof body.outboundFilter === "string" ? { outboundFilter: body.outboundFilter } : {}),
+          ...(typeof body.offlineCatchUp === "string" ? { offlineCatchUp: body.offlineCatchUp } : {}),
           enabled: true,
           createdAt: "2026-01-01T00:00:00.000Z",
           updatedAt: "2026-01-01T00:00:00.000Z",
@@ -1449,6 +1451,119 @@ describe("penguin world — live Penguin Server sync mode", () => {
           sendJson(201, { filter: rec });
           return;
         }
+      }
+
+      if (method === "POST" && pathname === "/api/world/filters/sync") {
+        const body = (parsedBody ?? {}) as {
+          dirPath?: string;
+          scopeKey?: string;
+          direction?: "inbound" | "outbound";
+          enabled?: boolean;
+        };
+        if (String(body.dirPath ?? "").includes("broken")) {
+          sendJson(422, {
+            ok: false,
+            dirPath: body.dirPath,
+            syncedCount: 0,
+            rules: [],
+            errors: [{ file: `${body.dirPath}/bad.mjs`, stage: "syntax", message: "Unexpected token" }],
+            error: { code: "filter_sync_validation_failed", message: "syntax: Unexpected token" },
+          });
+          return;
+        }
+        const syncedRule = {
+          name: "synced-sample",
+          scopeKey: body.scopeKey ?? "*",
+          direction: body.direction ?? ("inbound" as const),
+          kind: "command" as const,
+          config: { command: "node", args: [`${body.dirPath}/synced-sample.mjs`] },
+          enabled: body.enabled !== false,
+          createdAt: "2026-12-21T00:00:00Z",
+          updatedAt: "2026-12-21T00:00:00Z",
+        };
+        filters = [...filters.filter((f) => f.name !== syncedRule.name), syncedRule];
+        sendJson(200, {
+          ok: true,
+          dirPath: body.dirPath,
+          syncedCount: 1,
+          rules: [syncedRule],
+          errors: [],
+        });
+        return;
+      }
+
+      const testFilterMatch = /^\/api\/world\/filters\/([^/]+)\/test$/.exec(pathname);
+      if (method === "POST" && testFilterMatch) {
+        const name = decodeURIComponent(testFilterMatch[1]!);
+        const body = (parsedBody ?? {}) as {
+          eventId?: string;
+          scopeKey?: string;
+          sample?: Record<string, unknown>;
+        };
+        sendJson(200, {
+          ok: true,
+          result: {
+            ok: true,
+            ruleName: name,
+            direction: "inbound",
+            decision: { action: "dispatch", reason: "dry_run_ok" },
+            durationMs: 12,
+            sampleUsed: body.sample ?? {},
+          },
+        });
+        return;
+      }
+
+      const revFilterMatch = /^\/api\/world\/filters\/([^/]+)\/revisions$/.exec(pathname);
+      if (method === "GET" && revFilterMatch) {
+        const name = decodeURIComponent(revFilterMatch[1]!);
+        sendJson(200, {
+          ruleName: name,
+          revisions: [
+            {
+              id: 2,
+              ruleName: name,
+              revision: 2,
+              direction: "inbound",
+              contentSha256: "bbbbbbbb11111111",
+              sourceCode: "// v2",
+              status: "active",
+              createdAt: "2026-12-21T01:00:00Z",
+              note: "rule_upsert",
+            },
+            {
+              id: 1,
+              ruleName: name,
+              revision: 1,
+              direction: "inbound",
+              contentSha256: "aaaaaaaa00000000",
+              sourceCode: "// v1",
+              status: "history",
+              createdAt: "2026-12-21T00:00:00Z",
+              note: "rule_upsert",
+            },
+          ],
+        });
+        return;
+      }
+
+      const rollbackFilterMatch = /^\/api\/world\/filters\/([^/]+)\/rollback$/.exec(pathname);
+      if (method === "POST" && rollbackFilterMatch) {
+        const name = decodeURIComponent(rollbackFilterMatch[1]!);
+        const body = (parsedBody ?? {}) as { revision?: number };
+        sendJson(200, {
+          ok: true,
+          ruleName: name,
+          restoredRevision: body.revision ?? 1,
+          scriptPath: `/tmp/${name}.mjs`,
+          result: {
+            ok: true,
+            ruleName: name,
+            restoredRevision: body.revision ?? 1,
+            scriptPath: `/tmp/${name}.mjs`,
+          },
+        });
+        return;
       }
 
       const delFilterMatch = /^\/api\/world\/filters\/([^/]+)$/.exec(pathname);
@@ -3421,5 +3536,152 @@ describe("penguin world — live Penguin Server sync mode", () => {
       inboundFilter: "prob30-in",
       outboundFilter: "redact-out",
     });
+  });
+
+  it("Round 24: filter test/revisions/rollback/sync, binding --offline-catchup, and updated help", async () => {
+    // 1. Offline help includes P2/P3 subcommands & flags
+    const helpRes = await runBuffered(["--help"]);
+    expect(helpRes.code).toBe(0);
+    expect(helpRes.out).toContain("filter test");
+    expect(helpRes.out).toContain("filter revisions");
+    expect(helpRes.out).toContain("filter rollback");
+    expect(helpRes.out).toContain("filter sync");
+    expect(helpRes.out).toContain("--offline-catchup");
+
+    // 2. filter test <name> [--event <id>] [--scope <scopeKey>] [--json-sample <json>] [--json]
+    const testRes = await runBuffered([
+      "--server",
+      baseUrl,
+      "filter",
+      "test",
+      "prob30-in",
+      "--event",
+      "ev_1",
+      "--scope",
+      "qq/bot-qq/group/10001",
+      "--json-sample",
+      '{"text":"hello"}',
+      "--json",
+    ]);
+    expect(testRes.code).toBe(0);
+    expect(requests.at(-1)?.method).toBe("POST");
+    expect(requests.at(-1)?.url).toBe("/api/world/filters/prob30-in/test");
+    expect(requests.at(-1)?.body).toEqual({
+      eventId: "ev_1",
+      scopeKey: "qq/bot-qq/group/10001",
+      sample: { text: "hello" },
+    });
+    expect(JSON.parse(testRes.out)).toMatchObject({
+      ok: true,
+      result: { ruleName: "prob30-in", decision: { action: "dispatch" } },
+    });
+
+    // 3. filter revisions <name> [--limit <n>]
+    const revRes = await runBuffered([
+      "--server",
+      baseUrl,
+      "filter",
+      "revisions",
+      "prob30-in",
+      "--limit",
+      "10",
+    ]);
+    expect(revRes.code).toBe(0);
+    expect(requests.at(-1)?.url).toBe("/api/world/filters/prob30-in/revisions?limit=10");
+    expect(revRes.out).toContain("rev #2");
+    expect(revRes.out).toContain("rev #1");
+
+    // 4. filter rollback <name> <rev>
+    const rbRes = await runBuffered([
+      "--server",
+      baseUrl,
+      "filter",
+      "rollback",
+      "prob30-in",
+      "1",
+    ]);
+    expect(rbRes.code).toBe(0);
+    expect(requests.at(-1)?.method).toBe("POST");
+    expect(requests.at(-1)?.url).toBe("/api/world/filters/prob30-in/rollback");
+    expect(requests.at(-1)?.body).toEqual({ revision: 1 });
+    expect(rbRes.out).toContain("rev #1");
+
+    const badRb = await runBuffered(["--server", baseUrl, "filter", "rollback", "prob30-in", "0"]);
+    expect(badRb.code).toBe(1);
+
+    // 5. filter sync <dir> [--scope <scopeKey>] [--direction inbound|outbound] [--disabled] [--json]
+    const syncRes = await runBuffered([
+      "--server",
+      baseUrl,
+      "filter",
+      "sync",
+      "/tmp/my-filters",
+      "--scope",
+      "qq/bot-qq/group/10001",
+      "--direction",
+      "inbound",
+      "--disabled",
+      "--json",
+    ]);
+    expect(syncRes.code).toBe(0);
+    expect(requests.at(-1)?.method).toBe("POST");
+    expect(requests.at(-1)?.url).toBe("/api/world/filters/sync");
+    expect(requests.at(-1)?.body).toEqual({
+      dirPath: "/tmp/my-filters",
+      scopeKey: "qq/bot-qq/group/10001",
+      direction: "inbound",
+      enabled: false,
+    });
+
+    const syncErrRes = await runBuffered([
+      "--server",
+      baseUrl,
+      "filter",
+      "sync",
+      "/tmp/broken-filters",
+    ]);
+    expect(syncErrRes.code).toBe(1);
+    expect(syncErrRes.err).toContain("Unexpected token");
+
+    // 6. binding set --offline-catchup & binding ls displays offlineCatchUp
+    const bindCatchUpRes = await runBuffered([
+      "--server",
+      baseUrl,
+      "binding",
+      "set",
+      "--name",
+      "catchup-bind",
+      "--scope",
+      "qq/bot-qq/group/40004",
+      "--session",
+      "sess_catchup",
+      "--offline-catchup",
+      "digest_batch",
+    ]);
+    expect(bindCatchUpRes.code).toBe(0);
+    expect(requests.at(-1)?.body).toMatchObject({
+      name: "catchup-bind",
+      offlineCatchUp: "digest_batch",
+    });
+    expect(bindCatchUpRes.out).toContain("digest_batch");
+
+    const bindLsRes = await runBuffered(["--server", baseUrl, "binding", "ls"]);
+    expect(bindLsRes.code).toBe(0);
+    expect(bindLsRes.out).toContain("离线追平=digest_batch");
+
+    const badCatchUpRes = await runBuffered([
+      "--server",
+      baseUrl,
+      "binding",
+      "set",
+      "--scope",
+      "qq/bot-qq/group/40004",
+      "--session",
+      "sess_catchup",
+      "--offline-catchup",
+      "unknown_mode",
+    ]);
+    expect(badCatchUpRes.code).toBe(1);
+    expect(badCatchUpRes.err).toContain("--offline-catchup");
   });
 });

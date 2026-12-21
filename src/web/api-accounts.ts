@@ -13,6 +13,7 @@ import type {
   WorldDiagnosticResult,
   WorldGroupJoinPolicy,
   WorldMemberToolPolicy,
+  WorldOfflineCatchUpMode,
   WorldOneTimeAuthSubmit,
   WorldOnMode,
   WorldPlatform,
@@ -64,6 +65,7 @@ export interface CreateWorldAccountPayload {
   autoSession?: boolean;
   sessionGranularity?: WorldSessionGranularity;
   groupJoinPolicy?: WorldGroupJoinPolicy;
+  offlineCatchUp?: WorldOfflineCatchUpMode;
   defaultOn?: WorldOnMode;
   defaultBack?: WorldBackMode;
   retainHistory?: boolean;

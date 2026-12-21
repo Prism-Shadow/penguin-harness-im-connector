@@ -7,6 +7,12 @@
 import { Badge, Button, Input, Notice } from "@prismshadow/penguin-ui";
 import type { WorldMemberToolPolicy } from "../../shared/vocabulary.js";
 import type { WorldGitHubWebhookAccountStatus } from "../api";
+export {
+  DEFAULT_CATCH_UP_GRACE_MS,
+  OFFLINE_CATCH_UP_OPTIONS,
+  OfflineCatchUpSection,
+  type OfflineCatchUpSectionProps,
+} from "./WorldOfflineCatchUpSection";
 
 /** Supported member tool security policy presets with display metadata. */
 export const POLICY_OPTIONS: ReadonlyArray<{

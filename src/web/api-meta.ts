@@ -14,6 +14,7 @@ import {
   type WorldInboundFilterKind,
   type WorldInboundFilterRule,
   type WorldMemberToolPolicy,
+  type WorldOfflineCatchUpMode,
   type WorldPlatform,
 } from "../shared/vocabulary.js";
 
@@ -330,6 +331,8 @@ export interface WorldGitHubWebhookAccountStatus {
 export interface WorldGlobalSettings {
   defaultMemberToolPolicy: WorldMemberToolPolicy;
   maxConcurrentWorkers: number;
+  defaultOfflineCatchUp?: WorldOfflineCatchUpMode;
+  catchUpGraceMs?: number;
   webhookCallbackTemplate: string;
   githubAccounts: WorldGitHubWebhookAccountStatus[];
 }
@@ -339,10 +342,16 @@ export interface WorldGlobalSettingsResponse {
   settings: WorldGlobalSettings;
 }
 
+export type WorldSettingsResponse = WorldGlobalSettingsResponse;
+
 export interface PatchWorldGlobalSettingsInput {
   defaultMemberToolPolicy?: WorldMemberToolPolicy;
   maxConcurrentWorkers?: number;
+  defaultOfflineCatchUp?: WorldOfflineCatchUpMode;
+  catchUpGraceMs?: number;
 }
+
+export type PatchWorldSettingsPayload = PatchWorldGlobalSettingsInput;
 
 export interface RotateWorldWebhookSecretInput {
   accountName: string;
@@ -396,6 +405,10 @@ export function patchWorldGlobalSettings(
       ...(input.maxConcurrentWorkers !== undefined
         ? { maxConcurrentWorkers: input.maxConcurrentWorkers }
         : {}),
+      ...(input.defaultOfflineCatchUp !== undefined
+        ? { defaultOfflineCatchUp: input.defaultOfflineCatchUp }
+        : {}),
+      ...(input.catchUpGraceMs !== undefined ? { catchUpGraceMs: input.catchUpGraceMs } : {}),
     },
     server: null,
   });

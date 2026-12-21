@@ -25,6 +25,7 @@ import {
   type WorldEmitMode,
   type WorldExplainPreset,
   type WorldMemberToolPolicy,
+  type WorldOfflineCatchUpMode,
   type WorldOnMode,
   type WorldPlatform,
   type WorldSessionTriggerOrigin,
@@ -295,6 +296,13 @@ export const parseEmitMode = (val: unknown): WorldEmitMode | undefined => {
   const s = asNonEmptyString(val);
   return s === "final" || s === "each" ? s : undefined;
 };
+
+export const parseOfflineCatchUpMode = (val: unknown): WorldOfflineCatchUpMode | undefined => {
+  const s = asNonEmptyString(val);
+  return s === "skip_to_now" || s === "digest_batch" || s === "replay_recent" ? s : undefined;
+};
+
+export const numProp = (description: string) => ({ type: "number" as const, description });
 
 export const strProp = (description: string, enumValues?: readonly string[]) =>
   enumValues

@@ -63,6 +63,24 @@ Use `world_manage_filters` (or `binding` `inboundFilter` / `outboundFilter`) for
   - Stdout JSON: `{ "action": "drop", "reason"?: string }` or `{ "action": "send", "textOverride"?: string, "markdown"?: boolean }`.
   - **Fail-Closed Default**: `onError: "drop"`—script errors or timeouts block delivery so raw/unredacted text never leaks (only sends on error if `onError: "send"` is explicitly configured).
 - **Zero-Code Presets**: Call `GET /api/world/filters/presets` and `POST /api/world/filters/from-preset` (`group_sample_30`, `burst_debounce_3s`, `outbound_redact_secrets`, `outbound_drop_drafts`) to materialize editable `.mjs` scripts under `<paths.root>/world-filters/` or install native 3s debounce with zero core modification.
+- **Local Zero-Git Revisions, Dry-Run, Rollback & Dir Sync**:
+  - Every `command` filter upsert captures a SHA-256 snapshot in SQLite (`world_filter_revisions`) with zero Git dependency.
+  - **Dry-Run Sandbox**: `world_filter(action="test", name, eventId?, sample?)`, `POST /api/world/filters/:name/test`, or `penguin world filter test <name> [--event <id>] [--json-sample '<json>']` runs the script in an isolated, secret-free sandbox without dispatching or sending messages.
+  - **Revisions & Rollback**: Inspect snapshots via `world_filter(action="revisions", name)` / `GET /api/world/filters/:name/revisions` / `penguin world filter revisions <name>`; atomically restore a healthy version via `world_filter(action="rollback", name, revision)` / `POST /api/world/filters/:name/rollback` / `penguin world filter rollback <name> <rev>` (3 consecutive runtime failures also auto-trip the circuit breaker and roll back to the last healthy revision).
+  - **Atomic Directory Sync**: `world_filter(action="sync", dirPath)` / `POST /api/world/filters/sync` / `penguin world filter sync <dir>` runs `node --check` syntax validation + dry-run across all `*.mjs` files before committing any rule (HTTP 422 with per-file `errors` on failure).
+
+### Offline Catch-Up Policy & Transport Watermarks
+
+Prevent cold-start message storms when Penguin restarts after downtime by choosing an explicit catch-up policy (precedence: **Binding > Account > Global**, default `skip_to_now` with `catchUpGraceMs` grace window `1000..3600000`):
+
+- **`skip_to_now`** (default): Advance transport watermarks to current head and discard stale offline backlog.
+- **`digest_batch`**: Summarize missed offline messages into a single bounded digest rather than triggering one turn per message.
+- **`replay_recent`**: Replay recent missed events within grace/age limits in order.
+- **Control Surfaces**:
+  - Global defaults: `GET/PATCH /api/world/settings` (`defaultOfflineCatchUp`, `catchUpGraceMs`).
+  - Account override: `POST /api/world/accounts` (`offlineCatchUp`) or `PATCH /api/world/accounts/:name/offline-catchup`.
+  - Binding override: `POST/PATCH /api/world/bindings` (`offlineCatchUp`), `world_manage_binding(offlineCatchUp=...)`, or CLI `penguin world binding set ... --offline-catchup skip_to_now|digest_batch|replay_recent`.
+  - Inspect persisted transport cursors: `GET /api/world/watermarks?accountName=...&platform=...`.
 
 ---
 

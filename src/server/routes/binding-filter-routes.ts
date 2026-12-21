@@ -12,6 +12,7 @@ import type {
   WorldHookFilterDirection,
   WorldHookFilterOnError,
   WorldHookFilterRule,
+  WorldOfflineCatchUpMode,
 } from "../../shared/vocabulary.js";
 import {
   persistFilterRule,
@@ -24,6 +25,7 @@ import {
   isWorldBackMode,
   isWorldChatKind,
   isWorldEmitMode,
+  isWorldOfflineCatchUpMode,
   isWorldOnMode,
   isWorldPlatform,
   optionalBoolean,
@@ -182,6 +184,10 @@ function parseCreateBindingBody(body: Record<string, unknown>) {
     ? rawReqFields.filter((f): f is string => typeof f === "string" && f.trim() !== "")
     : undefined;
   const modes = parseBindingModeFields(body);
+  const rawOfflineCatchUp = (body as { offlineCatchUp?: unknown }).offlineCatchUp;
+  if (rawOfflineCatchUp !== undefined && !isWorldOfflineCatchUpMode(rawOfflineCatchUp)) {
+    throw badRequest('offlineCatchUp 必须为 "skip_to_now"、"digest_batch" 或 "replay_recent"。');
+  }
 
   return {
     scopeKey,
@@ -205,6 +211,7 @@ function parseCreateBindingBody(body: Record<string, unknown>) {
     retainHistory: optionalBoolean(body, "retainHistory") ?? false,
     allowProactiveTool: optionalBoolean(body, "allowProactiveTool"),
     syncDesktopOutput: optionalBoolean(body, "syncDesktopOutput"),
+    offlineCatchUp: rawOfflineCatchUp,
     enabled: optionalBoolean(body, "enabled") ?? true,
     inboundFilter: optionalString(body, "inboundFilter", { maxLen: 120 })?.trim() || undefined,
     outboundFilter: optionalString(body, "outboundFilter", { maxLen: 120 })?.trim() || undefined,
@@ -292,6 +299,7 @@ async function handleCreateBinding(c: Context<AppEnv>, deps: WorldRouteDeps) {
       syncDesktopOutput: parsed.syncDesktopOutput,
       inboundFilter: inboundFilter ?? undefined,
       outboundFilter: outboundFilter ?? undefined,
+      offlineCatchUp: parsed.offlineCatchUp,
       enabled: parsed.enabled,
     }),
   );
@@ -338,6 +346,16 @@ function parsePatchBindingInput(
     parseBindingScriptInput((body as { outboundScript?: unknown }).outboundScript, "outbound", true),
   );
   const retainHistory = optionalBoolean(body, "retainHistory");
+  const rawOfflineCatchUp = (body as { offlineCatchUp?: unknown }).offlineCatchUp;
+  let offlineCatchUp: WorldOfflineCatchUpMode | null | undefined;
+  if (rawOfflineCatchUp === null) {
+    offlineCatchUp = null;
+  } else if (rawOfflineCatchUp !== undefined) {
+    if (!isWorldOfflineCatchUpMode(rawOfflineCatchUp)) {
+      throw badRequest('offlineCatchUp 必须为 "skip_to_now"、"digest_batch"、"replay_recent" 或 null。');
+    }
+    offlineCatchUp = rawOfflineCatchUp;
+  }
   const patch = omitUndefined({
     sessionId: optionalString(body, "sessionId", { maxLen: 200 })?.trim() || undefined,
     chatLabel: optionalString(body, "chatLabel", { maxLen: 120 })?.trim() || undefined,
@@ -353,6 +371,7 @@ function parsePatchBindingInput(
     syncDesktopOutput: optionalBoolean(body, "syncDesktopOutput"),
     inboundFilter,
     outboundFilter,
+    offlineCatchUp,
     enabled: optionalBoolean(body, "enabled"),
   });
   return { patch, retainHistory };

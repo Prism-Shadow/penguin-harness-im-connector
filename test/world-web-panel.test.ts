@@ -33,6 +33,64 @@ const mocks = vi.hoisted(() => {
     if (reqPath === "/api/world/filters") {
       return { filters: [], count: 0 };
     }
+    if (/^\/api\/world\/filters\/[^/]+\/test$/.test(reqPath)) {
+      const ruleName = decodeURIComponent(reqPath.split("/")[4] ?? "");
+      return {
+        ok: true,
+        result: {
+          ok: true,
+          ruleName,
+          direction: "outbound",
+          decision: {
+            action: "send",
+            textOverride: "测试自动回复：内网节点 [REDACTED_IP] 构建已完成，请查收。",
+            reason: "已脱敏 1 处内网 IP",
+          },
+          durationMs: 14,
+          stderr: "",
+        },
+      };
+    }
+    if (/^\/api\/world\/filters\/[^/]+\/revisions$/.test(reqPath)) {
+      const ruleName = decodeURIComponent(reqPath.split("/")[4] ?? "");
+      return {
+        ruleName,
+        revisions: [
+          {
+            id: 2,
+            ruleName,
+            revision: 2,
+            direction: "outbound",
+            contentSha256: "abcdef1234567890abcdef",
+            sourceCode: "export default () => ({ action: 'send' });",
+            status: "active",
+            note: "脱敏规则 v2",
+            createdAt: "2026-12-21T02:00:00Z",
+          },
+          {
+            id: 1,
+            ruleName,
+            revision: 1,
+            direction: "outbound",
+            contentSha256: "99887766554433221100aa",
+            sourceCode: "export default () => ({ action: 'drop' });",
+            status: "history",
+            note: "初始版本 v1",
+            createdAt: "2026-12-20T01:00:00Z",
+          },
+        ],
+      };
+    }
+    if (/^\/api\/world\/filters\/[^/]+\/rollback$/.test(reqPath)) {
+      const ruleName = decodeURIComponent(reqPath.split("/")[4] ?? "");
+      const body = (options?.body ?? {}) as Record<string, unknown>;
+      return {
+        ok: true,
+        ruleName,
+        restoredRevision: Number(body.revision ?? 1),
+        detail: "restored",
+      };
+    }
     if (reqPath === "/api/world/filters/presets") {
       return {
         ok: true,
@@ -74,6 +132,8 @@ const mocks = vi.hoisted(() => {
         settings: {
           defaultMemberToolPolicy: body.defaultMemberToolPolicy ?? "chat_only",
           maxConcurrentWorkers: body.maxConcurrentWorkers ?? 3,
+          defaultOfflineCatchUp: body.defaultOfflineCatchUp ?? "skip_to_now",
+          catchUpGraceMs: body.catchUpGraceMs ?? 60_000,
           webhookCallbackTemplate: "/api/world/webhooks/github/<accountName>",
           githubAccounts: [
             {
@@ -476,6 +536,9 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(indexExports.default.modules).toEqual([moduleExports.WorldWebModule]);
     expect(typeof indexExports.default.api.getWorldOverview).toBe("function");
     expect(typeof indexExports.default.api.listWorldFilters).toBe("function");
+    expect(typeof indexExports.default.api.testWorldFilter).toBe("function");
+    expect(typeof indexExports.default.api.listWorldFilterRevisions).toBe("function");
+    expect(typeof indexExports.default.api.rollbackWorldFilterRevision).toBe("function");
     expect(typeof indexExports.default.api.listWorldFilterPresets).toBe("function");
     expect(typeof indexExports.default.api.createWorldFilterFromPreset).toBe("function");
     expect(typeof indexExports.default.api.getWorldGlobalSettings).toBe("function");
@@ -523,6 +586,9 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       h(mainDockPanel.mainPanelDefinition.Body as never, { active: true }),
     );
     expect(mocks.currentDockScope).toHaveBeenCalled();
+    expect(dockHtml).toContain("overflow-y-auto");
+    expect(dockHtml).toContain("min-h-0");
+    expect(dockHtml).toContain("h-full");
     expect(dockHtml).toContain("我的机器人与群");
     expect(dockHtml).toContain("本机审批");
 
@@ -617,6 +683,10 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(wizardHtml).toContain("第 1 步：选聊天软件或外部系统");
     expect(wizardHtml).toContain("GitHub（代码仓）");
     expect(wizardHtml).toContain("先静默发现再通知我（防社死推荐）");
+    expect(wizardHtml).toContain("sticky bottom-0");
+    expect(wizardHtml).toContain("wizard-sticky-action-bar");
+    expect(wizardHtml).toContain("先测试连接");
+    expect(wizardHtml).toContain("保存并启用机器人");
 
     const discordGuide = wizardGuides.resolveWizardGuide("discord");
     const credHtml = renderToStaticMarkup(
@@ -677,6 +747,143 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(html).toContain("mask-internal-ip");
     expect(html).toContain("绑定专属：tg-release-s1");
     expect(html).toContain("异常默认拦截");
+    expect(html).toContain("试跑");
+    expect(html).toContain("版本/回滚");
+  });
+
+  it("supports FilterDryRunPanel and FilterRevisionsDrawer rendering & test/revisions/rollback API helpers", async () => {
+    const api = await importWeb<{
+      testWorldFilter(name: string, payload?: Record<string, unknown>): Promise<{ ok: boolean; result: { durationMs: number } }>;
+      listWorldFilterRevisions(name: string, limit?: number): Promise<{ ruleName: string; revisions: Array<{ revision: number }> }>;
+      rollbackWorldFilterRevision(name: string, revision: number): Promise<{ ok: boolean; restoredRevision?: number }>;
+    }>("../src/web/api.ts");
+    const { FilterDryRunPanel, FilterRevisionsDrawer } = await importWeb<{
+      FilterDryRunPanel: (props: Record<string, unknown>) => unknown;
+      FilterRevisionsDrawer: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/FilterRevisionsDrawer.tsx");
+
+    const testRes = await api.testWorldFilter("mask-internal-ip", {
+      scopeKey: "telegram/bot42/group/-10088/topic/7",
+      sample: { text: "node 10.0.0.8" },
+    });
+    expect(testRes.ok).toBe(true);
+    expect(testRes.result.durationMs).toBe(14);
+    expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/filters/mask-internal-ip/test", {
+      method: "POST",
+      body: {
+        scopeKey: "telegram/bot42/group/-10088/topic/7",
+        sample: { text: "node 10.0.0.8" },
+      },
+      server: null,
+    });
+
+    const revRes = await api.listWorldFilterRevisions("mask-internal-ip", 20);
+    expect(revRes.revisions).toHaveLength(2);
+    expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/filters/mask-internal-ip/revisions", {
+      query: { limit: 20 },
+      server: null,
+    });
+
+    const overview = makeSampleOverview();
+    const commandRule = overview.filters![1]!;
+    mocks.renderedButtons.length = 0;
+
+    const dryRunHtml = renderToStaticMarkup(
+      h(FilterDryRunPanel as never, {
+        rule: commandRule,
+        defaultScopeKey: overview.scopes[0]!.scopeKey,
+        initialResult: {
+          ok: true,
+          ruleName: "mask-internal-ip",
+          direction: "outbound",
+          decision: {
+            action: "send",
+            textOverride: "已替换内网 IP 为 [REDACTED]",
+            reason: "命中内网脱敏规则",
+          },
+          durationMs: 11,
+          stderr: "warn: sample trace",
+        },
+        onClose: vi.fn(),
+      }),
+    );
+    expect(dryRunHtml).toContain("试跑脚本：mask-internal-ip");
+    expect(dryRunHtml).toContain("允许发出 (send)");
+    expect(dryRunHtml).toContain("耗时 11ms");
+    expect(dryRunHtml).toContain("已替换内网 IP 为 [REDACTED]");
+    expect(dryRunHtml).toContain("命中内网脱敏规则");
+    expect(dryRunHtml).toContain("warn: sample trace");
+
+    const runBtn = mocks.renderedButtons.find((b) => b.label === "立即试跑");
+    expect(runBtn).toBeDefined();
+    await runBtn!.onClick?.();
+    expect(mocks.apiFetch).toHaveBeenCalledWith(
+      "/api/world/filters/mask-internal-ip/test",
+      expect.objectContaining({ method: "POST" }),
+    );
+
+    mocks.renderedButtons.length = 0;
+    const onRestored = vi.fn(async () => undefined);
+    const revisionsHtml = renderToStaticMarkup(
+      h(FilterRevisionsDrawer as never, {
+        ruleName: "mask-internal-ip",
+        initialRevisions: [
+          {
+            id: 3,
+            ruleName: "mask-internal-ip",
+            revision: 3,
+            direction: "outbound",
+            contentSha256: "11223344556677889900",
+            sourceCode: "",
+            status: "active",
+            createdAt: "2026-12-21T02:00:00Z",
+          },
+          {
+            id: 2,
+            ruleName: "mask-internal-ip",
+            revision: 2,
+            direction: "outbound",
+            contentSha256: "aabbccddeeff00112233",
+            sourceCode: "",
+            status: "tripped",
+            createdAt: "2026-12-21T01:00:00Z",
+          },
+          {
+            id: 1,
+            ruleName: "mask-internal-ip",
+            revision: 1,
+            direction: "outbound",
+            contentSha256: "99887766554433221100",
+            sourceCode: "",
+            status: "history",
+            createdAt: "2026-12-20T01:00:00Z",
+          },
+        ],
+        onRestored,
+        onClose: vi.fn(),
+      }),
+    );
+    expect(revisionsHtml).toContain("版本历史与回滚：mask-internal-ip");
+    expect(revisionsHtml).toContain("v3");
+    expect(revisionsHtml).toContain("v2");
+    expect(revisionsHtml).toContain("v1");
+    expect(revisionsHtml).toContain("当前");
+    expect(revisionsHtml).toContain("已熔断");
+    expect(revisionsHtml).toContain("历史");
+    expect(revisionsHtml).toContain("sha256:aabbccddee");
+
+    const rollbackBtns = mocks.renderedButtons.filter((b) => b.label === "回滚到此版");
+    expect(rollbackBtns).toHaveLength(3);
+    expect(rollbackBtns[0]!.disabled).toBe(true);
+    expect(rollbackBtns[2]!.disabled).toBe(false);
+
+    await rollbackBtns[2]!.onClick?.();
+    expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/filters/mask-internal-ip/rollback", {
+      method: "POST",
+      body: { revision: 1 },
+      server: null,
+    });
+    expect(onRestored).toHaveBeenCalledTimes(1);
   });
 
   it("renders FilterRuleForm with 4 zero-code preset buttons and invokes POST /api/world/filters/from-preset", async () => {
@@ -763,6 +970,8 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
         initialSettings: {
           defaultMemberToolPolicy: "chat_only",
           maxConcurrentWorkers: 5,
+          defaultOfflineCatchUp: "digest_batch",
+          catchUpGraceMs: 90_000,
           webhookCallbackTemplate: "/api/world/webhooks/github/<accountName>",
           githubAccounts: [
             {
@@ -788,6 +997,12 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(html).toContain("跟随桌面端");
     expect(html).toContain("Worker 后台并发上限");
     expect(html).toContain("当前上限：5");
+    expect(html).toContain("笔记本关机离线恢复（防开机消息洪峰）");
+    expect(html).toContain("静默跳过旧消息");
+    expect(html).toContain("合批摘要 1 轮汇报");
+    expect(html).toContain("回放近期小窗");
+    expect(html).toContain("离线判定宽限期");
+    expect(html).toContain("宽限期 90 秒");
     expect(html).toContain("GitHub Webhook 回调与密钥轮换");
     expect(html).toContain("/api/world/webhooks/github/&lt;accountName&gt;");
     expect(html).toContain("gh-main");
@@ -798,9 +1013,11 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
 
     const savePolicyBtn = mocks.renderedButtons.find((b) => b.label === "保存安全档位");
     const saveWorkersBtn = mocks.renderedButtons.find((b) => b.label === "保存并发上限");
+    const saveCatchUpBtn = mocks.renderedButtons.find((b) => b.label === "保存离线恢复策略");
     const rotateBtn = mocks.renderedButtons.find((b) => b.label === "生成/轮换密钥");
     expect(savePolicyBtn).toBeDefined();
     expect(saveWorkersBtn).toBeDefined();
+    expect(saveCatchUpBtn).toBeDefined();
     expect(rotateBtn).toBeDefined();
 
     await savePolicyBtn!.onClick?.();
@@ -814,6 +1031,13 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/settings", {
       method: "PATCH",
       body: { maxConcurrentWorkers: 5 },
+      server: null,
+    });
+
+    await saveCatchUpBtn!.onClick?.();
+    expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/settings", {
+      method: "PATCH",
+      body: { defaultOfflineCatchUp: "digest_batch", catchUpGraceMs: 90_000 },
       server: null,
     });
 
@@ -958,8 +1182,11 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       "components/scope-detail/WorldScopeDetailCard.tsx",
       "components/bindings/WorldBindingsView.tsx",
       "components/wizard/WorldSetupWizard.tsx",
+      "components/WorldFiltersPanel.tsx",
+      "components/FilterRevisionsDrawer.tsx",
       "components/FilterRuleForm.tsx",
       "components/WorldSettingsPage.tsx",
+      "components/WorldOfflineCatchUpSection.tsx",
     ]) {
       const full = path.join(WEB_ROOT, gated);
       const count = fs.readFileSync(full, "utf8").split(/\r?\n/).length;

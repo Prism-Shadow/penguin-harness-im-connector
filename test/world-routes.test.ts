@@ -36,6 +36,8 @@ import type {
   WorldCursorRecord,
   WorldDiagnosticResult,
   WorldExplainResponse,
+  WorldFilterRevisionRecord,
+  WorldFilterTestResult,
   WorldHookFilterRule,
   WorldInboundFilterRule,
   WorldOneTimeAuthSubmit,
@@ -43,6 +45,7 @@ import type {
   WorldPendingOwnerClaim,
   WorldResolveApprovalResponse,
   WorldScopeMessagesResponse,
+  WorldTransportWatermarkRecord,
   WorldWorkerRunRecord,
 } from "../src/shared/vocabulary.js";
 import { DEFAULT_MOCK_CREDENTIALS, MockPlatformGateways } from "./helpers/mock-platform-gateways.js";
@@ -2664,5 +2667,274 @@ describe("World Management HTTP API (/api/world/...)", () => {
     expect(rebaseTask.prompt).toContain("rebase");
     expect(rebaseTask.prompt).toContain("acme/demo#44");
     expect(rebaseTask.prompt).toContain("feat/fix-pr-44");
+  });
+
+  it("Round 24: exposes P2 filter test/revisions/rollback/sync and P3 offline catch-up settings, bindings & watermarks", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "penguin-r24-routes-"));
+    const scriptPath = path.join(tmpDir, "hello-guard.mjs");
+    const v1Code = [
+      'let raw = "";',
+      'for await (const chunk of process.stdin) raw += chunk;',
+      'const ctx = JSON.parse(raw || "{}");',
+      'const text = String(ctx.text ?? "");',
+      'const out = text.includes("hello") ? { action: "dispatch", reason: "matched_hello" } : { action: "drop", reason: "no_hello" };',
+      'process.stdout.write(JSON.stringify(out));',
+    ].join("\n");
+    const v2Code = [
+      'for await (const _ of process.stdin) {}',
+      'process.stdout.write(JSON.stringify({ action: "drop", reason: "v2_drop_all" }));',
+    ].join("\n");
+    fs.writeFileSync(scriptPath, v1Code, "utf8");
+
+    const stores = makeStores();
+    const messagingHistory = new MessagingHistoryRepo(stores.db);
+    const worldState = new WorldStateRepo(stores.db);
+    const controller = new WorldLiveController({
+      worldState,
+      messagingHistory,
+      runner: {
+        statusOf: () => "idle",
+        startTask: async (sessionId: string) => ({ sessionId, queued: false }),
+        keepLoaded: () => {},
+        ensureLoaded: async () => {},
+      },
+      channels: { get: () => ({ subscribe: () => () => {} }) },
+    });
+    await controller.start();
+    closers.push(async () => {
+      await controller.stopAsync();
+      stores.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    const identities = new TestIdentities();
+    const user = identities.add("owner-r24", true);
+    const app = new Hono<AppEnv>();
+    app.onError(handleError);
+    app.use("*", identities.middleware());
+    app.route(
+      "/api/world",
+      worldRoutes({
+        worldState,
+        messagingHistory,
+        messagingRepo: stores.messagingRepo,
+        messaging: stubBridge(),
+        controller,
+      }),
+    );
+    const client = testClient(app, user);
+
+    // 1. Upsert v1 filter rule -> captures rev #1
+    const createFilterRes = await client.post("/api/world/filters", {
+      name: "hello-guard",
+      scopeKey: "qq/bot-r24/group/101",
+      direction: "inbound",
+      kind: "command",
+      config: { command: process.execPath, args: [scriptPath], timeoutMs: 3000 },
+      onError: "drop",
+      enabled: true,
+    });
+    expect(createFilterRes.status).toBe(201);
+
+    // 2. Dry-run test with custom sample & retained history eventId
+    const testMatchRes = await client.post("/api/world/filters/hello-guard/test", {
+      scopeKey: "qq/bot-r24/group/101",
+      sample: { text: "hello world" },
+    });
+    expect(testMatchRes.status).toBe(200);
+    const testMatchBody = (await testMatchRes.json()) as { ok: boolean; result: WorldFilterTestResult };
+    expect(testMatchBody.ok).toBe(true);
+    expect(testMatchBody.result.decision.action).toBe("dispatch");
+
+    messagingHistory.setPolicy("qq/bot-r24/group/101", { retain: true });
+    messagingHistory.append({
+      scopeKey: "qq/bot-r24/group/101",
+      eventId: "ev_r24_drop",
+      platform: "qq",
+      senderId: "u_1",
+      direction: "inbound",
+      body: "quiet message",
+    });
+    const testEventRes = await client.post("/api/world/filters/hello-guard/test", {
+      eventId: "ev_r24_drop",
+      scopeKey: "qq/bot-r24/group/101",
+    });
+    expect(testEventRes.status).toBe(200);
+    const testEventBody = (await testEventRes.json()) as { ok: boolean; result: WorldFilterTestResult };
+    expect(testEventBody.ok).toBe(true);
+    expect(testEventBody.result.decision.action).toBe("drop");
+
+    // 3. Update script to v2 & re-upsert -> rev #2, then inspect revisions & rollback to rev #1
+    fs.writeFileSync(scriptPath, v2Code, "utf8");
+    const v2Res = await client.post("/api/world/filters", {
+      name: "hello-guard",
+      scopeKey: "qq/bot-r24/group/101",
+      direction: "inbound",
+      kind: "command",
+      config: { command: process.execPath, args: [scriptPath], timeoutMs: 3000 },
+      onError: "drop",
+      enabled: true,
+    });
+    expect(v2Res.status).toBe(201);
+
+    const revRes = await client.get("/api/world/filters/hello-guard/revisions?limit=10");
+    expect(revRes.status).toBe(200);
+    const revBody = (await revRes.json()) as {
+      ruleName: string;
+      revisions: WorldFilterRevisionRecord[];
+    };
+    expect(revBody.ruleName).toBe("hello-guard");
+    expect(revBody.revisions.length).toBeGreaterThanOrEqual(2);
+    expect(revBody.revisions[0]!.revision).toBe(2);
+    expect(revBody.revisions[0]!.status).toBe("active");
+
+    const rollbackRes = await client.post("/api/world/filters/hello-guard/rollback", { revision: 1 });
+    expect(rollbackRes.status).toBe(200);
+    const rollbackBody = (await rollbackRes.json()) as { ok: boolean; restoredRevision: number };
+    expect(rollbackBody.ok).toBe(true);
+    expect(rollbackBody.restoredRevision).toBe(1);
+    expect(fs.readFileSync(scriptPath, "utf8")).toBe(v1Code);
+
+    const missingRevRes = await client.post("/api/world/filters/hello-guard/rollback", { revision: 999 });
+    expect(missingRevRes.status).toBe(404);
+    const invalidRevRes = await client.post("/api/world/filters/hello-guard/rollback", { revision: 0 });
+    expect(invalidRevRes.status).toBe(400);
+
+    // 4. POST /filters/sync — valid directory (200) and broken syntax directory (422)
+    const syncGoodDir = path.join(tmpDir, "sync-good");
+    fs.mkdirSync(syncGoodDir);
+    fs.writeFileSync(path.join(syncGoodDir, "in-allow.mjs"), v1Code, "utf8");
+    fs.writeFileSync(
+      path.join(syncGoodDir, "outbound-clean.mjs"),
+      'for await (const _ of process.stdin) {} process.stdout.write(JSON.stringify({ action: "send" }));',
+      "utf8",
+    );
+    const syncOkRes = await client.post("/api/world/filters/sync", {
+      dirPath: syncGoodDir,
+      scopeKey: "qq/bot-r24/group/101",
+    });
+    expect(syncOkRes.status).toBe(200);
+    const syncOkBody = (await syncOkRes.json()) as {
+      ok: boolean;
+      syncedCount: number;
+      rules: WorldHookFilterRule[];
+    };
+    expect(syncOkBody.ok).toBe(true);
+    expect(syncOkBody.syncedCount).toBe(2);
+    expect(syncOkBody.rules.map((r) => r.name).sort()).toEqual(["in-allow", "outbound-clean"]);
+
+    const syncBadDir = path.join(tmpDir, "sync-bad");
+    fs.mkdirSync(syncBadDir);
+    fs.writeFileSync(path.join(syncBadDir, "broken.mjs"), "const = ((;", "utf8");
+    const syncBadRes = await client.post("/api/world/filters/sync", { dirPath: syncBadDir });
+    expect(syncBadRes.status).toBe(422);
+    const syncBadBody = (await syncBadRes.json()) as {
+      ok: boolean;
+      errors: Array<{ file: string; stage: string; message: string }>;
+    };
+    expect(syncBadBody.ok).toBe(false);
+    expect(syncBadBody.errors.length).toBe(1);
+    expect(syncBadBody.errors[0]!.stage).toBe("syntax");
+
+    // 5. GET/PATCH /settings with defaultOfflineCatchUp & catchUpGraceMs
+    const getSettingsRes = await client.get("/api/world/settings");
+    expect(getSettingsRes.status).toBe(200);
+    const initSettings = (await getSettingsRes.json()) as {
+      ok: boolean;
+      settings: { defaultOfflineCatchUp: string; catchUpGraceMs: number };
+    };
+    expect(initSettings.settings.defaultOfflineCatchUp).toBe("skip_to_now");
+    expect(initSettings.settings.catchUpGraceMs).toBe(60_000);
+
+    const patchSettingsRes = await client.patch("/api/world/settings", {
+      defaultOfflineCatchUp: "digest_batch",
+      catchUpGraceMs: 120_000,
+    });
+    expect(patchSettingsRes.status).toBe(200);
+    const patchedSettings = (await patchSettingsRes.json()) as {
+      ok: boolean;
+      settings: { defaultOfflineCatchUp: string; catchUpGraceMs: number };
+    };
+    expect(patchedSettings.settings.defaultOfflineCatchUp).toBe("digest_batch");
+    expect(patchedSettings.settings.catchUpGraceMs).toBe(120_000);
+
+    const badGraceRes = await client.patch("/api/world/settings", { catchUpGraceMs: 500 });
+    expect(badGraceRes.status).toBe(400);
+
+    // 6. Account & Binding offlineCatchUp + GET /watermarks
+    const accRes = await client.post("/api/world/accounts", {
+      name: "tg-r24",
+      platform: "telegram",
+      botId: "88001",
+      agentId: "agent-r24",
+      offlineCatchUp: "replay_recent",
+    });
+    expect(accRes.status).toBe(201);
+    const accBody = (await accRes.json()) as { account: WorldAccountRecord };
+    expect(accBody.account.offlineCatchUp).toBe("replay_recent");
+
+    const accCatchUpRes = await client.patch("/api/world/accounts/tg-r24/offline-catchup", {
+      offlineCatchUp: "digest_batch",
+    });
+    expect(accCatchUpRes.status).toBe(200);
+    expect(((await accCatchUpRes.json()) as { offlineCatchUp: string }).offlineCatchUp).toBe("digest_batch");
+
+    const bindRes = await client.post("/api/world/bindings", {
+      name: "tg-r24-bind",
+      scopeKey: "telegram/88001/group/-1001",
+      sessionId: "sess-r24",
+      platform: "telegram",
+      botId: "88001",
+      chatKind: "group",
+      chatLabel: "R24 Group",
+      offlineCatchUp: "digest_batch",
+    });
+    expect(bindRes.status).toBe(201);
+    expect(((await bindRes.json()) as { binding: WorldBindingRecord }).binding.offlineCatchUp).toBe("digest_batch");
+
+    const patchBindRes = await client.patch("/api/world/bindings/tg-r24-bind", {
+      offlineCatchUp: "replay_recent",
+    });
+    expect(patchBindRes.status).toBe(200);
+    expect(((await patchBindRes.json()) as { binding: WorldBindingRecord }).binding.offlineCatchUp).toBe("replay_recent");
+
+    const clearBindRes = await client.patch("/api/world/bindings/tg-r24-bind", {
+      offlineCatchUp: null,
+    });
+    expect(clearBindRes.status).toBe(200);
+    expect(((await clearBindRes.json()) as { binding: WorldBindingRecord }).binding.offlineCatchUp).toBeUndefined();
+
+    worldState.upsertTransportWatermark({
+      accountName: "tg-r24",
+      platform: "telegram",
+      scopeKey: "*",
+      cursorType: "telegram_update_id",
+      cursorValue: "9001",
+      seenIds: ["9000", "9001"],
+      lastOnlineAt: "2026-12-21T00:00:00.000Z",
+    });
+    const wmRes = await client.get("/api/world/watermarks?accountName=tg-r24&platform=telegram");
+    expect(wmRes.status).toBe(200);
+    const wmBody = (await wmRes.json()) as { watermarks: WorldTransportWatermarkRecord[] };
+    expect(wmBody.watermarks).toHaveLength(1);
+    expect(wmBody.watermarks[0]!.cursorValue).toBe("9001");
+
+    // 7. 503 cleanly returned when controller is unavailable for filter test / sync / rollback
+    const noCtrlApp = new Hono<AppEnv>();
+    noCtrlApp.onError(handleError);
+    noCtrlApp.use("*", identities.middleware());
+    noCtrlApp.route(
+      "/api/world",
+      worldRoutes({
+        worldState,
+        messagingHistory,
+        messagingRepo: stores.messagingRepo,
+        messaging: stubBridge(),
+      }),
+    );
+    const noCtrlClient = testClient(noCtrlApp, user);
+    expect((await noCtrlClient.post("/api/world/filters/hello-guard/test", {})).status).toBe(503);
+    expect((await noCtrlClient.post("/api/world/filters/hello-guard/rollback", { revision: 1 })).status).toBe(503);
+    expect((await noCtrlClient.post("/api/world/filters/sync", { dirPath: syncGoodDir })).status).toBe(503);
   });
 });

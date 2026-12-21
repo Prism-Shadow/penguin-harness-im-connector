@@ -21,6 +21,7 @@ import {
   extractErrorInfo,
   failCaught,
   failFatal,
+  numProp,
   objProp,
   parseBackMode,
   parseOnMode,
@@ -406,6 +407,144 @@ async function* handleFilterSet(
   return yield* emitJsonResult(execCtx, { ok: true, action: "set", filter });
 }
 
+async function* handleFilterTest(
+  deps: WorldAgentToolsDeps,
+  name: string,
+  args: Record<string, unknown>,
+  execCtx: ToolExecutionContext,
+) {
+  const { controller } = deps;
+  if (!controller.testFilterRule) {
+    return yield* emitJsonResult(execCtx, {
+      ok: false,
+      action: "test",
+      name,
+      code: "unsupported_action",
+      reason: "当前运行时未启用过滤器试运行（test）能力。",
+    });
+  }
+  const rawSample = args["sample"];
+  if (rawSample !== undefined && (rawSample === null || typeof rawSample !== "object" || Array.isArray(rawSample))) {
+    return yield* failFatal(execCtx, "invalid_filter_sample", "参数 sample 必须为 JSON 对象。", {
+      action: "test",
+      name,
+    });
+  }
+  const result = await controller.testFilterRule(
+    name,
+    stripUndefined({
+      eventId: asNonEmptyString(args["eventId"]),
+      scopeKey: asNonEmptyString(args["scopeKey"]) ?? asNonEmptyString(args["scope_key"]),
+      sample: rawSample as Record<string, unknown> | undefined,
+    }),
+  );
+  return yield* emitJsonResult(execCtx, { ok: result.ok, action: "test", name, result });
+}
+
+async function* handleFilterRevisions(
+  deps: WorldAgentToolsDeps,
+  name: string,
+  args: Record<string, unknown>,
+  execCtx: ToolExecutionContext,
+) {
+  const { worldState, controller } = deps;
+  const rawLimit = args["limit"];
+  let limit: number | undefined;
+  if (rawLimit !== undefined) {
+    if (typeof rawLimit !== "number" || !Number.isInteger(rawLimit) || rawLimit < 1) {
+      return yield* failFatal(execCtx, "invalid_limit", "参数 limit 必须为正整数。", {
+        action: "revisions",
+        name,
+      });
+    }
+    limit = Math.min(200, rawLimit);
+  }
+  const revisions = controller.listFilterRevisions
+    ? await controller.listFilterRevisions(name, limit)
+    : worldState.listFilterRevisions(name, limit);
+  return yield* emitJsonResult(execCtx, {
+    ok: true,
+    action: "revisions",
+    name,
+    count: revisions.length,
+    revisions,
+  });
+}
+
+async function* handleFilterRollback(
+  deps: WorldAgentToolsDeps,
+  name: string,
+  args: Record<string, unknown>,
+  execCtx: ToolExecutionContext,
+) {
+  const { controller } = deps;
+  const rawRevision = args["revision"];
+  if (typeof rawRevision !== "number" || !Number.isInteger(rawRevision) || rawRevision < 1) {
+    return yield* failFatal(execCtx, "invalid_revision", "操作 rollback 需要提供正整数参数 revision。", {
+      action: "rollback",
+      name,
+    });
+  }
+  if (!controller.rollbackFilterRevision) {
+    return yield* emitJsonResult(execCtx, {
+      ok: false,
+      action: "rollback",
+      name,
+      code: "unsupported_action",
+      reason: "当前运行时未启用过滤器版本回滚（rollback）能力。",
+    });
+  }
+  const result = await controller.rollbackFilterRevision(name, rawRevision);
+  return yield* emitJsonResult(execCtx, { ok: result.ok, action: "rollback", name, result });
+}
+
+async function* handleFilterSync(
+  deps: WorldAgentToolsDeps,
+  args: Record<string, unknown>,
+  execCtx: ToolExecutionContext,
+) {
+  const { controller } = deps;
+  const dirPath = asNonEmptyString(args["dirPath"]);
+  if (!dirPath) {
+    return yield* failFatal(execCtx, "missing_dir_path", "操作 sync 缺少必填参数 dirPath。", {
+      action: "sync",
+    });
+  }
+  const rawDir = asNonEmptyString(args["direction"]);
+  if (rawDir !== undefined && rawDir !== "inbound" && rawDir !== "outbound") {
+    return yield* failFatal(execCtx, "invalid_filter_direction", INVALID_DIRECTION_MSG, {
+      action: "sync",
+    });
+  }
+  if (!controller.syncFilterRulesFromDir) {
+    return yield* emitJsonResult(execCtx, {
+      ok: false,
+      action: "sync",
+      code: "unsupported_action",
+      reason: "当前运行时未启用本地目录同步（sync）能力。",
+    });
+  }
+  const result = await controller.syncFilterRulesFromDir(
+    dirPath,
+    stripUndefined({
+      scopeKey: asNonEmptyString(args["scopeKey"]) ?? asNonEmptyString(args["scope_key"]),
+      direction: rawDir as WorldHookFilterDirection | undefined,
+      enabled: asOptBool(args["enabled"]),
+    }),
+  );
+  return yield* emitJsonResult(execCtx, { ok: result.ok, action: "sync", result });
+}
+
+const VALID_FILTER_ACTIONS = new Set([
+  "list",
+  "set",
+  "rm",
+  "test",
+  "revisions",
+  "rollback",
+  "sync",
+]);
+
 /** Builds the `world_filter` dual-direction hook filter management tool. */
 export function buildFilterTool(deps: WorldAgentToolsDeps, ctx: HostToolContext): BuiltinTool {
   const { worldState, controller } = deps;
@@ -415,16 +554,24 @@ export function buildFilterTool(deps: WorldAgentToolsDeps, ctx: HostToolContext)
       name: "world_filter",
       permission: "rw",
       description:
-        "查看（list）、配置（set）或移除（rm）持久化运行时双端过滤脚本（支持 direction: 'inbound' 被动接收过滤与 direction: 'outbound' 被动发送过滤，支持按 binding_name 直挂到单条 Binding 或按 scopeKey/通配符复用；出站方向仅支持 command 脚本且默认 on_error: 'drop' fail-closed，不支持 debounce）。list 对所有角色只读可用；set/rm 严格限制为本机电脑端（local_desktop）或可信主人（trusted_controller），严禁未授权普通群友挂载或修改任何入站/出站过滤脚本。\n" +
-        "List, create/update, or remove persisted runtime inbound/outbound hook filters (direction: 'inbound' | 'outbound', optional binding_name, fail-closed on_error: 'drop' | 'dispatch' | 'send'; outbound supports command scripts only, never debounce). `list` is read-only for all tiers; `set` and `rm` are STRICTLY restricted to local_desktop and trusted_controller.",
+        "查看（list）、配置（set）、移除（rm）、无副作用试运行（test）、查看本地版本快照（revisions）、回滚历史版本（rollback）或从本地目录原子校验同步（sync）持久化运行时双端过滤脚本（支持 direction: 'inbound' / 'outbound'，支持 binding_name 与 fail-closed on_error；出站方向仅支持 command 脚本）。list 对所有角色只读可用；其余写/执行/版本操作严格限制为本机电脑端（local_desktop）或可信主人（trusted_controller），严禁未授权普通群友调用。\n" +
+        "List, create/update, remove, dry-run test, inspect local revisions, rollback to a prior revision, or atomically sync *.mjs scripts from a local directory for persisted inbound/outbound hook filters. `list` is read-only for all tiers; mutating/execution actions are STRICTLY restricted to local_desktop and trusted_controller.",
       parameters: {
         type: "object",
         required: ["action"],
         properties: {
-          action: strProp("Filter operation: list, set, or rm / 操作类型", ["list", "set", "rm"]),
-          name: strProp("Unique filter name (required for set and rm) / 过滤器唯一名称（set 与 rm 必填）"),
+          action: strProp("Filter operation: list, set, rm, test, revisions, rollback, or sync / 操作类型", [
+            "list",
+            "set",
+            "rm",
+            "test",
+            "revisions",
+            "rollback",
+            "sync",
+          ]),
+          name: strProp("Unique filter name (required for set, rm, test, revisions, rollback) / 过滤器唯一名称"),
           direction: strProp(
-            'Hook direction: "inbound" (default) or "outbound" (also optional filter for list) / 过滤方向：入站（默认）或出站',
+            'Hook direction: "inbound" (default) or "outbound" (also optional filter for list/sync) / 过滤方向：入站（默认）或出站',
             ["inbound", "outbound"],
           ),
           binding_name: strProp(
@@ -432,7 +579,7 @@ export function buildFilterTool(deps: WorldAgentToolsDeps, ctx: HostToolContext)
           ),
           bindingName: strProp("Alias of binding_name / binding_name 别名"),
           scopeKey: strProp(
-            'Target scopeKey or "*" wildcard (default "*" for set; optional filter for list) / 生效空间（支持 "*" 或平台前缀，set 默认 "*"）',
+            'Target scopeKey or "*" wildcard (default "*" for set; optional for list/test/sync) / 生效空间（支持 "*" 或平台前缀）',
           ),
           scope_key: strProp("Alias of scopeKey / scopeKey 别名"),
           kind: strProp(
@@ -447,23 +594,32 @@ export function buildFilterTool(deps: WorldAgentToolsDeps, ctx: HostToolContext)
             ["drop", "dispatch", "send"],
           ),
           onError: strProp("Alias of on_error / on_error 别名", ["drop", "dispatch", "send"]),
-          enabled: boolProp("Whether the filter is enabled (default true for set) / 是否启用（默认 true）"),
+          enabled: boolProp("Whether the filter is enabled (default true for set; optional for sync) / 是否启用"),
+          eventId: strProp("Optional retained history event ID to replay during test dry-run / 可选：test 回放的历史事件 ID"),
+          sample: objProp("Optional custom JSON sample payload for test dry-run / 可选：test 自定义试运行样本对象"),
+          revision: numProp("Target revision number (positive integer) to restore for rollback / rollback 目标版本号"),
+          limit: numProp("Optional max revision count to return for revisions (default 30) / revisions 返回条数上限"),
+          dirPath: strProp("Local directory path containing *.mjs scripts for sync / sync 扫描的本地脚本目录路径"),
         },
         additionalProperties: false,
       },
     },
     async *execute(args, execCtx) {
       const action = asNonEmptyString(args["action"]);
-      if (action !== "list" && action !== "set" && action !== "rm") {
-        return yield* failFatal(execCtx, "invalid_action", '参数 action 必须为 "list"、"set" 或 "rm" 之一。');
+      if (!action || !VALID_FILTER_ACTIONS.has(action)) {
+        return yield* failFatal(
+          execCtx,
+          "invalid_action",
+          '参数 action 必须为 "list"、"set"、"rm"、"test"、"revisions"、"rollback" 或 "sync" 之一。',
+        );
       }
-      if (action === "set" || action === "rm") {
+      if (action !== "list") {
         const trigger = resolveTriggerOrigin(controller, ctx.sessionId);
         if (trigger.tier === "untrusted_member") {
           return yield* denyUntrusted(
             execCtx,
             trigger.tier,
-            "权限不足：当前消息来自未授权的普通群成员，严禁配置或删除入站/出站过滤脚本（world_filter set/rm），防止挂载未授权本地命令钩子。请由获授权的可信主人或在电脑端操作。",
+            `权限不足：当前消息来自未授权的普通群成员，严禁执行入站/出站过滤脚本操作（world_filter ${action}），防止挂载或探查本机命令钩子。请由获授权的可信主人或在电脑端操作。`,
             { action },
           );
         }
@@ -471,6 +627,7 @@ export function buildFilterTool(deps: WorldAgentToolsDeps, ctx: HostToolContext)
 
       try {
         if (action === "list") return yield* handleFilterList(deps, args, execCtx);
+        if (action === "sync") return yield* handleFilterSync(deps, args, execCtx);
         const name = asNonEmptyString(args["name"]);
         if (!name) {
           return yield* failFatal(execCtx, "missing_filter_name", `操作 ${action} 缺少必填参数 name。`, {
@@ -482,6 +639,9 @@ export function buildFilterTool(deps: WorldAgentToolsDeps, ctx: HostToolContext)
           const removed = remover ? await remover.call(controller, name) : worldState.deleteInboundFilter(name);
           return yield* emitJsonResult(execCtx, { ok: true, action: "rm", name, removed });
         }
+        if (action === "test") return yield* handleFilterTest(deps, name, args, execCtx);
+        if (action === "revisions") return yield* handleFilterRevisions(deps, name, args, execCtx);
+        if (action === "rollback") return yield* handleFilterRollback(deps, name, args, execCtx);
         return yield* handleFilterSet(deps, name, args, execCtx);
       } catch (err) {
         return yield* failCaught(execCtx, err, { action });

@@ -4,7 +4,7 @@
  * diagnostics, automatic Discord/Telegram Bot ID extraction, and optional offline group seeding.
  */
 import { useState } from "react";
-import { toastError, toastSuccess } from "@prismshadow/penguin-ui";
+import { Button, toastError, toastSuccess } from "@prismshadow/penguin-ui";
 import type {
   WorldDiagnosticResult,
   WorldGroupJoinPolicy,
@@ -41,6 +41,7 @@ export interface WorldSetupWizardProps {
   agents: ReadonlyArray<{ agentId: string; name?: string | null }>;
   defaultAgentId: string;
   busy: boolean;
+  initialPlatform?: WizardPlatform;
   onCreateAccount: (payload: CreateWorldAccountPayload) => Promise<void>;
   onCreateInitialBinding: (payload: CreateWorldBindingPayload) => Promise<void>;
   onDone: () => void;
@@ -137,8 +138,8 @@ function buildInitialBindingPayload(
 
 /** Hook encapsulating wizard form state, live connection probe, and account submission flow. */
 function useSetupWizardState(props: WorldSetupWizardProps) {
-  const { overview, sessionId, agents, defaultAgentId, busy } = props;
-  const [platform, setPlatform] = useState<WizardPlatform>("qq");
+  const { overview, sessionId, agents, defaultAgentId, busy, initialPlatform } = props;
+  const [platform, setPlatform] = useState<WizardPlatform>(initialPlatform ?? "qq");
   const [qqAuthMode, setQqAuthMode] = useState<QQAuthMode>("qr");
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [botLabel, setBotLabel] = useState("");
@@ -260,6 +261,53 @@ function useSetupWizardState(props: WorldSetupWizardProps) {
   };
 }
 
+/** Sticky bottom action bar keeping connection test and save actions reachable on short viewports. */
+function WizardStickyActionBar({
+  isQrOnlyStep,
+  testing,
+  canSubmit,
+  busy,
+  diagnosticOk,
+  onTestConnection,
+  onSubmit,
+}: {
+  isQrOnlyStep: boolean;
+  testing: boolean;
+  canSubmit: boolean;
+  busy: boolean;
+  diagnosticOk: boolean;
+  onTestConnection: () => void;
+  onSubmit: () => void;
+}) {
+  const hint = isQrOnlyStep
+    ? "扫码模式完成后自动上线；切换手工凭证后可测试并保存"
+    : diagnosticOk
+      ? "✅ 连接测试已通过，可直接保存并启用"
+      : "建议先测试连接，确认无误再保存启用";
+
+  return (
+    <div
+      data-testid="wizard-sticky-action-bar"
+      className="sticky bottom-0 z-10 -mx-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface/95 px-3 py-2 backdrop-blur-sm"
+    >
+      <span className="text-[11px] text-fg-muted">{hint}</span>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={isQrOnlyStep || testing || busy}
+          onClick={onTestConnection}
+        >
+          {testing ? "测试中…" : "先测试连接"}
+        </Button>
+        <Button variant="primary" size="sm" disabled={!canSubmit} onClick={onSubmit}>
+          {busy ? "正在保存…" : "保存并启用机器人"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** 3-step onboarding wizard guiding users through platform choice, credentials, live probe, and defaults. */
 export function WorldSetupWizard(props: WorldSetupWizardProps) {
   const st = useSetupWizardState(props);
@@ -329,6 +377,16 @@ export function WorldSetupWizard(props: WorldSetupWizardProps) {
         onChangeInitialChatLabel={st.setInitialChatLabel}
         initialTopicLabel={st.initialTopicLabel}
         onChangeInitialTopicLabel={st.setInitialTopicLabel}
+        onTestConnection={() => void st.handleTestConnection()}
+        onSubmit={() => void st.handleSubmit()}
+      />
+
+      <WizardStickyActionBar
+        isQrOnlyStep={st.isQrOnlyStep}
+        testing={st.testing}
+        canSubmit={st.canSubmit}
+        busy={props.busy}
+        diagnosticOk={Boolean(st.diagnostic?.ok)}
         onTestConnection={() => void st.handleTestConnection()}
         onSubmit={() => void st.handleSubmit()}
       />

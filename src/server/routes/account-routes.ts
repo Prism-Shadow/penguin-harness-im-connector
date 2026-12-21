@@ -14,11 +14,13 @@ import {
   normalizeWorldControllers,
   normalizeWorldGroupJoinPolicy,
   normalizeWorldMemberToolPolicy,
+  normalizeWorldOfflineCatchUpMode,
   normalizeWorldSessionGranularity,
   normalizeWorldTurnProgressMode,
   type WorldAccountTestRequest,
   type WorldDiagnosticResult,
   type WorldMemberToolPolicy,
+  type WorldOfflineCatchUpMode,
   type WorldPlatform,
   type WorldSessionGranularity,
   type WorldTurnProgressMode,
@@ -33,6 +35,7 @@ import {
   deriveBotIdFromCredentials,
   hasSecretCredential,
   isWorldBackMode,
+  isWorldOfflineCatchUpMode,
   isWorldOnMode,
   isWorldPlatform,
   legacyRowHasCredentials,
@@ -88,7 +91,11 @@ function parseAccountPolicyFields(body: Record<string, unknown>) {
   ) {
     throw badRequest('turnProgressMode 必须为 "off"、"reaction" 或 "live_edit"。');
   }
-  return { defaultOn, defaultBack, sessionGranularity, groupJoinPolicy, turnProgressMode };
+  const offlineCatchUp = (body as { offlineCatchUp?: unknown }).offlineCatchUp;
+  if (offlineCatchUp !== undefined && !isWorldOfflineCatchUpMode(offlineCatchUp)) {
+    throw badRequest('offlineCatchUp 必须为 "skip_to_now"、"digest_batch" 或 "replay_recent"。');
+  }
+  return { defaultOn, defaultBack, sessionGranularity, groupJoinPolicy, turnProgressMode, offlineCatchUp };
 }
 
 function buildSafeAccountConfig(params: {
@@ -123,6 +130,12 @@ function buildSafeAccountConfig(params: {
   if (policies.turnProgressMode !== undefined) safeConfig.turnProgressMode = policies.turnProgressMode;
   else if (typeof safeConfig.turnProgressMode === "string") {
     safeConfig.turnProgressMode = normalizeWorldTurnProgressMode(safeConfig.turnProgressMode);
+  }
+  if (policies.offlineCatchUp !== undefined) safeConfig.offlineCatchUp = policies.offlineCatchUp;
+  else if (typeof safeConfig.offlineCatchUp === "string") {
+    const normalizedCatchUp = normalizeWorldOfflineCatchUpMode(safeConfig.offlineCatchUp);
+    if (normalizedCatchUp) safeConfig.offlineCatchUp = normalizedCatchUp;
+    else delete safeConfig.offlineCatchUp;
   }
 
   const effectiveAppId = credentials?.appId ?? topAppId;
@@ -456,131 +469,184 @@ function registerAccountControllerEndpoints(app: Hono<AppEnv>, deps: WorldRouteD
   });
 }
 
-function registerAccountPolicyEndpoints(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
-  app.patch("/accounts/:name/security", async (c) => {
-    const name = safeDecodeParam(c.req.param("name")).trim();
-    const body = await readJson(c);
-    const rawPolicy = (body as { memberToolPolicy?: unknown }).memberToolPolicy;
-    const rawProgressMode = (body as { turnProgressMode?: unknown }).turnProgressMode;
-    const parsedCreds = parseCredentialsInput((body as { credentials?: unknown }).credentials);
-    const rawWebhookSecret =
-      optionalString(body, "webhookSecret", { maxLen: 500 })?.trim() ||
-      parsedCreds?.webhookSecret?.trim();
+async function handlePatchAccountSecurity(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+  const body = await readJson(c);
+  const rawPolicy = (body as { memberToolPolicy?: unknown }).memberToolPolicy;
+  const rawProgressMode = (body as { turnProgressMode?: unknown }).turnProgressMode;
+  const rawOfflineCatchUp = (body as { offlineCatchUp?: unknown }).offlineCatchUp;
+  const parsedCreds = parseCredentialsInput((body as { credentials?: unknown }).credentials);
+  const rawWebhookSecret =
+    optionalString(body, "webhookSecret", { maxLen: 500 })?.trim() ||
+    parsedCreds?.webhookSecret?.trim();
 
-    if (rawPolicy === undefined && rawProgressMode === undefined && !rawWebhookSecret) {
-      throw badRequest("请至少提供 memberToolPolicy、turnProgressMode 或 webhookSecret 之一。");
-    }
+  if (
+    rawPolicy === undefined &&
+    rawProgressMode === undefined &&
+    rawOfflineCatchUp === undefined &&
+    !rawWebhookSecret
+  ) {
+    throw badRequest("请至少提供 memberToolPolicy、turnProgressMode、offlineCatchUp 或 webhookSecret 之一。");
+  }
 
-    let policy: WorldMemberToolPolicy | undefined;
-    if (rawPolicy !== undefined) {
-      if (rawPolicy !== "chat_only" && rawPolicy !== "workspace_readonly" && rawPolicy !== "inherit") {
-        throw badRequest('memberToolPolicy 必须为 "chat_only"、"workspace_readonly" 或 "inherit"。');
-      }
-      policy = rawPolicy;
+  let policy: WorldMemberToolPolicy | undefined;
+  if (rawPolicy !== undefined) {
+    if (rawPolicy !== "chat_only" && rawPolicy !== "workspace_readonly" && rawPolicy !== "inherit") {
+      throw badRequest('memberToolPolicy 必须为 "chat_only"、"workspace_readonly" 或 "inherit"。');
     }
-    let turnProgressMode: WorldTurnProgressMode | undefined;
-    if (rawProgressMode !== undefined) {
-      if (rawProgressMode !== "off" && rawProgressMode !== "reaction" && rawProgressMode !== "live_edit") {
-        throw badRequest('turnProgressMode 必须为 "off"、"reaction" 或 "live_edit"。');
-      }
-      turnProgressMode = rawProgressMode;
+    policy = rawPolicy;
+  }
+  let turnProgressMode: WorldTurnProgressMode | undefined;
+  if (rawProgressMode !== undefined) {
+    if (rawProgressMode !== "off" && rawProgressMode !== "reaction" && rawProgressMode !== "live_edit") {
+      throw badRequest('turnProgressMode 必须为 "off"、"reaction" 或 "live_edit"。');
     }
+    turnProgressMode = rawProgressMode;
+  }
+  let offlineCatchUp: WorldOfflineCatchUpMode | undefined;
+  if (rawOfflineCatchUp !== undefined) {
+    if (!isWorldOfflineCatchUpMode(rawOfflineCatchUp)) {
+      throw badRequest('offlineCatchUp 必须为 "skip_to_now"、"digest_batch" 或 "replay_recent"。');
+    }
+    offlineCatchUp = rawOfflineCatchUp;
+  }
 
-    const existingAccount = deps.worldState.findAccount(name);
-    if (!existingAccount) {
-      throw new HttpError(404, "world_account_not_found", `未找到机器人账号「${name}」。`);
-    }
+  const existingAccount = deps.worldState.findAccount(name);
+  if (!existingAccount) {
+    throw new HttpError(404, "world_account_not_found", `未找到机器人账号「${name}」。`);
+  }
 
-    if (rawWebhookSecret) {
-      saveWebhookSecret(deps.worldState, {
-        platform: existingAccount.platform,
-        botId: existingAccount.botId,
-        accountName: existingAccount.name,
-        webhookSecret: rawWebhookSecret,
-        credentialStorePath: deps.credentialStorePath,
-      });
-    }
-    const webhookConfigured = hasWebhookSecret(deps.worldState, {
+  if (rawWebhookSecret) {
+    saveWebhookSecret(deps.worldState, {
       platform: existingAccount.platform,
       botId: existingAccount.botId,
       accountName: existingAccount.name,
+      webhookSecret: rawWebhookSecret,
       credentialStorePath: deps.credentialStorePath,
     });
+  }
+  const webhookConfigured = hasWebhookSecret(deps.worldState, {
+    platform: existingAccount.platform,
+    botId: existingAccount.botId,
+    accountName: existingAccount.name,
+    credentialStorePath: deps.credentialStorePath,
+  });
 
-    if (deps.controller && (policy !== undefined || turnProgressMode !== undefined)) {
-      try {
+  let effectivePolicy = normalizeWorldMemberToolPolicy(existingAccount.config.memberToolPolicy);
+  let effectiveProgress = normalizeWorldTurnProgressMode(
+    existingAccount.turnProgressMode ?? existingAccount.config.turnProgressMode,
+  );
+  let effectiveCatchUp =
+    existingAccount.offlineCatchUp ?? normalizeWorldOfflineCatchUpMode(existingAccount.config.offlineCatchUp);
+
+  if (deps.controller) {
+    try {
+      if (policy !== undefined || turnProgressMode !== undefined) {
         const res = deps.controller.setAccountSecuritySettings(name, {
           ...(policy !== undefined ? { memberToolPolicy: policy } : {}),
           ...(turnProgressMode !== undefined ? { turnProgressMode } : {}),
         });
-        return c.json({
-          ok: true,
-          accountName: res.account.name,
-          memberToolPolicy: res.memberToolPolicy,
-          turnProgressMode: res.turnProgressMode,
-          ...(webhookConfigured ? { hasWebhookSecret: true } : {}),
-        });
-      } catch (err) {
-        rethrowControllerError(err);
+        effectivePolicy = res.memberToolPolicy;
+        effectiveProgress = res.turnProgressMode;
       }
-    }
-
-    const nextPolicy = policy ?? normalizeWorldMemberToolPolicy(existingAccount.config.memberToolPolicy);
-    const nextProgress =
-      turnProgressMode ??
-      normalizeWorldTurnProgressMode(
-        existingAccount.turnProgressMode ?? existingAccount.config.turnProgressMode,
-      );
-    if (policy !== undefined || turnProgressMode !== undefined) {
-      patchAccountConfigFallback(deps.worldState, name, (account) => ({
-        ...account.config,
-        memberToolPolicy: nextPolicy,
-        turnProgressMode: nextProgress,
-      }));
-    }
-    return c.json({
-      ok: true,
-      accountName: existingAccount.name,
-      memberToolPolicy: nextPolicy,
-      turnProgressMode: nextProgress,
-      ...(webhookConfigured ? { hasWebhookSecret: true } : {}),
-    });
-  });
-
-  app.patch("/accounts/:name/granularity", async (c) => {
-    const name = safeDecodeParam(c.req.param("name")).trim();
-    const body = await readJson(c);
-    const rawGranularity = (body as { sessionGranularity?: unknown }).sessionGranularity;
-    if (rawGranularity !== "per_channel" && rawGranularity !== "per_account") {
-      throw badRequest('sessionGranularity 必须为 "per_channel" 或 "per_account"。');
-    }
-    const granularity: WorldSessionGranularity = rawGranularity;
-
-    if (deps.controller) {
-      try {
-        const res = deps.controller.setAccountSessionGranularity(name, granularity);
-        return c.json({
-          ok: true,
-          accountName: res.account.name,
-          sessionGranularity: res.sessionGranularity,
-          ...(res.accountSessionId ? { accountSessionId: res.accountSessionId } : {}),
-        });
-      } catch (err) {
-        rethrowControllerError(err);
+      if (offlineCatchUp !== undefined) {
+        const res = deps.controller.setAccountOfflineCatchUp(name, offlineCatchUp);
+        effectiveCatchUp = res.offlineCatchUp;
       }
+    } catch (err) {
+      rethrowControllerError(err);
     }
-
-    const updated = patchAccountConfigFallback(deps.worldState, name, (account) => ({
+  } else if (policy !== undefined || turnProgressMode !== undefined || offlineCatchUp !== undefined) {
+    effectivePolicy = policy ?? effectivePolicy;
+    effectiveProgress = turnProgressMode ?? effectiveProgress;
+    effectiveCatchUp = offlineCatchUp ?? effectiveCatchUp;
+    patchAccountConfigFallback(deps.worldState, name, (account) => ({
       ...account.config,
-      sessionGranularity: granularity,
+      memberToolPolicy: effectivePolicy,
+      turnProgressMode: effectiveProgress,
+      ...(effectiveCatchUp ? { offlineCatchUp: effectiveCatchUp } : {}),
     }));
-    return c.json({
-      ok: true,
-      accountName: updated.name,
-      sessionGranularity: updated.sessionGranularity ?? granularity,
-      ...(updated.accountSessionId ? { accountSessionId: updated.accountSessionId } : {}),
-    });
+  }
+
+  return c.json({
+    ok: true,
+    accountName: existingAccount.name,
+    memberToolPolicy: effectivePolicy,
+    turnProgressMode: effectiveProgress,
+    ...(effectiveCatchUp ? { offlineCatchUp: effectiveCatchUp } : {}),
+    ...(webhookConfigured ? { hasWebhookSecret: true } : {}),
   });
+}
+
+async function handlePatchAccountGranularity(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+  const body = await readJson(c);
+  const rawGranularity = (body as { sessionGranularity?: unknown }).sessionGranularity;
+  if (rawGranularity !== "per_channel" && rawGranularity !== "per_account") {
+    throw badRequest('sessionGranularity 必须为 "per_channel" 或 "per_account"。');
+  }
+  const granularity: WorldSessionGranularity = rawGranularity;
+
+  if (deps.controller) {
+    try {
+      const res = deps.controller.setAccountSessionGranularity(name, granularity);
+      return c.json({
+        ok: true,
+        accountName: res.account.name,
+        sessionGranularity: res.sessionGranularity,
+        ...(res.accountSessionId ? { accountSessionId: res.accountSessionId } : {}),
+      });
+    } catch (err) {
+      rethrowControllerError(err);
+    }
+  }
+
+  const updated = patchAccountConfigFallback(deps.worldState, name, (account) => ({
+    ...account.config,
+    sessionGranularity: granularity,
+  }));
+  return c.json({
+    ok: true,
+    accountName: updated.name,
+    sessionGranularity: updated.sessionGranularity ?? granularity,
+    ...(updated.accountSessionId ? { accountSessionId: updated.accountSessionId } : {}),
+  });
+}
+
+async function handlePatchAccountOfflineCatchUp(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+  const body = await readJson(c);
+  const rawMode = (body as { offlineCatchUp?: unknown }).offlineCatchUp;
+  if (!isWorldOfflineCatchUpMode(rawMode)) {
+    throw badRequest('offlineCatchUp 必须为 "skip_to_now"、"digest_batch" 或 "replay_recent"。');
+  }
+  if (deps.controller) {
+    try {
+      const res = deps.controller.setAccountOfflineCatchUp(name, rawMode);
+      return c.json({
+        ok: true,
+        accountName: res.account.name,
+        offlineCatchUp: res.offlineCatchUp,
+      });
+    } catch (err) {
+      rethrowControllerError(err);
+    }
+  }
+  const updated = patchAccountConfigFallback(deps.worldState, name, (account) => ({
+    ...account.config,
+    offlineCatchUp: rawMode,
+  }));
+  return c.json({
+    ok: true,
+    accountName: updated.name,
+    offlineCatchUp: updated.offlineCatchUp ?? rawMode,
+  });
+}
+
+function registerAccountPolicyEndpoints(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
+  app.patch("/accounts/:name/security", (c) => handlePatchAccountSecurity(c, deps));
+  app.patch("/accounts/:name/granularity", (c) => handlePatchAccountGranularity(c, deps));
+  app.patch("/accounts/:name/offline-catchup", (c) => handlePatchAccountOfflineCatchUp(c, deps));
 }
 
 /** Registers all `/accounts/*` endpoints on the World Hono sub-app. */

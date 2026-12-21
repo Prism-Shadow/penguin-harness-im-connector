@@ -10,11 +10,12 @@ import { randomBytes } from "node:crypto";
 import type { Hono } from "hono";
 import { HttpError, type AppEnv } from "@prismshadow/penguin-server/plugin";
 import { hasWebhookSecret, saveWebhookSecret } from "../../storage/index.js";
-import type { WorldMemberToolPolicy } from "../../shared/vocabulary.js";
+import type { WorldMemberToolPolicy, WorldOfflineCatchUpMode } from "../../shared/vocabulary.js";
 import { registerAccountEndpoints } from "./account-routes.js";
 import { buildOverview } from "./fallbacks.js";
 import {
   badRequest,
+  isWorldOfflineCatchUpMode,
   readJson,
   requireString,
   type RouteFallbackState,
@@ -22,11 +23,13 @@ import {
 } from "./shared.js";
 
 const WEBHOOK_CALLBACK_TEMPLATE = "/api/world/webhooks/github/<accountName>";
+const MIN_CATCHUP_GRACE_MS = 1_000;
+const MAX_CATCHUP_GRACE_MS = 3_600_000;
 
 function buildSettingsPayload(deps: WorldRouteDeps) {
-  const globalSettings = deps.worldState.getGlobalSettings(
-    deps.controller?.getMaxConcurrentWorkers(),
-  );
+  const globalSettings = deps.controller
+    ? deps.controller.getGlobalSettings()
+    : deps.worldState.getGlobalSettings();
   const githubAccounts = deps.worldState
     .listAccounts()
     .filter((a) => a.platform === "github")
@@ -51,8 +54,76 @@ function buildSettingsPayload(deps: WorldRouteDeps) {
   return {
     defaultMemberToolPolicy: globalSettings.defaultMemberToolPolicy,
     maxConcurrentWorkers: globalSettings.maxConcurrentWorkers,
+    defaultOfflineCatchUp: globalSettings.defaultOfflineCatchUp,
+    catchUpGraceMs: globalSettings.catchUpGraceMs,
     webhookCallbackTemplate: WEBHOOK_CALLBACK_TEMPLATE,
     githubAccounts,
+  };
+}
+
+function parseSettingsPatchBody(body: Record<string, unknown>) {
+  const rawPolicy = (body as { defaultMemberToolPolicy?: unknown }).defaultMemberToolPolicy;
+  const rawMaxWorkers = (body as { maxConcurrentWorkers?: unknown }).maxConcurrentWorkers;
+  const rawCatchUp = (body as { defaultOfflineCatchUp?: unknown }).defaultOfflineCatchUp;
+  const rawGraceMs = (body as { catchUpGraceMs?: unknown }).catchUpGraceMs;
+
+  if (
+    rawPolicy === undefined &&
+    rawMaxWorkers === undefined &&
+    rawCatchUp === undefined &&
+    rawGraceMs === undefined
+  ) {
+    throw badRequest(
+      "请至少提供 defaultMemberToolPolicy、maxConcurrentWorkers、defaultOfflineCatchUp 或 catchUpGraceMs 之一。",
+    );
+  }
+
+  let defaultMemberToolPolicy: WorldMemberToolPolicy | undefined;
+  if (rawPolicy !== undefined) {
+    if (rawPolicy !== "chat_only" && rawPolicy !== "workspace_readonly" && rawPolicy !== "inherit") {
+      throw badRequest(
+        'defaultMemberToolPolicy 必须为 "chat_only"、"workspace_readonly" 或 "inherit"。',
+      );
+    }
+    defaultMemberToolPolicy = rawPolicy;
+  }
+
+  let maxConcurrentWorkers: number | undefined;
+  if (rawMaxWorkers !== undefined) {
+    if (typeof rawMaxWorkers !== "number" || !Number.isFinite(rawMaxWorkers)) {
+      throw badRequest("maxConcurrentWorkers 必须为有效数字（1~20）。");
+    }
+    maxConcurrentWorkers = rawMaxWorkers;
+  }
+
+  let defaultOfflineCatchUp: WorldOfflineCatchUpMode | undefined;
+  if (rawCatchUp !== undefined) {
+    if (!isWorldOfflineCatchUpMode(rawCatchUp)) {
+      throw badRequest(
+        'defaultOfflineCatchUp 必须为 "skip_to_now"、"digest_batch" 或 "replay_recent"。',
+      );
+    }
+    defaultOfflineCatchUp = rawCatchUp;
+  }
+
+  let catchUpGraceMs: number | undefined;
+  if (rawGraceMs !== undefined) {
+    if (
+      typeof rawGraceMs !== "number" ||
+      !Number.isFinite(rawGraceMs) ||
+      rawGraceMs < MIN_CATCHUP_GRACE_MS ||
+      rawGraceMs > MAX_CATCHUP_GRACE_MS
+    ) {
+      throw badRequest("catchUpGraceMs 必须为 1000~3600000 之间的有效毫秒数。");
+    }
+    catchUpGraceMs = Math.floor(rawGraceMs);
+  }
+
+  return {
+    ...(defaultMemberToolPolicy !== undefined ? { defaultMemberToolPolicy } : {}),
+    ...(maxConcurrentWorkers !== undefined ? { maxConcurrentWorkers } : {}),
+    ...(defaultOfflineCatchUp !== undefined ? { defaultOfflineCatchUp } : {}),
+    ...(catchUpGraceMs !== undefined ? { catchUpGraceMs } : {}),
   };
 }
 
@@ -68,36 +139,12 @@ function registerSettingsEndpoints(app: Hono<AppEnv>, deps: WorldRouteDeps): voi
   app.get("/settings", (c) => c.json({ ok: true, settings: buildSettingsPayload(deps) }));
 
   app.patch("/settings", async (c) => {
-    const body = await readJson(c);
-    const rawPolicy = (body as { defaultMemberToolPolicy?: unknown }).defaultMemberToolPolicy;
-    const rawMaxWorkers = (body as { maxConcurrentWorkers?: unknown }).maxConcurrentWorkers;
-
-    if (rawPolicy === undefined && rawMaxWorkers === undefined) {
-      throw badRequest("请至少提供 defaultMemberToolPolicy 或 maxConcurrentWorkers 之一。");
+    const patch = parseSettingsPatchBody(await readJson(c));
+    if (deps.controller) {
+      deps.controller.patchGlobalSettings(patch);
+    } else {
+      deps.worldState.patchGlobalSettings(patch);
     }
-
-    let defaultMemberToolPolicy: WorldMemberToolPolicy | undefined;
-    if (rawPolicy !== undefined) {
-      if (rawPolicy !== "chat_only" && rawPolicy !== "workspace_readonly" && rawPolicy !== "inherit") {
-        throw badRequest(
-          'defaultMemberToolPolicy 必须为 "chat_only"、"workspace_readonly" 或 "inherit"。',
-        );
-      }
-      defaultMemberToolPolicy = rawPolicy;
-    }
-
-    let maxConcurrentWorkers: number | undefined;
-    if (rawMaxWorkers !== undefined) {
-      if (typeof rawMaxWorkers !== "number" || !Number.isFinite(rawMaxWorkers)) {
-        throw badRequest("maxConcurrentWorkers 必须为有效数字（1~20）。");
-      }
-      maxConcurrentWorkers = rawMaxWorkers;
-    }
-
-    deps.worldState.patchGlobalSettings({
-      ...(defaultMemberToolPolicy !== undefined ? { defaultMemberToolPolicy } : {}),
-      ...(maxConcurrentWorkers !== undefined ? { maxConcurrentWorkers } : {}),
-    });
     return c.json({ ok: true, settings: buildSettingsPayload(deps) });
   });
 

@@ -7,6 +7,12 @@
  * Strict DAG rule: MUST NOT import `./world-entry.js` or sibling command files.
  */
 import {
+  runFilterRevisions,
+  runFilterRollback,
+  runFilterSync,
+  runFilterTest,
+} from "./filter-revision-cmds.js";
+import {
   parseSubcommandArgs,
   requestWorldApi,
   VALID_FILTER_DIRECTIONS,
@@ -374,7 +380,7 @@ async function runFilterRm(
 }
 
 /**
- * Dispatches `penguin world filter|filters <ls|presets|set|add|rm>` subcommands.
+ * Dispatches `penguin world filter|filters <ls|presets|set|add|rm|test|revisions|rollback|sync>` subcommands.
  */
 export async function runFilterSubcommand(
   rest: readonly string[],
@@ -394,6 +400,10 @@ export async function runFilterSubcommand(
         "                                 [--command <cmd>] [--args '<json>'] [--timeout-ms <n>]",
         "                                 [--disabled] [--json]",
         "  penguin world [--server <url>] filter rm <name> [--json]",
+        "  penguin world [--server <url>] filter test <name> [--event <id>] [--scope <scopeKey>] [--json-sample '<json>'] [--json]",
+        "  penguin world [--server <url>] filter revisions <name> [--limit <n>] [--json]",
+        "  penguin world [--server <url>] filter rollback <name> <rev> [--json]",
+        "  penguin world [--server <url>] filter sync <dir> [--scope <scopeKey>] [--direction inbound|outbound] [--disabled] [--json]",
         "",
       ].join("\n"),
     );
@@ -405,7 +415,11 @@ export async function runFilterSubcommand(
   if (sub === "rm" || sub === "remove" || sub === "delete") {
     return await runFilterRm(subRest, config, io);
   }
+  if (sub === "test") return await runFilterTest(subRest, config, io);
+  if (sub === "revisions" || sub === "rev") return await runFilterRevisions(subRest, config, io);
+  if (sub === "rollback") return await runFilterRollback(subRest, config, io);
+  if (sub === "sync") return await runFilterSync(subRest, config, io);
 
-  io.stderr.write(`未知的 filter 子命令：${sub}（支持 ls、presets、set、rm）。\n`);
+  io.stderr.write(`未知的 filter 子命令：${sub}（支持 ls、presets、set、rm、test、revisions、rollback、sync）。\n`);
   return 1;
 }

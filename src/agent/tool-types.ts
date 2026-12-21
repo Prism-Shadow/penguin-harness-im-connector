@@ -3,9 +3,19 @@
  *
  * Strict DAG rule: leaf type module — MUST NOT import any sibling `./tool-*.js` module.
  */
-import type { MessagingHistory, WorldState } from "../storage/index.js";
+import type {
+  MessagingHistory,
+  PatchWorldGlobalSettingsInput,
+  WorldGlobalSettings,
+  WorldState,
+} from "../storage/index.js";
 import type { BuildScopeCapabilityMatrixInput } from "../capabilities/index.js";
 import type {
+  WorldFilterDirSyncResult,
+  WorldFilterRollbackResult,
+} from "../engine/filter-revisions.js";
+import type {
+  WorldAccountRecord,
   WorldApprovalRecord,
   WorldAuthAccountSummary,
   WorldAuthChallenge,
@@ -15,12 +25,15 @@ import type {
   WorldEmitMode,
   WorldExplainRequest,
   WorldExplainResponse,
+  WorldFilterRevisionRecord,
+  WorldFilterTestResult,
   WorldHookFilterDirection,
   WorldHookFilterOnError,
   WorldHookFilterRule,
   WorldInboundFilterKind,
   WorldInboundFilterRule,
   WorldMemberToolPolicy,
+  WorldOfflineCatchUpMode,
   WorldOnMode,
   WorldOneTimeAuthSubmit,
   WorldOutboxReceipt,
@@ -36,6 +49,7 @@ import type {
   WorldScopeMessagesResponse,
   WorldSessionTriggerOrigin,
   WorldStopTurnResult,
+  WorldTransportWatermarkRecord,
   WorldTrustedControllerRecord,
   WorldWorkerRunRecord,
 } from "../shared/vocabulary.js";
@@ -63,6 +77,7 @@ export interface WorldAgentManageBindingArgs {
   syncDesktopOutput?: boolean;
   inboundFilter?: string | null;
   outboundFilter?: string | null;
+  offlineCatchUp?: WorldOfflineCatchUpMode | null;
   sessionId?: string;
   chatLabel?: string;
   topicLabel?: string;
@@ -328,6 +343,32 @@ export interface WorldAgentToolsController extends WorldControllerRound18Methods
   }): WorldInboundFilterRule | Promise<WorldInboundFilterRule>;
   deletePersistedFilter?(name: string): boolean | Promise<boolean>;
   deletePersistedInboundFilter?(name: string): boolean | Promise<boolean>;
+  testFilterRule?(
+    ruleName: string,
+    input?: { eventId?: string; scopeKey?: string; sample?: Record<string, unknown> },
+  ): WorldFilterTestResult | Promise<WorldFilterTestResult>;
+  listFilterRevisions?(
+    ruleName: string,
+    limit?: number,
+  ): WorldFilterRevisionRecord[] | Promise<WorldFilterRevisionRecord[]>;
+  rollbackFilterRevision?(
+    ruleName: string,
+    revision: number,
+  ): WorldFilterRollbackResult | Promise<WorldFilterRollbackResult>;
+  syncFilterRulesFromDir?(
+    dirPath: string,
+    opts?: { scopeKey?: string; direction?: WorldHookFilterDirection; enabled?: boolean },
+  ): WorldFilterDirSyncResult | Promise<WorldFilterDirSyncResult>;
+  listTransportWatermarks?(filter?: {
+    accountName?: string;
+    platform?: WorldPlatform;
+  }): WorldTransportWatermarkRecord[] | Promise<WorldTransportWatermarkRecord[]>;
+  getGlobalSettings?(): WorldGlobalSettings;
+  patchGlobalSettings?(patch: PatchWorldGlobalSettingsInput): WorldGlobalSettings;
+  setAccountOfflineCatchUp?(
+    accountName: string,
+    mode: WorldOfflineCatchUpMode,
+  ): { account: WorldAccountRecord; offlineCatchUp: WorldOfflineCatchUpMode };
   listWorkerRuns?(filter?: {
     scopeKey?: string;
     status?: string;

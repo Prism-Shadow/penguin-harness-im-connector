@@ -2,13 +2,17 @@
  * Dedicated Settings Page (`Settings › Plugins › World`):
  * - Global Member Tool Security Policy (`chat_only` / `workspace_readonly` / `inherit`)
  * - Worker Max Concurrency (`1–20`, default `3`)
+ * - Global Offline Catch-Up Strategy (`skip_to_now` / `digest_batch` / `replay_recent`) & Grace Window
  * - GitHub Webhook Callback URL template & per-account Webhook Secret rotation
  *   (NEVER renders plaintext secrets in DOM or console; only displays masked preview).
  */
 import { useEffect, useState } from "react";
 import type { SettingsPageProps } from "@prismshadow/penguin-web-plugin";
 import { Notice, toastError, toastSuccess } from "@prismshadow/penguin-ui";
-import type { WorldMemberToolPolicy } from "../../shared/vocabulary.js";
+import type {
+  WorldMemberToolPolicy,
+  WorldOfflineCatchUpMode,
+} from "../../shared/vocabulary.js";
 import {
   getWorldGlobalSettings,
   patchWorldGlobalSettings,
@@ -19,8 +23,10 @@ import {
 import { copyWorldText, friendlyWorldError } from "../api-meta";
 import {
   DEFAULT_CALLBACK_TEMPLATE,
+  DEFAULT_CATCH_UP_GRACE_MS,
   GitHubWebhookSection,
   MemberToolPolicySection,
+  OfflineCatchUpSection,
   WorkerConcurrencySection,
 } from "./WorldSettingsSections";
 
@@ -30,8 +36,53 @@ export interface WorldSettingsPageProps extends Partial<SettingsPageProps> {
   initialSettings?: WorldGlobalSettings;
 }
 
-/** Manages global settings fetching, policy/concurrency updates, and webhook secret rotation. */
+function graceMsToSeconds(ms?: number): number {
+  const safe = typeof ms === "number" && Number.isFinite(ms) ? ms : DEFAULT_CATCH_UP_GRACE_MS;
+  return Math.max(1, Math.min(3600, Math.round(safe / 1000)));
+}
+
+/** Manages per-account GitHub webhook secret input & rotation status. */
+function useWebhookSecretState(
+  setGithubAccounts: React.Dispatch<React.SetStateAction<WorldGitHubWebhookAccountStatus[]>>,
+) {
+  const [secretInputs, setSecretInputs] = useState<Record<string, string>>({});
+  const [rotatingAccount, setRotatingAccount] = useState<string | null>(null);
+  const [rotatedStatus, setRotatedStatus] = useState<
+    Record<string, { maskedPreview: string; rotatedAt: string }>
+  >({});
+
+  const handleRotateSecret = async (accountName: string) => {
+    const customSecret = (secretInputs[accountName] ?? "").trim();
+    setRotatingAccount(accountName);
+    try {
+      const res = await rotateWorldWebhookSecret({
+        accountName,
+        ...(customSecret ? { secret: customSecret } : {}),
+      });
+      setSecretInputs((prev) => ({ ...prev, [accountName]: "" }));
+      setGithubAccounts((prev) =>
+        prev.map((acc) =>
+          acc.accountName === accountName ? { ...acc, hasWebhookSecret: true } : acc,
+        ),
+      );
+      setRotatedStatus((prev) => ({
+        ...prev,
+        [accountName]: { maskedPreview: res.maskedPreview, rotatedAt: res.rotatedAt },
+      }));
+      toastSuccess(`已更新「${accountName}」的 GitHub Webhook 密钥（${res.maskedPreview}）`);
+    } catch (err) {
+      toastError(friendlyWorldError(err, "轮换 GitHub Webhook 密钥失败，请稍后重试。"));
+    } finally {
+      setRotatingAccount(null);
+    }
+  };
+
+  return { secretInputs, setSecretInputs, rotatingAccount, rotatedStatus, handleRotateSecret };
+}
+
+/** Manages global settings fetching and policy/concurrency/offline-catch-up mutations. */
 function useWorldSettingsState(initialSettings?: WorldGlobalSettings) {
+  const initGraceSec = graceMsToSeconds(initialSettings?.catchUpGraceMs);
   const [loading, setLoading] = useState(!initialSettings);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [policy, setPolicy] = useState<WorldMemberToolPolicy>(
@@ -46,6 +97,14 @@ function useWorldSettingsState(initialSettings?: WorldGlobalSettings) {
   const [savedMaxWorkers, setSavedMaxWorkers] = useState<number>(
     initialSettings?.maxConcurrentWorkers ?? 3,
   );
+  const [catchUpMode, setCatchUpMode] = useState<WorldOfflineCatchUpMode>(
+    initialSettings?.defaultOfflineCatchUp ?? "skip_to_now",
+  );
+  const [savedCatchUpMode, setSavedCatchUpMode] = useState<WorldOfflineCatchUpMode>(
+    initialSettings?.defaultOfflineCatchUp ?? "skip_to_now",
+  );
+  const [graceSecondsInput, setGraceSecondsInput] = useState<string>(String(initGraceSec));
+  const [savedGraceSeconds, setSavedGraceSeconds] = useState<number>(initGraceSec);
   const [webhookTemplate, setWebhookTemplate] = useState<string>(
     initialSettings?.webhookCallbackTemplate || DEFAULT_CALLBACK_TEMPLATE,
   );
@@ -54,17 +113,23 @@ function useWorldSettingsState(initialSettings?: WorldGlobalSettings) {
   );
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [savingWorkers, setSavingWorkers] = useState(false);
-  const [secretInputs, setSecretInputs] = useState<Record<string, string>>({});
-  const [rotatingAccount, setRotatingAccount] = useState<string | null>(null);
-  const [rotatedStatus, setRotatedStatus] = useState<
-    Record<string, { maskedPreview: string; rotatedAt: string }>
-  >({});
+  const [savingCatchUp, setSavingCatchUp] = useState(false);
+  const webhook = useWebhookSecretState(setGithubAccounts);
 
   const applySettings = (next: WorldGlobalSettings) => {
     setPolicy(next.defaultMemberToolPolicy);
     setSavedPolicy(next.defaultMemberToolPolicy);
     setMaxWorkersInput(String(next.maxConcurrentWorkers));
     setSavedMaxWorkers(next.maxConcurrentWorkers);
+    if (next.defaultOfflineCatchUp) {
+      setCatchUpMode(next.defaultOfflineCatchUp);
+      setSavedCatchUpMode(next.defaultOfflineCatchUp);
+    }
+    if (next.catchUpGraceMs !== undefined) {
+      const sec = graceMsToSeconds(next.catchUpGraceMs);
+      setGraceSecondsInput(String(sec));
+      setSavedGraceSeconds(sec);
+    }
     setWebhookTemplate(next.webhookCallbackTemplate || DEFAULT_CALLBACK_TEMPLATE);
     setGithubAccounts(Array.isArray(next.githubAccounts) ? next.githubAccounts : []);
   };
@@ -124,46 +189,50 @@ function useWorldSettingsState(initialSettings?: WorldGlobalSettings) {
     }
   };
 
-  const handleRotateSecret = async (accountName: string) => {
-    const customSecret = (secretInputs[accountName] ?? "").trim();
-    setRotatingAccount(accountName);
+  const handleSaveCatchUp = async () => {
+    const sec = Number(graceSecondsInput);
+    if (!Number.isInteger(sec) || sec < 1 || sec > 3600) {
+      toastError("离线判定宽限期必须为 1–3600 之间的整数秒。");
+      return;
+    }
+    const catchUpGraceMs = sec * 1000;
+    setSavingCatchUp(true);
     try {
-      const res = await rotateWorldWebhookSecret({
-        accountName,
-        ...(customSecret ? { secret: customSecret } : {}),
+      const res = await patchWorldGlobalSettings({
+        defaultOfflineCatchUp: catchUpMode,
+        catchUpGraceMs,
       });
-      setSecretInputs((prev) => ({ ...prev, [accountName]: "" }));
-      setGithubAccounts((prev) =>
-        prev.map((acc) =>
-          acc.accountName === accountName ? { ...acc, hasWebhookSecret: true } : acc,
-        ),
-      );
-      setRotatedStatus((prev) => ({
-        ...prev,
-        [accountName]: { maskedPreview: res.maskedPreview, rotatedAt: res.rotatedAt },
-      }));
-      toastSuccess(`已更新「${accountName}」的 GitHub Webhook 密钥（${res.maskedPreview}）`);
+      if (res?.settings) applySettings(res.settings);
+      else {
+        setSavedCatchUpMode(catchUpMode);
+        setSavedGraceSeconds(sec);
+      }
+      toastSuccess(`已保存离线恢复策略（宽限期 ${sec} 秒）`);
     } catch (err) {
-      toastError(friendlyWorldError(err, "轮换 GitHub Webhook 密钥失败，请稍后重试。"));
+      toastError(friendlyWorldError(err, "保存离线恢复策略失败，请稍后重试。"));
     } finally {
-      setRotatingAccount(null);
+      setSavingCatchUp(false);
     }
   };
 
   return {
     loading, loadError, policy, setPolicy, savedPolicy, maxWorkersInput, setMaxWorkersInput,
-    savedMaxWorkers, webhookTemplate, githubAccounts, savingPolicy, savingWorkers,
-    secretInputs, setSecretInputs, rotatingAccount, rotatedStatus,
-    handleSavePolicy, handleSaveConcurrency, handleRotateSecret,
+    savedMaxWorkers, catchUpMode, setCatchUpMode, savedCatchUpMode, graceSecondsInput,
+    setGraceSecondsInput, savedGraceSeconds, webhookTemplate, githubAccounts, savingPolicy,
+    savingWorkers, savingCatchUp, ...webhook, handleSavePolicy, handleSaveConcurrency,
+    handleSaveCatchUp,
   };
 }
 
-/** Admin settings page managing global World tool policy, worker concurrency, and GitHub webhook secrets. */
+/** Admin settings page managing global World tool policy, concurrency, offline catch-up, and GitHub webhooks. */
 export function WorldSettingsPage({ initialSettings }: WorldSettingsPageProps) {
   const s = useWorldSettingsState(initialSettings);
   const parsedConcurrency = Number(s.maxWorkersInput);
   const concurrencyValid =
     Number.isInteger(parsedConcurrency) && parsedConcurrency >= 1 && parsedConcurrency <= 20;
+  const parsedGraceSec = Number(s.graceSecondsInput);
+  const graceValid =
+    Number.isInteger(parsedGraceSec) && parsedGraceSec >= 1 && parsedGraceSec <= 3600;
 
   const handleCopyText = async (value: string, label: string) => {
     const ok = await copyWorldText(value);
@@ -192,6 +261,19 @@ export function WorldSettingsPage({ initialSettings }: WorldSettingsPageProps) {
         saving={s.savingWorkers}
         onChangeInput={s.setMaxWorkersInput}
         onSave={() => void s.handleSaveConcurrency()}
+      />
+
+      <OfflineCatchUpSection
+        mode={s.catchUpMode}
+        savedMode={s.savedCatchUpMode}
+        graceSecondsInput={s.graceSecondsInput}
+        savedGraceSeconds={s.savedGraceSeconds}
+        graceValid={graceValid}
+        loading={s.loading}
+        saving={s.savingCatchUp}
+        onSelectMode={s.setCatchUpMode}
+        onChangeGraceSeconds={s.setGraceSecondsInput}
+        onSave={() => void s.handleSaveCatchUp()}
       />
 
       <GitHubWebhookSection

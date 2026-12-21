@@ -19,6 +19,8 @@ import type {
   WorldCursorRecord,
   WorldEmitMode,
   WorldExplainResponse,
+  WorldFilterRevisionRecord,
+  WorldFilterTestResult,
   WorldHistoryAttachment,
   WorldHistoryMessage,
   WorldHookFilterDirection,
@@ -26,6 +28,7 @@ import type {
   WorldHookFilterRule,
   WorldInboundFilterRule,
   WorldMemberToolPolicy,
+  WorldOfflineCatchUpMode,
   WorldOnMode,
   WorldOneTimeAuthSubmit,
   WorldOverviewResponse,
@@ -59,6 +62,8 @@ export type {
   WorldCursorRecord,
   WorldEmitMode,
   WorldExplainResponse,
+  WorldFilterRevisionRecord,
+  WorldFilterTestResult,
   WorldHistoryAttachment,
   WorldHistoryMessage,
   WorldHookFilterDirection,
@@ -66,6 +71,7 @@ export type {
   WorldHookFilterRule,
   WorldInboundFilterRule,
   WorldMemberToolPolicy,
+  WorldOfflineCatchUpMode,
   WorldOnMode,
   WorldOneTimeAuthSubmit,
   WorldOverviewResponse,
@@ -176,6 +182,11 @@ export const VALID_GROUP_JOIN_POLICIES = new Set<string>(["discover_only", "auto
 export const VALID_FILTER_KINDS = new Set<string>(["debounce", "command"]);
 export const VALID_FILTER_DIRECTIONS = new Set<string>(["inbound", "outbound"]);
 export const VALID_FILTER_ON_ERRORS = new Set<string>(["drop", "dispatch", "send"]);
+export const VALID_OFFLINE_CATCHUP_MODES = new Set<string>([
+  "skip_to_now",
+  "digest_batch",
+  "replay_recent",
+]);
 export const VALID_WORKER_STATUSES = new Set<string>([
   "running",
   "completed",
@@ -252,6 +263,8 @@ export const KNOWN_VALUE_OPTIONS = new Set<string>([
   "--question",
   "--options",
   "--account",
+  "--json-sample",
+  "--offline-catchup",
 ]);
 
 export interface ExtractedServerFlags {

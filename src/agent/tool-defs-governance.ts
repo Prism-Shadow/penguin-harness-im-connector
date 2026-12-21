@@ -5,7 +5,7 @@
  *
  * Strict DAG rule: imports only `./tool-guard.js` and `../shared/vocabulary.js`.
  */
-import type { BuiltinTool, HostToolContext } from "@prismshadow/penguin-core";
+import type { BuiltinTool, HostToolContext, ToolExecutionContext } from "@prismshadow/penguin-core";
 import type { WorldApprovalRecord, WorldBindingRecord } from "../shared/vocabulary.js";
 import {
   asNonEmptyString,
@@ -18,6 +18,7 @@ import {
   failUnresolvedScope,
   parseBackMode,
   parseEmitMode,
+  parseOfflineCatchUpMode,
   parseOnMode,
   resolveRequestedBy,
   resolveScopeTarget,
@@ -48,6 +49,7 @@ const serializeSafeBinding = (b: WorldBindingRecord) =>
     retainHistory: b.retainHistory,
     inboundFilter: b.inboundFilter || undefined,
     outboundFilter: b.outboundFilter || undefined,
+    offlineCatchUp: b.offlineCatchUp || undefined,
   });
 
 const serializeSafeApproval = (a: WorldApprovalRecord) =>
@@ -250,20 +252,121 @@ export function buildRequestActionTool(
   };
 }
 
+async function* executeManageBinding(
+  deps: WorldAgentToolsDeps,
+  ctx: HostToolContext,
+  args: Record<string, unknown>,
+  execCtx: ToolExecutionContext,
+) {
+  const { worldState, controller } = deps;
+  const trigger = resolveTriggerOrigin(controller, ctx.sessionId);
+  if (trigger.tier === "untrusted_member") {
+    return yield* denyUntrusted(
+      execCtx,
+      trigger.tier,
+      "权限不足：当前消息来自未授权的普通群成员，无权修改机器人的唤醒、回复、历史、播报或解绑规则。请由获授权的可信主人或在电脑端「回复规则」中修改。",
+      { operation: asNonEmptyString(args["operation"]) ?? "update" },
+    );
+  }
+
+  const op = asNonEmptyString(args["operation"]);
+  if (op !== "upsert" && op !== "update" && op !== "pause" && op !== "resume" && op !== "remove") {
+    return yield* failFatal(
+      execCtx,
+      "invalid_operation",
+      '参数 operation 必须为 "upsert"、"update"、"pause"、"resume" 或 "remove" 之一。',
+    );
+  }
+
+  const bindingName = asNonEmptyString(args["bindingName"]);
+  let scopeKey = asNonEmptyString(args["scopeKey"]);
+  const chatLabel = asNonEmptyString(args["chatLabel"]);
+  if (!scopeKey && !bindingName) {
+    const resolved = resolveScopeTarget(chatLabel ? { chatLabel } : {}, worldState, ctx.sessionId);
+    if (!resolved.ok) return yield* failUnresolvedScope(execCtx, resolved);
+    scopeKey = resolved.target.scopeKey;
+  }
+
+  const inboundFilter =
+    args["inboundFilter"] === null
+      ? null
+      : asNonEmptyString(args["inboundFilter"]) ?? asNonEmptyString(args["inbound_filter"]);
+  const outboundFilter =
+    args["outboundFilter"] === null
+      ? null
+      : asNonEmptyString(args["outboundFilter"]) ?? asNonEmptyString(args["outbound_filter"]);
+
+  const rawOfflineCatchUp = args["offlineCatchUp"] ?? args["offline_catchup"];
+  let offlineCatchUp: ReturnType<typeof parseOfflineCatchUpMode> | null = undefined;
+  if (rawOfflineCatchUp === null) {
+    offlineCatchUp = null;
+  } else if (rawOfflineCatchUp !== undefined) {
+    const parsedMode = parseOfflineCatchUpMode(rawOfflineCatchUp);
+    if (!parsedMode) {
+      return yield* failFatal(
+        execCtx,
+        "invalid_offline_catchup",
+        '参数 offlineCatchUp 必须为 "skip_to_now"、"digest_batch" 或 "replay_recent"。',
+        { operation: op },
+      );
+    }
+    offlineCatchUp = parsedMode;
+  }
+
+  try {
+    const res = controller.manageScopeBinding(
+      stripUndefined({
+        operation: op,
+        scopeKey,
+        bindingName,
+        on: parseOnMode(args["on"]),
+        observe: asOptBool(args["observe"]),
+        back: parseBackMode(args["back"]),
+        emit: parseEmitMode(args["emit"]),
+        split: asOptBool(args["split"]),
+        markdown: asOptBool(args["markdown"]),
+        retainHistory: asOptBool(args["retainHistory"]),
+        allowProactiveTool: asOptBool(args["allowProactiveTool"]),
+        syncDesktopOutput: asOptBool(args["syncDesktopOutput"]),
+        inboundFilter,
+        outboundFilter,
+        offlineCatchUp,
+        sessionId: asNonEmptyString(args["sessionId"]) ?? (op === "upsert" ? ctx.sessionId : undefined),
+        chatLabel,
+        requestedBy: resolveRequestedBy(ctx),
+      }),
+    );
+    return yield* emitJsonResult(
+      execCtx,
+      stripUndefined({
+        ok: res.ok,
+        operation: res.operation,
+        requiresApproval: res.requiresApproval ? true : undefined,
+        approval: res.approval ? serializeSafeApproval(res.approval) : undefined,
+        binding: res.binding ? serializeSafeBinding(res.binding) : undefined,
+        summary: res.summary || undefined,
+        code: res.code || undefined,
+        reason: res.reason || undefined,
+      }),
+    );
+  } catch (err) {
+    return yield* failCaught(execCtx, err, { operation: op });
+  }
+}
+
 /** Builds the `world_manage_binding` single-scope binding configuration tool. */
 export function buildManageBindingTool(
   deps: WorldAgentToolsDeps,
   ctx: HostToolContext,
 ): BuiltinTool {
-  const { worldState, controller } = deps;
   return {
     name: "world_manage_binding",
     definition: {
       name: "world_manage_binding",
       permission: "rw",
       description:
-        "以受控方式调整单个聊天空间的被动收发挂载规则（upsert/update/pause/resume/remove，如修改 on、observe、back、emit、split、markdown、retainHistory、inboundFilter、outboundFilter）。严禁绕过跨群隔离边界：若尝试把不同群绑到已绑定的会话，会自动触发真实本机审批（viewVersion: 1）而不是直接生效。绝不返回任何密钥。\n" +
-        "Manage single-scope World binding settings (upsert, update, pause, resume, remove, including optional inboundFilter / outboundFilter hook names). Enforces cross-group isolation boundary by automatically raising a real v1 cross_group_share approval instead of sharing a session directly. Never exposes raw secrets.",
+        "以受控方式调整单个聊天空间的被动收发挂载规则（upsert/update/pause/resume/remove，如修改 on、observe、back、emit、split、markdown、retainHistory、inboundFilter、outboundFilter、offlineCatchUp）。严禁绕过跨群隔离边界：若尝试把不同群绑到已绑定的会话，会自动触发真实本机审批（viewVersion: 1）而不是直接生效。绝不返回任何密钥。\n" +
+        "Manage single-scope World binding settings (upsert, update, pause, resume, remove, including optional inboundFilter / outboundFilter hook names and offlineCatchUp policy). Enforces cross-group isolation boundary by automatically raising a real v1 cross_group_share approval instead of sharing a session directly. Never exposes raw secrets.",
       parameters: {
         type: "object",
         required: ["operation"],
@@ -297,87 +400,17 @@ export function buildManageBindingTool(
           outboundFilter: strProp(
             "Optional persisted outbound filter rule name attached to this binding / 可选绑定的出站过滤脚本名",
           ),
+          offlineCatchUp: strProp(
+            'Optional offline catch-up policy override for this binding ("skip_to_now", "digest_batch", or "replay_recent") / 可选离线追平策略（覆盖账号与全局默认）',
+            ["skip_to_now", "digest_batch", "replay_recent"],
+          ),
           sessionId: strProp("Target sessionId (optional; defaults to current session for upsert)"),
         },
         additionalProperties: false,
       },
     },
-    async *execute(args, execCtx) {
-      const trigger = resolveTriggerOrigin(controller, ctx.sessionId);
-      if (trigger.tier === "untrusted_member") {
-        return yield* denyUntrusted(
-          execCtx,
-          trigger.tier,
-          "权限不足：当前消息来自未授权的普通群成员，无权修改机器人的唤醒、回复、历史、播报或解绑规则。请由获授权的可信主人或在电脑端「回复规则」中修改。",
-          { operation: asNonEmptyString(args["operation"]) ?? "update" },
-        );
-      }
-
-      const op = asNonEmptyString(args["operation"]);
-      if (op !== "upsert" && op !== "update" && op !== "pause" && op !== "resume" && op !== "remove") {
-        return yield* failFatal(
-          execCtx,
-          "invalid_operation",
-          '参数 operation 必须为 "upsert"、"update"、"pause"、"resume" 或 "remove" 之一。',
-        );
-      }
-
-      const bindingName = asNonEmptyString(args["bindingName"]);
-      let scopeKey = asNonEmptyString(args["scopeKey"]);
-      const chatLabel = asNonEmptyString(args["chatLabel"]);
-      if (!scopeKey && !bindingName) {
-        const resolved = resolveScopeTarget(chatLabel ? { chatLabel } : {}, worldState, ctx.sessionId);
-        if (!resolved.ok) return yield* failUnresolvedScope(execCtx, resolved);
-        scopeKey = resolved.target.scopeKey;
-      }
-
-      const inboundFilter =
-        args["inboundFilter"] === null
-          ? null
-          : asNonEmptyString(args["inboundFilter"]) ?? asNonEmptyString(args["inbound_filter"]);
-      const outboundFilter =
-        args["outboundFilter"] === null
-          ? null
-          : asNonEmptyString(args["outboundFilter"]) ?? asNonEmptyString(args["outbound_filter"]);
-
-      try {
-        const res = controller.manageScopeBinding(
-          stripUndefined({
-            operation: op,
-            scopeKey,
-            bindingName,
-            on: parseOnMode(args["on"]),
-            observe: asOptBool(args["observe"]),
-            back: parseBackMode(args["back"]),
-            emit: parseEmitMode(args["emit"]),
-            split: asOptBool(args["split"]),
-            markdown: asOptBool(args["markdown"]),
-            retainHistory: asOptBool(args["retainHistory"]),
-            allowProactiveTool: asOptBool(args["allowProactiveTool"]),
-            syncDesktopOutput: asOptBool(args["syncDesktopOutput"]),
-            inboundFilter,
-            outboundFilter,
-            sessionId: asNonEmptyString(args["sessionId"]) ?? (op === "upsert" ? ctx.sessionId : undefined),
-            chatLabel,
-            requestedBy: resolveRequestedBy(ctx),
-          }),
-        );
-        return yield* emitJsonResult(
-          execCtx,
-          stripUndefined({
-            ok: res.ok,
-            operation: res.operation,
-            requiresApproval: res.requiresApproval ? true : undefined,
-            approval: res.approval ? serializeSafeApproval(res.approval) : undefined,
-            binding: res.binding ? serializeSafeBinding(res.binding) : undefined,
-            summary: res.summary || undefined,
-            code: res.code || undefined,
-            reason: res.reason || undefined,
-          }),
-        );
-      } catch (err) {
-        return yield* failCaught(execCtx, err, { operation: op });
-      }
+    execute(args, execCtx) {
+      return executeManageBinding(deps, ctx, args, execCtx);
     },
   };
 }

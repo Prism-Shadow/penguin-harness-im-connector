@@ -24,6 +24,7 @@ import type {
   WorldHookFilterRule,
   WorldInboundFilterKind,
   WorldInboundFilterRule,
+  WorldOfflineCatchUpMode,
   WorldOnMode,
   WorldOverviewResponse,
   WorldPendingOwnerClaim,
@@ -42,6 +43,7 @@ import type {
 } from "../shared/vocabulary.js";
 
 export * from "./api-accounts";
+export * from "./api-filters";
 export {
   listWorldFilterPresets,
   createWorldFilterFromPreset,
@@ -55,7 +57,9 @@ export {
   type WorldGitHubWebhookAccountStatus,
   type WorldGlobalSettings,
   type WorldGlobalSettingsResponse,
+  type WorldSettingsResponse,
   type PatchWorldGlobalSettingsInput,
+  type PatchWorldSettingsPayload,
   type RotateWorldWebhookSecretInput,
   type RotateWorldWebhookSecretResponse,
 } from "./api-meta";
@@ -69,6 +73,7 @@ export type {
   WorldHookFilterRule,
   WorldInboundFilterKind,
   WorldInboundFilterRule,
+  WorldOfflineCatchUpMode,
   WorldPendingOwnerClaim,
   WorldQuestionOption,
   WorldQuestionRecord,
@@ -309,6 +314,7 @@ export interface CreateWorldBindingPayload {
   syncDesktopOutput?: boolean;
   inboundFilter?: string;
   outboundFilter?: string;
+  offlineCatchUp?: WorldOfflineCatchUpMode;
   enabled?: boolean;
 }
 
@@ -335,6 +341,7 @@ export interface PatchWorldBindingPayload {
   syncDesktopOutput?: boolean;
   inboundFilter?: string | null;
   outboundFilter?: string | null;
+  offlineCatchUp?: WorldOfflineCatchUpMode | null;
   enabled?: boolean;
 }
 

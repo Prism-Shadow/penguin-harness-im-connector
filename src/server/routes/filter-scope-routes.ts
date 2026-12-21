@@ -1,8 +1,9 @@
 /**
- * World Dual-Direction Hook Filters, Scope History, Cursors & Context Isolation HTTP routes:
- * - `GET/POST /filters`, `GET /filters/presets`, `POST /filters/from-preset`, `DELETE /filters/:name`
+ * World Dual-Direction Hook Filters, Scope History, Cursors, Watermarks & Context Isolation HTTP routes:
+ * - `GET/POST /filters`, `GET /filters/presets`, `POST /filters/from-preset`, `POST /filters/sync`
+ * - `POST /filters/:name/test`, `GET /filters/:name/revisions`, `POST /filters/:name/rollback`, `DELETE /filters/:name`
  * - `GET /messages`, `GET/DELETE /scopes/:scopeKey/messages`, `POST /scopes/:scopeKey/history-policy`
- * - `GET/PUT/DELETE /cursors`
+ * - `GET/PUT/DELETE /cursors`, `GET /watermarks`
  * - `POST /scopes/:scopeKey/split-independent`, `POST /scopes/:scopeKey/request-share`
  *
  * Strict DAG: imports ONLY `./shared.js`, `./fallbacks.js`, and lower layers.
@@ -26,6 +27,7 @@ import {
 import {
   badRequest,
   isWorldHookFilterDirection,
+  isWorldPlatform,
   optionalBoolean,
   optionalString,
   readJson,
@@ -57,6 +59,132 @@ export function persistFilterRule(
     throw badRequest('command 类型过滤器必须在 config 中提供非空 "command"。');
   }
   return deps.worldState.upsertInboundFilter(input);
+}
+
+async function handleSyncFilterDir(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const body = await readJson(c);
+  const dirPath = requireString(body, "dirPath", { minLen: 1, maxLen: 1000 }).trim();
+  if (!dirPath) throw badRequest("dirPath 不能为空。");
+  const scopeKey = optionalString(body, "scopeKey", { maxLen: 240 })?.trim() || undefined;
+  const rawDirection = (body as { direction?: unknown }).direction;
+  if (rawDirection !== undefined && !isWorldHookFilterDirection(rawDirection)) {
+    throw badRequest('direction 必须为 "inbound" 或 "outbound"。');
+  }
+  const enabled = optionalBoolean(body, "enabled");
+  if (!deps.controller) {
+    throw new HttpError(503, "world_controller_unavailable", "World 实时控制器未就绪，无法从本地目录同步过滤器。");
+  }
+  const result = await deps.controller.syncFilterRulesFromDir(dirPath, {
+    ...(scopeKey ? { scopeKey } : {}),
+    ...(rawDirection ? { direction: rawDirection } : {}),
+    ...(enabled !== undefined ? { enabled } : {}),
+  });
+  if (!result.ok) {
+    const summary = result.errors.map((e) => `${e.stage}: ${e.message}`).join("; ");
+    return c.json(
+      {
+        ...result,
+        ok: false,
+        error: {
+          code: "filter_sync_validation_failed",
+          message: summary || "本地目录过滤器校验未通过。",
+        },
+      },
+      422,
+    );
+  }
+  return c.json({ ...result }, 200);
+}
+
+async function handleTestFilterRule(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+  if (!name) throw badRequest("name 不能为空。");
+  const body = await readOptionalJson(c);
+  const eventId = optionalString(body, "eventId", { maxLen: 200 })?.trim() || undefined;
+  const scopeKey = optionalString(body, "scopeKey", { maxLen: 240 })?.trim() || undefined;
+  const rawSample = (body as { sample?: unknown }).sample;
+  if (rawSample !== undefined && (rawSample === null || typeof rawSample !== "object" || Array.isArray(rawSample))) {
+    throw badRequest("sample 必须为 JSON 对象。");
+  }
+  if (!deps.controller) {
+    throw new HttpError(503, "world_controller_unavailable", "World 实时控制器未就绪，无法执行过滤器试运行。");
+  }
+  try {
+    const result = await deps.controller.testFilterRule(name, {
+      ...(eventId ? { eventId } : {}),
+      ...(scopeKey ? { scopeKey } : {}),
+      ...(rawSample ? { sample: rawSample as Record<string, unknown> } : {}),
+    });
+    return c.json({ ok: result.ok, result }, 200);
+  } catch (err) {
+    rethrowControllerError(err);
+  }
+}
+
+function handleListFilterRevisions(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+  if (!name) throw badRequest("name 不能为空。");
+  const limitRaw = c.req.query("limit");
+  let limit = 30;
+  if (limitRaw !== undefined && limitRaw !== "") {
+    const parsed = Number(limitRaw);
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1) {
+      throw badRequest("limit 必须为正整数。");
+    }
+    limit = Math.min(200, parsed);
+  }
+  const revisions = deps.controller
+    ? deps.controller.listFilterRevisions(name, limit)
+    : deps.worldState.listFilterRevisions(name, limit);
+  return c.json({ ruleName: name, revisions }, 200);
+}
+
+async function handleRollbackFilterRevision(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+  if (!name) throw badRequest("name 不能为空。");
+  const body = await readJson(c);
+  const rawRevision = (body as { revision?: unknown }).revision;
+  if (typeof rawRevision !== "number" || !Number.isInteger(rawRevision) || rawRevision < 1) {
+    throw badRequest("revision 必须为正整数。");
+  }
+  if (!deps.controller) {
+    throw new HttpError(503, "world_controller_unavailable", "World 实时控制器未就绪，无法回滚过滤器版本。");
+  }
+  try {
+    const result = deps.controller.rollbackFilterRevision(name, rawRevision);
+    if (!result.ok) {
+      const status = result.errorCode === "revision_not_found" ? 404 : 400;
+      return c.json(
+        {
+          ok: false,
+          error: {
+            code: result.errorCode ?? "rollback_failed",
+            message: result.detail ?? "过滤器版本回滚失败。",
+          },
+          result,
+        },
+        status,
+      );
+    }
+    return c.json({ ...result, ok: true, result }, 200);
+  } catch (err) {
+    rethrowControllerError(err);
+  }
+}
+
+function registerFilterLifecycleEndpoints(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
+  app.post("/filters/sync", (c) => handleSyncFilterDir(c, deps));
+  app.post("/filters/:name/test", (c) => handleTestFilterRule(c, deps));
+  app.get("/filters/:name/revisions", (c) => handleListFilterRevisions(c, deps));
+  app.post("/filters/:name/rollback", (c) => handleRollbackFilterRevision(c, deps));
+  app.delete("/filters/:name", (c) => {
+    const name = safeDecodeParam(c.req.param("name")).trim();
+    if (!name) throw badRequest("name 不能为空。");
+    const deleted = deps.controller
+      ? deps.controller.deletePersistedFilter(name)
+      : deps.worldState.deleteInboundFilter(name);
+    return c.json({ deleted, name }, 200);
+  });
 }
 
 /** Registers `/filters/*` endpoints on the World Hono sub-app. */
@@ -161,14 +289,7 @@ export function registerFilterEndpoints(app: Hono<AppEnv>, deps: WorldRouteDeps)
     return c.json({ ok: true, filter, scriptPath: materialized.scriptPath }, 201);
   });
 
-  app.delete("/filters/:name", (c) => {
-    const name = safeDecodeParam(c.req.param("name")).trim();
-    if (!name) throw badRequest("name 不能为空。");
-    const deleted = deps.controller
-      ? deps.controller.deletePersistedFilter(name)
-      : deps.worldState.deleteInboundFilter(name);
-    return c.json({ deleted, name }, 200);
-  });
+  registerFilterLifecycleEndpoints(app, deps);
 }
 
 async function queryScopeMessages(c: Context<AppEnv>, deps: WorldRouteDeps, scopeKey: string) {
@@ -287,6 +408,22 @@ export function registerScopeHistoryEndpoints(app: Hono<AppEnv>, deps: WorldRout
     }
     const deleted = deps.worldState.deleteCursor(consumer, scopeKey);
     return c.json({ deleted, consumer, scopeKey });
+  });
+
+  app.get("/watermarks", (c) => {
+    const accountName = c.req.query("accountName")?.trim() || undefined;
+    const rawPlatform = c.req.query("platform")?.trim() || undefined;
+    if (rawPlatform !== undefined && !isWorldPlatform(rawPlatform)) {
+      throw badRequest("platform 必须为 qq、feishu、telegram、discord、wechat 或 github 之一。");
+    }
+    const filter = {
+      ...(accountName ? { accountName } : {}),
+      ...(rawPlatform ? { platform: rawPlatform } : {}),
+    };
+    const watermarks = deps.controller
+      ? deps.controller.listTransportWatermarks(filter)
+      : deps.worldState.listTransportWatermarks(filter);
+    return c.json({ watermarks }, 200);
   });
 
   app.post("/scopes/:scopeKey/split-independent", async (c) => {

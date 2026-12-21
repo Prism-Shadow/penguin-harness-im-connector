@@ -179,7 +179,8 @@ export function WorldWorkspacePanel({
   const pendingQuestions = (ws.overview?.questions ?? []).filter((q) => q.status === "pending");
 
   return (
-    <div className="space-y-2.5 p-2.5">
+    <div className="h-full min-h-0 flex-1 overflow-y-auto p-2.5">
+      <div className="space-y-2.5 pb-6">
       <WorldWorkspaceHeader
         overview={ws.overview}
         selectedScopeKey={ws.selectedScopeKey}
@@ -249,6 +250,7 @@ export function WorldWorkspacePanel({
         onClose={() => ws.setApprovalOpen(false)}
         onResolve={ws.handleResolveApproval}
       />
+      </div>
     </div>
   );
 }
