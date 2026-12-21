@@ -375,14 +375,18 @@ export class DiscordGatewayClient {
   private async deferInteractionImmediate(
     interactionId: string,
     interactionToken: string,
+    interactionType?: unknown,
   ): Promise<void> {
+    // MESSAGE_COMPONENT (type=3, buttons) should use DEFERRED_UPDATE_MESSAGE (6) so Discord
+    // does not spawn an orphaned "thinking..." reply bubble when we edit the card in place.
+    const callbackType = interactionType === 3 ? 6 : 5;
     try {
       await fetch(
         `${this.host.apiBaseUrl}/interactions/${encodeURIComponent(interactionId)}/${encodeURIComponent(interactionToken)}/callback`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ type: 5 }), // DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE
+          body: JSON.stringify({ type: callbackType }),
           signal: AbortSignal.timeout(INTERACTION_ACK_TIMEOUT_MS),
         },
       );
@@ -646,7 +650,7 @@ export class DiscordGatewayClient {
     const interactionAppId = rawAppId || (this.host.getApplicationId() ?? this.host.getSelfId() ?? this.host.botId);
     if (rawAppId) this.host.setApplicationId(rawAppId);
     if (interactionId && interactionToken) {
-      await this.deferInteractionImmediate(interactionId, interactionToken);
+      await this.deferInteractionImmediate(interactionId, interactionToken, d.type);
     }
 
     const guildIdHint = d.guild_id != null ? String(d.guild_id) : undefined;
