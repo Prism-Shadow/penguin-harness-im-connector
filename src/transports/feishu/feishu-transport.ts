@@ -40,6 +40,10 @@ import {
   type FeishuApiJsonResponse,
 } from "./feishu-api.js";
 import {
+  FeishuInboundEnricher,
+  resolveInboundFeishuAttachments,
+} from "./feishu-enrichment.js";
+import {
   FEISHU_FRAME_METHOD_CONTROL,
   FEISHU_FRAME_METHOD_DATA,
   FeishuChunkAssembler,
@@ -55,11 +59,11 @@ import {
 } from "./feishu-proto.js";
 
 export * from "./feishu-api.js";
+export * from "./feishu-enrichment.js";
 export * from "./feishu-proto.js";
 
 const CALL_TIMEOUT_MS = 15_000;
 const TOKEN_REFRESH_MARGIN_SEC = 60;
-const MAX_CHAT_NAME_CACHE = 2_000;
 
 function firstNonEmpty(...values: unknown[]): string | undefined {
   for (const val of values) {
@@ -92,8 +96,6 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
   private pingSeq = 0n;
 
   private readonly chunkAssembler = new FeishuChunkAssembler();
-  private readonly chatNameCache = new Map<string, string>();
-  private readonly chatNameInFlight = new Map<string, Promise<string | null>>();
 
   private ws: WebSocket | null = null;
   private stopped = true;
@@ -103,6 +105,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
 
   private status: WorldTransportStatusInfo;
   private readonly apiHost: FeishuApiHost;
+  private readonly enricher: FeishuInboundEnricher;
 
   constructor(private readonly opts: WorldTransportOptions) {
     this.botId = opts.botId;
@@ -134,6 +137,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
       getTenantAccessToken: (forceRefresh) => this.getTenantAccessToken(forceRefresh),
       apiJson: (method, pathStr, body) => this.apiJson(method, pathStr, body),
     };
+    this.enricher = new FeishuInboundEnricher(this.apiHost);
   }
 
   getStatus(): WorldTransportStatusInfo {
@@ -199,7 +203,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
   }
 
   private async apiJson<T = Record<string, unknown>>(
-    method: "GET" | "POST" | "PATCH",
+    method: "GET" | "POST" | "PATCH" | "DELETE",
     pathStr: string,
     body?: Record<string, unknown>,
     retried = false,
@@ -272,43 +276,6 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     this.resolvedGatewayUrl = wsUrl;
     this.setStatus({ gatewayUrl: wsUrl });
     return wsUrl;
-  }
-
-  private cacheGroupName(chatId: string, name: string): void {
-    if (this.chatNameCache.size >= MAX_CHAT_NAME_CACHE) {
-      const oldest = this.chatNameCache.keys().next().value;
-      if (oldest !== undefined) this.chatNameCache.delete(oldest);
-    }
-    this.chatNameCache.set(chatId, name);
-  }
-
-  private async resolveGroupName(chatId: string): Promise<string | null> {
-    if (!chatId) return null;
-    const cached = this.chatNameCache.get(chatId);
-    if (cached !== undefined) return cached;
-    let inFlight = this.chatNameInFlight.get(chatId);
-    if (!inFlight) {
-      inFlight = (async () => {
-        try {
-          const res = await this.apiJson<{ name?: string }>(
-            "GET",
-            `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`,
-          );
-          const name = typeof res.data?.name === "string" ? res.data.name.trim() : "";
-          if (res.ok && name) {
-            this.cacheGroupName(chatId, name);
-            return name;
-          }
-          return null;
-        } catch {
-          return null;
-        }
-      })().finally(() => {
-        this.chatNameInFlight.delete(chatId);
-      });
-      this.chatNameInFlight.set(chatId, inFlight);
-    }
-    return inFlight;
   }
 
   async probe(): Promise<WorldTransportProbeResult> {
@@ -527,40 +494,6 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     }, delayMs);
   }
 
-  private async resolveInboundAttachment(
-    message: Record<string, unknown>,
-    messageId: string,
-    messageType: string,
-    scopeKey: string,
-  ): Promise<WorldHistoryAttachment | null> {
-    if ((messageType !== "image" && messageType !== "file") || !messageId) return null;
-    let parsedContent: Record<string, unknown> = {};
-    if (typeof message.content === "string") {
-      try {
-        const p: unknown = JSON.parse(message.content);
-        if (isRecord(p)) parsedContent = p;
-      } catch {
-        // ignore
-      }
-    }
-    const key =
-      messageType === "image"
-        ? firstNonEmpty(parsedContent.image_key)
-        : firstNonEmpty(parsedContent.file_key);
-    if (!key) return null;
-    const retain = this.opts.mediaStager?.shouldRetainScopeMedia(scopeKey) ?? true;
-    const fileName =
-      firstNonEmpty(parsedContent.file_name) ??
-      (messageType === "image" ? `${key}.png` : `${key}.bin`);
-    return this.downloadAttachment({
-      scopeKey,
-      mediaId: `${messageId}:${key}`,
-      fileName,
-      kind: messageType === "image" ? "image" : "file",
-      retain,
-    }).catch(() => null);
-  }
-
   private applyPongPayload(socket: WebSocket, payload: Uint8Array | undefined): void {
     if (!payload || payload.length === 0) return;
     try {
@@ -706,7 +639,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     });
     const chatName =
       built.openChatId && built.chatKind === "group"
-        ? await this.resolveGroupName(built.openChatId)
+        ? await this.enricher.resolveGroupName(built.openChatId)
         : null;
 
     await this.opts.callbacks.onInbound({
@@ -727,9 +660,11 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     const chatType = typeof message.chat_type === "string" ? message.chat_type : "group";
     const chatKind: WorldChatKind = chatType === "p2p" ? "private" : "group";
     const chatId = firstNonEmpty(message.chat_id) ?? "fs_chat";
-    const topicId =
-      chatKind === "group" ? firstNonEmpty(message.thread_id, message.root_id) : undefined;
+    const rootId = firstNonEmpty(message.root_id);
+    const threadId = firstNonEmpty(message.thread_id);
+    const topicId = chatKind === "group" ? (threadId ?? rootId) : undefined;
     const messageId = typeof message.message_id === "string" ? message.message_id : "";
+    const parentId = firstNonEmpty(message.parent_id);
     const messageType = typeof message.message_type === "string" ? message.message_type : "text";
     const scopeKey = topicId
       ? `feishu/${this.botId}/${chatKind}/${chatId}/topic/${topicId}`
@@ -737,21 +672,64 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
 
     let chatName = firstNonEmpty(message.chat_name);
     if (chatName && chatKind === "group") {
-      this.cacheGroupName(chatId, chatName);
+      this.enricher.cacheGroupName(chatId, chatName);
     } else if (chatKind === "group") {
-      chatName = (await this.resolveGroupName(chatId)) ?? undefined;
+      chatName = (await this.enricher.resolveGroupName(chatId)) ?? undefined;
     }
 
-    const staged = await this.resolveInboundAttachment(message, messageId, messageType, scopeKey);
-    const attachments = staged ? [staged] : [];
-    const enrichedMessage = chatName ? { ...message, chat_name: chatName } : message;
-    const enrichedEvent = chatName ? { ...event, message: enrichedMessage } : event;
+    const sender = isRecord(event.sender) ? event.sender : null;
+    const senderIdObj = sender && isRecord(sender.sender_id) ? sender.sender_id : null;
+    const senderOpenId = firstNonEmpty(senderIdObj?.open_id);
+    const needsSenderName =
+      chatKind === "group" && sender !== null && !firstNonEmpty(sender.name) && Boolean(senderOpenId);
+    const topicRootMsgId = topicId
+      ? (rootId ?? (threadId?.startsWith("om_") ? threadId : undefined))
+      : undefined;
+    const inlineTopicTitle =
+      topicId && !topicRootMsgId
+        ? this.enricher.extractTopicTitleFromContent(message.content, messageType)
+        : null;
+    const groupChatId = chatKind === "group" ? chatId : undefined;
+
+    const [attachments, memberName, quotedMessage, resolvedTopicLabel, mergeForwardText] = await Promise.all([
+      resolveInboundFeishuAttachments(
+        this.apiHost,
+        this.opts.mediaStager,
+        message,
+        messageId,
+        messageType,
+        scopeKey,
+      ),
+      needsSenderName ? this.enricher.resolveMemberName(chatId, senderOpenId!) : Promise.resolve(null),
+      parentId && parentId !== messageId
+        ? this.enricher.resolveQuotedMessage(parentId, groupChatId)
+        : Promise.resolve(null),
+      topicRootMsgId ? this.enricher.resolveTopicTitle(topicRootMsgId) : Promise.resolve(null),
+      messageType === "merge_forward" && messageId
+        ? this.enricher.expandMergeForwardMessage(messageId, groupChatId)
+        : Promise.resolve(null),
+    ]);
+    const topicLabel = resolvedTopicLabel ?? inlineTopicTitle;
+
+    const enrichedMessage: Record<string, unknown> = {
+      ...message,
+      ...(chatName ? { chat_name: chatName } : {}),
+      ...(quotedMessage ? { _world_quoted_message: quotedMessage } : {}),
+      ...(topicLabel ? { _world_topic_label: topicLabel } : {}),
+      ...(mergeForwardText ? { _world_merge_forward_text: mergeForwardText } : {}),
+    };
+    const enrichedEvent: Record<string, unknown> = {
+      ...event,
+      message: enrichedMessage,
+      ...(memberName && sender ? { sender: { ...sender, name: memberName } } : {}),
+    };
 
     await this.opts.callbacks.onInbound({
       platform: "feishu",
       botId: this.botId,
       scopeKey,
       ...(chatName ? { chatLabel: chatName } : {}),
+      ...(quotedMessage ? { quotedMessage } : {}),
       frame: {
         header: {
           ...header,

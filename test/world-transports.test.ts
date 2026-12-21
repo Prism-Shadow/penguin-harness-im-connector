@@ -40,11 +40,15 @@ import {
   TelegramWorldTransport,
   WeChatWorldTransport,
   WorldTransportSupervisor,
+  buildFeishuCardActionPayload,
   buildFeishuDataAckFrame,
   buildFeishuInteractiveCard,
   buildFeishuPingFrame,
   decodeFeishuFrame,
   encodeFeishuFrame,
+  extractFeishuHistoryText,
+  extractPostImageKeys,
+  fitMergeForwardBudget,
   getFrameHeader,
   mapFeishuEmojiType,
   normalizeDiscordEmojiForUrl,
@@ -397,7 +401,7 @@ describe("World 5-Platform Live Transports & Supervisor", () => {
     );
   });
 
-  it("3. Discord automatic <3s immediate Interaction ACK (type: 5) verified on mock gateway", async () => {
+  it("3. Discord automatic <3s immediate MESSAGE_COMPONENT Interaction ACK (type: 6) verified on mock gateway", async () => {
     await supervisor.startTransport("discord", "dc-bot", {
       credentials: mock.creds.discord,
       endpoints: { apiBaseUrl: mock.apiBaseUrl("discord"), reconnectBaseMs: 50 },
@@ -419,7 +423,7 @@ describe("World 5-Platform Live Transports & Supervisor", () => {
     const ack = mock.discordInteractionAcks[0]!;
     expect(ack.interactionId).toBe("9988776655");
     expect(ack.token).toBe("interaction_ephemeral_tok_abc");
-    expect(ack.body).toEqual({ type: 5 });
+    expect(ack.body).toEqual({ type: 6 });
     expect(ack.receivedAtMs - pushedAt).toBeLessThan(3_000);
 
     await waitFor(() =>
@@ -2767,6 +2771,623 @@ describe("World 5-Platform Live Transports & Supervisor", () => {
             r.path === `/open-apis/im/v1/messages/${askRes.delivery.messageId}` &&
             String(r.body?.content ?? "").includes("正式环境"),
         ),
+      ).toBe(true);
+    } finally {
+      await fsTransport.stop();
+      (activeSocket as Socket | null)?.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("17. Feishu Round 25: delete/members actions, open_id proactive DM, live_edit buttons, wstop: card preservation, and inbound enrichment (quote/cache/403, member names, topic title, post multi-image, audio, merge_forward)", async () => {
+    const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    const encodeServerTextWs = (jsonText: string): Buffer => {
+      const buf = Buffer.from(jsonText, "utf8");
+      if (buf.length < 126) {
+        return Buffer.concat([Buffer.from([0x81, buf.length]), buf]);
+      }
+      const hdr = Buffer.alloc(4);
+      hdr[0] = 0x81;
+      hdr[1] = 126;
+      hdr.writeUInt16BE(buf.length, 2);
+      return Buffer.concat([hdr, buf]);
+    };
+
+    const imgBytesA = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01, 0x02, 0x03, 0x04]);
+    const imgBytesB = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x05, 0x06, 0x07, 0x08]);
+    const audioBytes = Buffer.from("OggS-mock-opus-voice-bytes");
+
+    const restCalls: Array<{
+      method: string;
+      path: string;
+      query: string;
+      body: Record<string, unknown> | null;
+    }> = [];
+    const msgFetchCounts = new Map<string, number>();
+    const memberFetchCounts = new Map<string, number>();
+    let activeSocket: Socket | null = null;
+    let wsPort = 0;
+
+    const server = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      const raw = Buffer.concat(chunks).toString("utf8");
+      let body: Record<string, unknown> | null = null;
+      try {
+        body = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+      } catch {
+        body = null;
+      }
+      const parsedUrl = new URL(req.url ?? "/", `http://127.0.0.1:${wsPort}`);
+      const reqPath = parsedUrl.pathname;
+      const reqQuery = parsedUrl.search;
+      restCalls.push({ method: req.method ?? "GET", path: reqPath, query: reqQuery, body });
+
+      const replyJson = (status: number, data: unknown) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(data));
+      };
+
+      if (req.method === "POST" && reqPath === "/open-apis/auth/v3/tenant_access_token/internal") {
+        replyJson(200, { code: 0, msg: "ok", tenant_access_token: "t-r25-tok", expire: 7200 });
+        return;
+      }
+      if (req.method === "GET" && reqPath === "/open-apis/bot/v3/info") {
+        replyJson(200, { code: 0, msg: "ok", bot: { app_name: "Penguin R25", open_id: "ou_bot_r25" } });
+        return;
+      }
+      if (req.method === "POST" && reqPath === "/callback/ws/endpoint") {
+        replyJson(200, { code: 0, data: { URL: `ws://127.0.0.1:${wsPort}/ws/json` } });
+        return;
+      }
+      if (req.method === "GET" && reqPath === "/open-apis/im/v1/chats/oc_r25_grp") {
+        replyJson(200, { code: 0, data: { name: "R25 飞书增强测试群" } });
+        return;
+      }
+      const membersMatch = /^\/open-apis\/im\/v1\/chats\/([^/]+)\/members$/.exec(reqPath);
+      if (req.method === "GET" && membersMatch) {
+        const cid = decodeURIComponent(membersMatch[1]!);
+        memberFetchCounts.set(cid, (memberFetchCounts.get(cid) ?? 0) + 1);
+        if (cid === "oc_r25_forbidden") {
+          replyJson(403, { code: 99991672, msg: "no im:chat:readonly permission" });
+          return;
+        }
+        replyJson(200, {
+          code: 0,
+          data: {
+            items: [
+              { member_id: "ou_alice", name: "张爱丽" },
+              { member_id: "ou_bob", name: "李明" },
+            ],
+            has_more: false,
+          },
+        });
+        return;
+      }
+      const resMatch = /^\/open-apis\/im\/v1\/messages\/([^/]+)\/resources\/([^/]+)$/.exec(reqPath);
+      if (req.method === "GET" && resMatch) {
+        const key = decodeURIComponent(resMatch[2]!);
+        const type = parsedUrl.searchParams.get("type");
+        if (key === "img_post_1" && type === "image") {
+          res.writeHead(200, { "content-type": "image/png" });
+          res.end(imgBytesA);
+          return;
+        }
+        if (key === "img_post_2" && type === "image") {
+          res.writeHead(200, { "content-type": "image/png" });
+          res.end(imgBytesB);
+          return;
+        }
+        if (key === "file_audio_1" && type === "file") {
+          res.writeHead(200, { "content-type": "audio/ogg" });
+          res.end(audioBytes);
+          return;
+        }
+        replyJson(404, { code: 234001, msg: "resource not found" });
+        return;
+      }
+      const singleMsgMatch = /^\/open-apis\/im\/v1\/messages\/([^/]+)$/.exec(reqPath);
+      if (req.method === "GET" && singleMsgMatch) {
+        const mid = decodeURIComponent(singleMsgMatch[1]!);
+        msgFetchCounts.set(mid, (msgFetchCounts.get(mid) ?? 0) + 1);
+        if (mid === "om_parent_403") {
+          replyJson(403, { code: 230027, msg: "lack permission to read parent message" });
+          return;
+        }
+        if (mid === "om_parent_1") {
+          replyJson(200, {
+            code: 0,
+            data: {
+              items: [
+                {
+                  message_id: "om_parent_1",
+                  msg_type: "text",
+                  create_time: "1700000010000",
+                  sender: { id: "ou_alice", sender_type: "user" },
+                  body: { content: JSON.stringify({ text: "昨天讨论的数据库索引方案在这里" }) },
+                },
+              ],
+            },
+          });
+          return;
+        }
+        if (mid === "om_root_topic_1") {
+          replyJson(200, {
+            code: 0,
+            data: {
+              items: [
+                {
+                  message_id: "om_root_topic_1",
+                  msg_type: "text",
+                  create_time: "1700000005000",
+                  sender: { id: "ou_bob", sender_type: "user" },
+                  body: {
+                    content: JSON.stringify({
+                      text: "@_user_1 关于飞书长连接与多模态富文本支持以及合并转发解析方案评审讨论\n第二行内容忽略",
+                    }),
+                  },
+                },
+              ],
+            },
+          });
+          return;
+        }
+        if (mid === "om_mf_1") {
+          replyJson(200, {
+            code: 0,
+            data: {
+              items: [
+                {
+                  message_id: "om_mf_1",
+                  msg_type: "merge_forward",
+                  create_time: "1700000050000",
+                  sender: { id: "ou_alice", sender_type: "user" },
+                  body: { content: "Merged and Forwarded Message" },
+                },
+                {
+                  message_id: "om_mf_child_2",
+                  msg_type: "text",
+                  create_time: "1700000020000",
+                  sender: { id: "ou_bob", sender_type: "user" },
+                  body: { content: JSON.stringify({ text: "收到，下午三点压测" }) },
+                },
+                {
+                  message_id: "om_mf_child_1",
+                  msg_type: "text",
+                  create_time: "1700000010000",
+                  sender: { id: "ou_alice", sender_type: "user" },
+                  body: { content: JSON.stringify({ text: "请看新的接口延迟监控图" }) },
+                },
+              ],
+            },
+          });
+          return;
+        }
+        replyJson(404, { code: 230011, msg: "message not found" });
+        return;
+      }
+      if (req.method === "DELETE" && singleMsgMatch) {
+        const mid = decodeURIComponent(singleMsgMatch[1]!);
+        if (mid === "om_del_fail") {
+          replyJson(403, { code: 230018, msg: "no recall permission" });
+          return;
+        }
+        replyJson(200, { code: 0, data: {} });
+        return;
+      }
+      if (req.method === "PATCH" && singleMsgMatch) {
+        replyJson(200, { code: 0, data: { updated: true } });
+        return;
+      }
+      if (req.method === "POST" && reqPath === "/open-apis/im/v1/messages") {
+        replyJson(200, { code: 0, data: { message_id: `om_sent_${restCalls.length}` } });
+        return;
+      }
+      replyJson(404, { code: 404, msg: "not_found" });
+    });
+
+    server.on("upgrade", (req, rawSock) => {
+      const sock = rawSock as Socket;
+      const key = String(req.headers["sec-websocket-key"] ?? "");
+      const accept = createHash("sha1").update(key + WS_GUID).digest("base64");
+      sock.write(
+        [
+          "HTTP/1.1 101 Switching Protocols",
+          "Upgrade: websocket",
+          "Connection: Upgrade",
+          `Sec-WebSocket-Accept: ${accept}`,
+          "",
+          "",
+        ].join("\r\n"),
+      );
+      activeSocket = sock;
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    wsPort = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${wsPort}`;
+
+    const r25Inbound: WorldTransportInboundPayload[] = [];
+    const stagedDir = path.join(tmpDir, "r25-media");
+    await fsp.mkdir(stagedDir, { recursive: true });
+    let stageSeq = 0;
+
+    const fsTransport = new FeishuWorldTransport({
+      botId: "cli_r25_bot",
+      credentials: { appId: "cli_r25_bot", appSecret: "fs_r25_secret_xyz" },
+      endpoints: { apiBaseUrl: baseUrl, reconnectBaseMs: 50 },
+      mediaStager: {
+        shouldRetainScopeMedia: () => true,
+        stageInboundMedia: async (input) => {
+          const outPath = path.join(stagedDir, `${++stageSeq}_${input.fileName ?? "bin"}`);
+          await fsp.writeFile(outPath, input.data);
+          return {
+            kind: input.kind,
+            label: input.fileName ?? "file",
+            fileName: input.fileName,
+            mimeType: input.mimeType,
+            sizeBytes: input.data.length,
+            localPath: outPath,
+            mediaId: input.mediaId,
+          };
+        },
+      },
+      callbacks: {
+        onInbound: (payload) => {
+          r25Inbound.push(payload);
+        },
+      },
+    });
+
+    await fsTransport.start();
+    try {
+      await waitFor(() => fsTransport.getStatus().state === "connected" && activeSocket !== null);
+
+      // 1) open_id proactive DM vs chat_id group send
+      const dmOpenIdRes = await fsTransport.sendMessage({
+        scopeKey: "feishu/cli_r25_bot/private/ou_alice",
+        chatKind: "private",
+        chatId: "ou_alice",
+        text: "你好，主动私聊",
+        mode: "send",
+      });
+      expect(dmOpenIdRes.ok).toBe(true);
+      const dmCall = restCalls.find(
+        (c) => c.method === "POST" && c.path === "/open-apis/im/v1/messages" && c.body?.receive_id === "ou_alice",
+      );
+      expect(dmCall?.query).toBe("?receive_id_type=open_id");
+
+      const grpSendRes = await fsTransport.sendMessage({
+        scopeKey: "feishu/cli_r25_bot/group/oc_r25_grp",
+        chatKind: "group",
+        chatId: "oc_r25_grp",
+        text: "群聊主动消息",
+        mode: "send",
+      });
+      expect(grpSendRes.ok).toBe(true);
+      const grpCall = restCalls.find(
+        (c) => c.method === "POST" && c.path === "/open-apis/im/v1/messages" && c.body?.receive_id === "oc_r25_grp",
+      );
+      expect(grpCall?.query).toBe("?receive_id_type=chat_id");
+
+      // 2) feishu.message.delete success & error
+      const delOk = await fsTransport.callAction({
+        scopeKey: "feishu/cli_r25_bot/group/oc_r25_grp",
+        chatId: "oc_r25_grp",
+        chatKind: "group",
+        action: "feishu.message.delete",
+        args: { messageId: "om_del_1" },
+      });
+      expect(delOk.ok).toBe(true);
+      expect(delOk.result).toMatchObject({ messageId: "om_del_1", deleted: true });
+      expect(restCalls.some((c) => c.method === "DELETE" && c.path === "/open-apis/im/v1/messages/om_del_1")).toBe(true);
+
+      const delFail = await fsTransport.callAction({
+        scopeKey: "feishu/cli_r25_bot/group/oc_r25_grp",
+        chatId: "oc_r25_grp",
+        chatKind: "group",
+        action: "feishu.message.delete",
+        args: { messageId: "om_del_fail" },
+      });
+      expect(delFail.ok).toBe(false);
+      expect(delFail.errorCode).toBe("feishu_delete_230018");
+
+      // 3) feishu.chat.members action (including pageSize clamping to 100)
+      const memAction = await fsTransport.callAction({
+        scopeKey: "feishu/cli_r25_bot/group/oc_r25_grp",
+        chatId: "oc_r25_grp",
+        chatKind: "group",
+        action: "feishu.chat.members",
+        args: { pageSize: 500 },
+      });
+      expect(memAction.ok).toBe(true);
+      expect(memAction.result).toEqual({
+        chatId: "oc_r25_grp",
+        members: [
+          { openId: "ou_alice", name: "张爱丽" },
+          { openId: "ou_bob", name: "李明" },
+        ],
+        hasMore: false,
+      });
+      expect(
+        restCalls.some(
+          (c) =>
+            c.method === "GET" &&
+            c.path === "/open-apis/im/v1/chats/oc_r25_grp/members" &&
+            c.query === "?member_id_type=open_id&page_size=100",
+        ),
+      ).toBe(true);
+
+      // 4) feishu.card.update preserves Stop button during live_edit & strips it on clearButtons: true
+      const liveKeep = await fsTransport.callAction({
+        scopeKey: "feishu/cli_r25_bot/group/oc_r25_grp",
+        chatId: "oc_r25_grp",
+        chatKind: "group",
+        action: "feishu.card.update",
+        args: {
+          messageId: "om_live_1",
+          text: "正在思考中…",
+          buttons: [[{ label: "⏹ 停止", callbackData: "wstop:sess_r25", style: "danger" }]],
+        },
+      });
+      expect(liveKeep.ok).toBe(true);
+      const keepPatch = restCalls.find((c) => c.method === "PATCH" && c.path === "/open-apis/im/v1/messages/om_live_1");
+      const keepCard = JSON.parse(String(keepPatch?.body?.content ?? "{}")) as {
+        elements?: Array<{ tag: string; actions?: Array<{ value: Record<string, unknown> }> }>;
+      };
+      expect(keepCard.elements?.some((e) => e.tag === "action")).toBe(true);
+      expect(keepCard.elements?.find((e) => e.tag === "action")?.actions?.[0]?.value).toMatchObject({
+        callbackData: "wstop:sess_r25",
+        kind: "stop",
+        scopeKey: "feishu/cli_r25_bot/group/oc_r25_grp",
+        chatKind: "group",
+      });
+
+      const liveClear = await fsTransport.callAction({
+        scopeKey: "feishu/cli_r25_bot/group/oc_r25_grp",
+        chatId: "oc_r25_grp",
+        chatKind: "group",
+        action: "feishu.card.update",
+        args: {
+          messageId: "om_live_2",
+          text: "最终完成回复",
+          clearButtons: true,
+          buttons: [[{ label: "⏹ 停止", callbackData: "wstop:sess_r25", style: "danger" }]],
+        },
+      });
+      expect(liveClear.ok).toBe(true);
+      const clearPatch = restCalls.find((c) => c.method === "PATCH" && c.path === "/open-apis/im/v1/messages/om_live_2");
+      const clearCard = JSON.parse(String(clearPatch?.body?.content ?? "{}")) as {
+        schema?: string;
+        elements?: unknown[];
+      };
+      expect(clearCard.schema).toBe("2.0");
+      expect(clearCard.elements).toBeUndefined();
+
+      // 5) buildFeishuCardActionPayload preserves wstop: callback metadata
+      const stopBuilt = buildFeishuCardActionPayload({
+        botId: "cli_r25_bot",
+        appId: "cli_r25_bot",
+        header: { event_id: "ev_stop_1" },
+        event: {
+          operator: { open_id: "ou_alice" },
+          context: { open_chat_id: "oc_r25_grp", open_message_id: "om_live_1" },
+          action: {
+            tag: "button",
+            value: {
+              callbackData: "wstop:sess_r25",
+              scopeKey: "feishu/cli_r25_bot/group/oc_r25_grp",
+              chatKind: "group",
+            },
+          },
+        },
+      });
+      expect(stopBuilt.scopeKey).toBe("feishu/cli_r25_bot/group/oc_r25_grp");
+      expect(stopBuilt.openChatId).toBe("oc_r25_grp");
+      expect(stopBuilt.openMessageId).toBe("om_live_1");
+      expect(stopBuilt.callbackData).toBe("wstop:sess_r25");
+      expect(stopBuilt.chatKind).toBe("group");
+      const stopVal = ((stopBuilt.frame.event as Record<string, unknown>).action as Record<string, unknown>)
+        .value as Record<string, unknown>;
+      expect(stopVal).toMatchObject({
+        callbackData: "wstop:sess_r25",
+        kind: "stop",
+        stopToken: "sess_r25",
+        scopeKey: "feishu/cli_r25_bot/group/oc_r25_grp",
+        openMessageId: "om_live_1",
+        openChatId: "oc_r25_grp",
+      });
+
+      // 6) Inbound enrichment: quoted message + member name + topic title
+      const pushJsonEvent = (evId: string, event: Record<string, unknown>) => {
+        activeSocket!.write(
+          encodeServerTextWs(
+            JSON.stringify({
+              header: { event_id: evId, event_type: "im.message.receive_v1", app_id: "cli_r25_bot" },
+              event,
+            }),
+          ),
+        );
+      };
+
+      pushJsonEvent("ev_r25_1", {
+        sender: { sender_type: "user", sender_id: { open_id: "ou_bob" } },
+        message: {
+          message_id: "om_in_q1",
+          parent_id: "om_parent_1",
+          root_id: "om_root_topic_1",
+          thread_id: "omt_r25_1",
+          chat_id: "oc_r25_grp",
+          chat_type: "group",
+          message_type: "text",
+          content: JSON.stringify({ text: "追问一下这个索引方案" }),
+        },
+      });
+      await waitFor(() => r25Inbound.length >= 1);
+      const evt1 = r25Inbound[0]!.frame.event as Record<string, unknown>;
+      const msg1 = evt1.message as Record<string, unknown>;
+      expect((evt1.sender as Record<string, unknown>).name).toBe("李明");
+      expect(msg1._world_quoted_message).toEqual({
+        id: "om_parent_1",
+        senderName: "张爱丽",
+        text: "昨天讨论的数据库索引方案在这里",
+      });
+      expect(msg1._world_topic_label).toBe("关于飞书长连接与多模态富文本支持以及合并转发解析方案评…");
+      expect(String(msg1._world_topic_label).length).toBeLessThanOrEqual(28);
+      expect(msgFetchCounts.get("om_parent_1")).toBe(1);
+
+      // Second event quoting same parent_id hits LRU cache (0 extra GETs!) + 403 fallback test
+      pushJsonEvent("ev_r25_2", {
+        sender: { sender_type: "user", sender_id: { open_id: "ou_alice" } },
+        message: {
+          message_id: "om_in_q2",
+          parent_id: "om_parent_1",
+          chat_id: "oc_r25_grp",
+          chat_type: "group",
+          message_type: "text",
+          content: JSON.stringify({ text: "再次引用同一条消息" }),
+        },
+      });
+      pushJsonEvent("ev_r25_3", {
+        sender: { sender_type: "user", sender_id: { open_id: "ou_alice" } },
+        message: {
+          message_id: "om_in_q403",
+          parent_id: "om_parent_403",
+          chat_id: "oc_r25_forbidden",
+          chat_type: "group",
+          message_type: "text",
+          content: JSON.stringify({ text: "权限不足时不阻断收消息" }),
+        },
+      });
+      const findByMsgId = (id: string) =>
+        r25Inbound.find(
+          (p) =>
+            ((p.frame.event as Record<string, unknown> | undefined)?.message as Record<string, unknown> | undefined)
+              ?.message_id === id,
+        );
+
+      await waitFor(() => Boolean(findByMsgId("om_in_q2")) && Boolean(findByMsgId("om_in_q403")));
+      expect(msgFetchCounts.get("om_parent_1")).toBe(1);
+      const evt3 = findByMsgId("om_in_q403")!.frame.event as Record<string, unknown>;
+      const msg3 = evt3.message as Record<string, unknown>;
+      expect(msg3._world_quoted_message).toBeUndefined();
+      expect((evt3.sender as Record<string, unknown>).name).toBeUndefined();
+
+      // 7) post multi-image download (2 images staged) & audio download
+      pushJsonEvent("ev_r25_4", {
+        sender: { sender_type: "user", sender_id: { open_id: "ou_alice" } },
+        message: {
+          message_id: "om_post_multi",
+          chat_id: "oc_r25_grp",
+          chat_type: "group",
+          message_type: "post",
+          content: JSON.stringify({
+            zh_cn: {
+              title: "截图对比",
+              content: [
+                [{ tag: "text", text: "前：" }, { tag: "img", image_key: "img_post_1" }],
+                [{ tag: "text", text: "后：" }, { tag: "img", image_key: "img_post_2" }],
+              ],
+            },
+          }),
+        },
+      });
+      pushJsonEvent("ev_r25_5", {
+        sender: { sender_type: "user", sender_id: { open_id: "ou_bob" } },
+        message: {
+          message_id: "om_audio_1",
+          chat_id: "oc_r25_grp",
+          chat_type: "group",
+          message_type: "audio",
+          content: JSON.stringify({ file_key: "file_audio_1", duration: 3500 }),
+        },
+      });
+      await waitFor(() => Boolean(findByMsgId("om_post_multi")) && Boolean(findByMsgId("om_audio_1")));
+
+      const postPayload = findByMsgId("om_post_multi")!;
+      expect(postPayload.attachments?.length).toBe(2);
+      expect(postPayload.attachments?.[0]?.kind).toBe("image");
+      expect(postPayload.attachments?.[1]?.kind).toBe("image");
+      expect(await fsp.readFile(postPayload.attachments![0]!.localPath!)).toEqual(imgBytesA);
+      expect(await fsp.readFile(postPayload.attachments![1]!.localPath!)).toEqual(imgBytesB);
+
+      const audioPayload = findByMsgId("om_audio_1")!;
+      expect(audioPayload.attachments?.length).toBe(1);
+      expect(audioPayload.attachments?.[0]?.kind).toBe("voice");
+      expect(await fsp.readFile(audioPayload.attachments![0]!.localPath!)).toEqual(audioBytes);
+
+      // 8) merge_forward child message expansion (wrapper skipped, chronologically sorted, member names resolved)
+      pushJsonEvent("ev_r25_6", {
+        sender: { sender_type: "user", sender_id: { open_id: "ou_alice" } },
+        message: {
+          message_id: "om_mf_1",
+          chat_id: "oc_r25_grp",
+          chat_type: "group",
+          message_type: "merge_forward",
+          content: "Merged and Forwarded Message",
+        },
+      });
+      await waitFor(() => Boolean(findByMsgId("om_mf_1")));
+      const mfMsg = (findByMsgId("om_mf_1")!.frame.event as Record<string, unknown>).message as Record<string, unknown>;
+      expect(mfMsg._world_merge_forward_text).toBe(
+        "[张爱丽] 请看新的接口延迟监控图\n[李明] 收到，下午三点压测",
+      );
+
+      // 9) Pure helper edge cases: extractFeishuHistoryText (incl. 2D GET-API card rows), extractPostImageKeys cap at 6, fitMergeForwardBudget
+      expect(extractFeishuHistoryText("Merged and Forwarded Message", "merge_forward")).toBe("[合并转发消息]");
+      expect(extractFeishuHistoryText(JSON.stringify({ file_key: "f1" }), "audio")).toBe("[语音]");
+      expect(
+        extractFeishuHistoryText(
+          JSON.stringify({
+            title: null,
+            elements: [[{ tag: "text", text: "核心代号：星河25号" }]],
+          }),
+          "interactive",
+        ),
+      ).toBe("核心代号：星河25号");
+
+      // 9b) New Feishu topic root post (`omt_` thread_id with no root_id) derives topicLabel inline
+      pushJsonEvent("ev_r25_7", {
+        sender: { sender_type: "user", sender_id: { open_id: "ou_alice" } },
+        message: {
+          message_id: "om_new_topic_root_1",
+          chat_id: "oc_r25_grp",
+          chat_type: "group",
+          thread_id: "omt_new_topic_999",
+          message_type: "text",
+          content: JSON.stringify({ text: "R25飞书话题标题实测\n@_user_1 请回复收到" }),
+        },
+      });
+      await waitFor(() => Boolean(findByMsgId("om_new_topic_root_1")));
+      const newTopicRootMsg = (findByMsgId("om_new_topic_root_1")!.frame.event as Record<string, unknown>)
+        .message as Record<string, unknown>;
+      expect(newTopicRootMsg._world_topic_label).toBe("R25飞书话题标题实测");
+      const manyImgs = extractPostImageKeys(
+        JSON.stringify({
+          content: [
+            Array.from({ length: 8 }, (_, idx) => ({ tag: "img", image_key: `img_k_${idx}` })),
+          ],
+        }),
+      );
+      expect(manyImgs).toHaveLength(6);
+
+      const longLines = Array.from({ length: 80 }, (_, idx) => `[成员${idx}] ${"内容".repeat(35)}`);
+      const budgeted = fitMergeForwardBudget(longLines, 3000);
+      expect(budgeted.length).toBeLessThanOrEqual(3000);
+      expect(budgeted).toContain("...已省略 ");
+      expect(budgeted).toContain("[成员0]");
+      expect(budgeted).toContain("[成员79]");
+
+      // 10) Manifest includes new Feishu platform actions
+      const feishuManifest = BUILTIN_PLATFORM_MANIFESTS.feishu!;
+      expect(feishuManifest).toBeDefined();
+      expect(feishuManifest.platformSpecificActions).toContain("feishu.message.delete");
+      expect(feishuManifest.platformSpecificActions).toContain("feishu.chat.members");
+      expect(
+        feishuManifest.setupGuide?.capabilityCatalog?.some((c) => c.key === "feishu.message.delete"),
+      ).toBe(true);
+      expect(
+        feishuManifest.setupGuide?.capabilityCatalog?.some((c) => c.key === "feishu.chat.members"),
       ).toBe(true);
     } finally {
       await fsTransport.stop();

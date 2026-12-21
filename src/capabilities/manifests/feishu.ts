@@ -58,7 +58,11 @@ export const FEISHU_SETUP_GUIDE: WorldPlatformSetupGuide = {
     },
   ],
   friendlyHint: "支持飞书群聊、私聊与话题回复，保存后直接去群里给它发句话即可自动发现该群。",
-  capabilitiesSummary: ["支持长连接免公网", "支持群聊与话题回复", "支持 Markdown 排版与审批卡片"],
+  capabilitiesSummary: [
+    "支持长连接免公网",
+    "支持 live_edit 流式卡片与停止按钮",
+    "支持引用追问、富文本多图与合并转发解析",
+  ],
   capabilityCatalog: [
     {
       key: "receive",
@@ -104,10 +108,24 @@ export const FEISHU_SETUP_GUIDE: WorldPlatformSetupGuide = {
     },
     {
       key: "feishu.card.update",
-      label: "飞书交互卡片与审批",
+      label: "飞书交互卡片与 live_edit 流式进度",
       category: "platform",
-      description: "支持发送结构化 Markdown 卡片并接收按钮审批回调。",
+      description: "支持发送结构化 Markdown 卡片、live_edit 流式进度卡片原地刷新并保留停止按钮，以及审批回调。",
       unlockSteps: "关联 AI 对话后自动启用。",
+    },
+    {
+      key: "feishu.message.delete",
+      label: "撤回机器人消息",
+      category: "platform",
+      description: "支持撤回机器人发出的临时进度卡片或过期消息，保持群聊版面整洁。",
+      unlockSteps: "在飞书开放平台权限管理开通撤回消息权限（im:message:recall）并发布应用版本。",
+    },
+    {
+      key: "feishu.chat.members",
+      label: "查询群成员姓名",
+      category: "platform",
+      description: "拉取飞书群成员名单并解析发言者中文姓名，提升引用追问与合并转发上下文可读性。",
+      unlockSteps: "在飞书开放平台权限管理开通获取群组信息权限（im:chat:readonly）并发布应用版本。",
     },
   ],
   promptExamples: [
@@ -173,10 +191,17 @@ export const FEISHU_PLATFORM_MANIFEST: WorldPlatformManifest = {
   ],
   requiredActions: ["reply"],
   optionalActions: ["send", "history", "media.read"],
-  platformSpecificActions: ["reaction.add", "feishu.card.update"],
+  platformSpecificActions: [
+    "reaction.add",
+    "feishu.card.update",
+    "feishu.message.delete",
+    "feishu.chat.members",
+  ],
   dynamicConditions: {
-    reply: "支持原处话题回复与 Markdown 卡片",
-    send: "支持群内与私聊主动发送",
+    reply: "支持原处话题回复、live_edit 流式卡片、引用追问与合并转发解析",
+    send: "支持群内与私聊（含 open_id）主动发送",
+    "feishu.message.delete": "需开通 im:message:recall 权限以撤回机器人消息",
+    "feishu.chat.members": "需开通 im:chat:readonly 权限以解析群成员姓名",
   },
   setupGuide: FEISHU_SETUP_GUIDE,
 };

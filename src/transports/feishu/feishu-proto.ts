@@ -425,7 +425,7 @@ export async function rawWsDataToBytes(rawData: unknown): Promise<Uint8Array | n
   return null;
 }
 
-/** Enriches a Feishu `card.action.trigger` `action.value` object with parsed approval/question fields. */
+/** Enriches a Feishu `card.action.trigger` `action.value` object with parsed approval/question/stop fields. */
 export function enrichCardActionValue(rawValue: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { ...rawValue };
   const rawCb =
@@ -435,6 +435,9 @@ export function enrichCardActionValue(rawValue: Record<string, unknown>): Record
         ? out.data.trim()
         : "";
   if (!rawCb) return out;
+  if (typeof out.callbackData !== "string" || !out.callbackData.trim()) {
+    out.callbackData = rawCb;
+  }
   const appr = APPROVAL_CB_RE.exec(rawCb);
   if (appr) {
     if (typeof out.approvalId !== "string" || !out.approvalId.trim()) out.approvalId = appr[2]!;
@@ -448,6 +451,14 @@ export function enrichCardActionValue(rawValue: Record<string, unknown>): Record
   if (ask) {
     if (typeof out.questionId !== "string" || !out.questionId.trim()) out.questionId = ask[1]!;
     if (typeof out.optionId !== "string" || !out.optionId.trim()) out.optionId = ask[2]!;
+    return out;
+  }
+  if (rawCb.startsWith("wstop:")) {
+    if (typeof out.kind !== "string" || !out.kind.trim()) out.kind = "stop";
+    const token = rawCb.slice("wstop:".length).trim();
+    if (token && (typeof out.stopToken !== "string" || !out.stopToken.trim())) {
+      out.stopToken = token;
+    }
   }
   return out;
 }
@@ -456,6 +467,8 @@ export interface FeishuCardActionInbound {
   scopeKey: string;
   interactionId?: string;
   openChatId?: string;
+  openMessageId?: string;
+  callbackData?: string;
   chatKind: "private" | "group";
   frame: Record<string, unknown>;
 }
@@ -483,18 +496,37 @@ export function buildFeishuCardActionPayload(args: {
   const enrichedValue = enrichCardActionValue(asObj(action.value));
 
   const openChatId = pick(context.open_chat_id, event.open_chat_id, enrichedValue.chatId);
-  const openMessageId = pick(context.open_message_id, event.open_message_id, enrichedValue.messageId);
+  const openMessageId = pick(
+    context.open_message_id,
+    event.open_message_id,
+    enrichedValue.openMessageId,
+    enrichedValue.messageId,
+  );
   const operatorOpenId = pick(operator.open_id, operator.user_id, event.open_id);
-  const chatKind: "private" | "group" = enrichedValue.chatKind === "private" ? "private" : "group";
+  const rawScopeKey = pick(enrichedValue.scopeKey);
+  const chatKind: "private" | "group" =
+    enrichedValue.chatKind === "private" || rawScopeKey?.includes("/private/") ? "private" : "group";
   const scopeKey =
-    pick(enrichedValue.scopeKey) ??
+    rawScopeKey ??
     (openChatId ? `feishu/${botId}/${chatKind}/${openChatId}` : `feishu/${botId}`);
   const interactionId = pick(header.event_id, enrichedValue.interactionId, event.token);
+  const callbackData = pick(enrichedValue.callbackData, enrichedValue.data);
+
+  const finalValue: Record<string, unknown> = {
+    ...enrichedValue,
+    scopeKey,
+    chatKind,
+    ...(openChatId ? { openChatId } : {}),
+    ...(openMessageId ? { openMessageId } : {}),
+    ...(callbackData ? { callbackData } : {}),
+  };
 
   return {
     scopeKey,
     ...(interactionId ? { interactionId } : {}),
     ...(openChatId ? { openChatId } : {}),
+    ...(openMessageId ? { openMessageId } : {}),
+    ...(callbackData ? { callbackData } : {}),
     chatKind,
     frame: {
       header: { ...header, app_id: pick(header.app_id) ?? appId, event_type: "card.action.trigger" },
@@ -508,7 +540,7 @@ export function buildFeishuCardActionPayload(args: {
           ...(openMessageId ? { open_message_id: openMessageId } : {}),
         },
         operator: { ...operator, ...(operatorOpenId ? { open_id: operatorOpenId } : {}) },
-        action: { ...action, value: enrichedValue },
+        action: { ...action, value: finalValue },
       },
     },
   };

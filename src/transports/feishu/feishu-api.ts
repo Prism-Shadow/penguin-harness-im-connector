@@ -83,7 +83,7 @@ export interface FeishuApiHost {
   getBotOpenId(): string | null;
   getTenantAccessToken(forceRefresh?: boolean): Promise<string>;
   apiJson<T = Record<string, unknown>>(
-    method: "GET" | "POST" | "PATCH",
+    method: "GET" | "POST" | "PATCH" | "DELETE",
     pathStr: string,
     body?: Record<string, unknown>,
   ): Promise<FeishuApiJsonResponse<T>>;
@@ -257,6 +257,8 @@ async function sendFeishuPayload(
       : req.threadId && req.threadId.startsWith("om_")
         ? req.threadId
         : undefined;
+  const receiveIdType =
+    req.chatKind === "private" && req.chatId.startsWith("ou_") ? "open_id" : "chat_id";
   const res = replyTargetId
     ? await host.apiJson<{ message_id?: string }>(
         "POST",
@@ -269,7 +271,7 @@ async function sendFeishuPayload(
       )
     : await host.apiJson<{ message_id?: string }>(
         "POST",
-        "/open-apis/im/v1/messages?receive_id_type=chat_id",
+        `/open-apis/im/v1/messages?receive_id_type=${receiveIdType}`,
         {
           receive_id: req.chatId,
           msg_type: msgType,
@@ -415,13 +417,35 @@ function extractFeishuPostText(parsed: Record<string, unknown>): string | null {
   return title && body ? `${title}\n${body}` : title || body;
 }
 
+function extractCardRowText(row: unknown[]): string {
+  const parts: string[] = [];
+  for (const node of row) {
+    if (!isRecord(node)) continue;
+    if (typeof node.text === "string" && node.text.trim()) {
+      parts.push(node.text.trim());
+    } else if (typeof node.content === "string" && node.content.trim()) {
+      parts.push(node.content.trim());
+    } else if (isRecord(node.text) && typeof node.text.content === "string" && node.text.content.trim()) {
+      parts.push(node.text.content.trim());
+    }
+  }
+  return parts.join(" ").trim();
+}
+
 function extractCardElementsText(elements: unknown): string[] {
   if (!Array.isArray(elements)) return [];
   const lines: string[] = [];
   for (const el of elements) {
+    if (Array.isArray(el)) {
+      const rowText = extractCardRowText(el);
+      if (rowText) lines.push(rowText);
+      continue;
+    }
     if (!isRecord(el)) continue;
     if (typeof el.content === "string" && el.content.trim()) {
       lines.push(el.content.trim());
+    } else if (typeof el.text === "string" && el.text.trim()) {
+      lines.push(el.text.trim());
     } else if (isRecord(el.text) && typeof el.text.content === "string" && el.text.content.trim()) {
       lines.push(el.text.content.trim());
     }
@@ -431,7 +455,9 @@ function extractCardElementsText(elements: unknown): string[] {
 
 function extractFeishuCardText(parsed: Record<string, unknown>): string | null {
   const lines: string[] = [];
-  if (isRecord(parsed.header) && isRecord(parsed.header.title) && typeof parsed.header.title.content === "string") {
+  if (typeof parsed.title === "string" && parsed.title.trim()) {
+    lines.push(parsed.title.trim());
+  } else if (isRecord(parsed.header) && isRecord(parsed.header.title) && typeof parsed.header.title.content === "string") {
     const title = parsed.header.title.content.trim();
     if (title) lines.push(title);
   }
@@ -442,7 +468,9 @@ function extractFeishuCardText(parsed: Record<string, unknown>): string | null {
   return lines.length > 0 ? lines.join("\n") : null;
 }
 
-function extractFeishuHistoryText(rawContent: string, msgType?: string): string {
+/** Extracts human-readable text from a raw Feishu message JSON payload across message types. */
+export function extractFeishuHistoryText(rawContent: string, msgType?: string): string {
+  if (msgType === "merge_forward") return "[合并转发消息]";
   if (!rawContent) return "";
   let parsed: unknown;
   try {
@@ -461,11 +489,11 @@ function extractFeishuHistoryText(rawContent: string, msgType?: string): string 
     if (cardText !== null) return cardText;
   }
   if (msgType === "image" || typeof parsed.image_key === "string") return "[图片]";
+  if (msgType === "audio") return "[语音]";
   if (msgType === "file" || typeof parsed.file_key === "string") {
     const name = typeof parsed.file_name === "string" ? parsed.file_name : String(parsed.file_key ?? "");
     return name ? `[文件: ${name}]` : "[文件]";
   }
-  if (msgType === "audio") return "[语音]";
   return rawContent;
 }
 
@@ -580,7 +608,7 @@ async function execFeishuCardUpdate(
   const keepButtons =
     req.args?.clearButtons !== true &&
     Array.isArray(rawButtons) &&
-    rawButtons.length > 0;
+    rawButtons.some((row) => Array.isArray(row) && row.length > 0);
   const card = isRecord(req.args?.card)
     ? req.args.card
     : keepButtons
@@ -636,7 +664,89 @@ async function execFeishuReactionAdd(
   return { ok: true, action: req.action, result: { messageId, emojiType, ...(res.data ?? {}) } };
 }
 
-/** Executes Feishu platform-specific actions (`feishu.card.update`, `reaction.add`). */
+async function execFeishuMessageDelete(
+  host: FeishuApiHost,
+  req: { action: string; args?: Record<string, unknown>; eventId?: string },
+): Promise<WorldTransportActionResult> {
+  const messageId = String(req.args?.messageId ?? req.eventId ?? "").trim();
+  if (!messageId) {
+    return {
+      ok: false,
+      action: req.action,
+      errorCode: "missing_message_id",
+      errorMessage: "缺少待撤回的飞书消息 ID。",
+    };
+  }
+  const res = await host.apiJson<Record<string, unknown>>(
+    "DELETE",
+    `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}`,
+  );
+  if (!res.ok) {
+    return {
+      ok: false,
+      action: req.action,
+      errorCode: `feishu_delete_${res.code ?? res.status}`,
+      errorMessage: redactSecrets(res.msg ?? `飞书消息撤回失败 (HTTP ${res.status})`, host.secrets),
+    };
+  }
+  return {
+    ok: true,
+    action: req.action,
+    result: { messageId, deleted: true, ...(res.data ?? {}) },
+  };
+}
+
+async function execFeishuChatMembers(
+  host: FeishuApiHost,
+  req: { chatId: string; action: string; args?: Record<string, unknown> },
+): Promise<WorldTransportActionResult> {
+  const chatId = String(req.args?.chatId ?? req.chatId ?? "").trim();
+  if (!chatId) {
+    return {
+      ok: false,
+      action: req.action,
+      errorCode: "missing_chat_id",
+      errorMessage: "缺少飞书群聊 ID，无法获取群成员列表。",
+    };
+  }
+  const rawSize = Number(req.args?.pageSize ?? req.args?.limit ?? 50);
+  const pageSize = Number.isFinite(rawSize) ? Math.max(1, Math.min(100, Math.floor(rawSize))) : 50;
+  const res = await host.apiJson<{ items?: unknown[]; has_more?: boolean }>(
+    "GET",
+    `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members?member_id_type=open_id&page_size=${pageSize}`,
+  );
+  if (!res.ok) {
+    return {
+      ok: false,
+      action: req.action,
+      errorCode: `feishu_members_${res.code ?? res.status}`,
+      errorMessage: redactSecrets(
+        res.msg ?? `拉取飞书群成员列表失败 (HTTP ${res.status})`,
+        host.secrets,
+      ),
+    };
+  }
+  const members: Array<{ openId: string; name: string }> = [];
+  for (const item of Array.isArray(res.data?.items) ? res.data.items : []) {
+    if (!isRecord(item)) continue;
+    const openId =
+      typeof item.member_id === "string"
+        ? item.member_id.trim()
+        : typeof item.open_id === "string"
+          ? item.open_id.trim()
+          : "";
+    if (!openId) continue;
+    const name = typeof item.name === "string" ? item.name.trim() : "";
+    members.push({ openId, name });
+  }
+  return {
+    ok: true,
+    action: req.action,
+    result: { chatId, members, hasMore: Boolean(res.data?.has_more) },
+  };
+}
+
+/** Executes Feishu platform-specific actions (`feishu.card.update`, `feishu.message.delete`, `feishu.chat.members`, `reaction.add`). */
 export async function callFeishuAction(
   host: FeishuApiHost,
   req: {
@@ -652,6 +762,12 @@ export async function callFeishuAction(
   try {
     if (req.action === "feishu.card.update") {
       return await execFeishuCardUpdate(host, req);
+    }
+    if (req.action === "feishu.message.delete") {
+      return await execFeishuMessageDelete(host, req);
+    }
+    if (req.action === "feishu.chat.members") {
+      return await execFeishuChatMembers(host, req);
     }
     if (req.action === "reaction.add") {
       return await execFeishuReactionAdd(host, req);
@@ -709,7 +825,11 @@ export async function downloadFeishuAttachment(
     guessMimeType(req.fileName, req.kind);
   const fileName = sanitizeFileName(
     req.fileName,
-    req.kind === "image" ? "feishu_image.png" : "feishu_file.bin",
+    req.kind === "image"
+      ? "feishu_image.png"
+      : req.kind === "voice"
+        ? "feishu_audio.opus"
+        : "feishu_file.bin",
   );
   if (mediaStager) {
     return mediaStager.stageInboundMedia({
