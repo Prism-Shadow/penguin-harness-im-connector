@@ -33,6 +33,11 @@ import {
   type UpsertWorldWorkerRunInput,
   type WorldGlobalSettings,
 } from "./automation-store.js";
+import {
+  RevisionsWatermarksStore,
+  type RecordFilterRevisionInput,
+  type UpsertTransportWatermarkInput,
+} from "./revisions-watermarks-store.js";
 import type {
   WorldAccountRecord,
   WorldApprovalEffect,
@@ -41,6 +46,8 @@ import type {
   WorldBindingRecord,
   WorldCursorRecord,
   WorldDiscoveredScope,
+  WorldFilterRevisionRecord,
+  WorldFilterRevisionStatus,
   WorldHookFilterDirection,
   WorldHookFilterRule,
   WorldInboundFilterRule,
@@ -48,6 +55,7 @@ import type {
   WorldQuestionRecord,
   WorldQuestionStatus,
   WorldRecentSpeakerRecord,
+  WorldTransportWatermarkRecord,
   WorldWorkerRunRecord,
 } from "../shared/vocabulary.js";
 
@@ -66,6 +74,8 @@ export type {
   UpsertWorldWorkerRunInput,
   WorldGlobalSettings,
   PatchWorldGlobalSettingsInput,
+  RecordFilterRevisionInput,
+  UpsertTransportWatermarkInput,
 };
 
 export type WorldState = WorldStateRepo;
@@ -79,12 +89,14 @@ export class WorldStateRepo {
   private readonly accountsBindings: AccountsBindingsStore;
   private readonly governance: GovernanceStore;
   private readonly automation: AutomationStore;
+  private readonly revisionsWatermarks: RevisionsWatermarksStore;
 
   constructor(private readonly db: DatabaseSync) {
     const ensure = () => this.ensureSchema();
     this.accountsBindings = new AccountsBindingsStore(db, ensure);
     this.governance = new GovernanceStore(db, ensure);
     this.automation = new AutomationStore(db, ensure);
+    this.revisionsWatermarks = new RevisionsWatermarksStore(db, ensure);
   }
 
   private ensureSchema(): void {
@@ -292,5 +304,58 @@ export class WorldStateRepo {
 
   patchGlobalSettings(patch: PatchWorldGlobalSettingsInput): WorldGlobalSettings {
     return this.automation.patchGlobalSettings(patch);
+  }
+
+  // ---- Local Filter Revisions (Zero-Git Snapshots) ----
+
+  listFilterRevisions(ruleName: string, limit?: number): WorldFilterRevisionRecord[] {
+    return this.revisionsWatermarks.listFilterRevisions(ruleName, limit);
+  }
+
+  getFilterRevision(ruleName: string, revision: number): WorldFilterRevisionRecord | null {
+    return this.revisionsWatermarks.getFilterRevision(ruleName, revision);
+  }
+
+  getActiveFilterRevision(ruleName: string): WorldFilterRevisionRecord | null {
+    return this.revisionsWatermarks.getActiveFilterRevision(ruleName);
+  }
+
+  recordFilterRevision(input: RecordFilterRevisionInput): WorldFilterRevisionRecord {
+    return this.revisionsWatermarks.recordFilterRevision(input);
+  }
+
+  markFilterRevisionStatus(
+    ruleName: string,
+    revision: number,
+    status: WorldFilterRevisionStatus,
+  ): WorldFilterRevisionRecord | null {
+    return this.revisionsWatermarks.markFilterRevisionStatus(ruleName, revision, status);
+  }
+
+  findLastHealthyFilterRevision(
+    ruleName: string,
+    excludeRevision?: number,
+  ): WorldFilterRevisionRecord | null {
+    return this.revisionsWatermarks.findLastHealthyFilterRevision(ruleName, excludeRevision);
+  }
+
+  // ---- Persistent Transport Watermarks (Offline Catch-Up) ----
+
+  getTransportWatermark(
+    accountName: string,
+    scopeKey = "*",
+  ): WorldTransportWatermarkRecord | null {
+    return this.revisionsWatermarks.getTransportWatermark(accountName, scopeKey);
+  }
+
+  listTransportWatermarks(filter?: {
+    accountName?: string;
+    platform?: WorldPlatform;
+  }): WorldTransportWatermarkRecord[] {
+    return this.revisionsWatermarks.listTransportWatermarks(filter);
+  }
+
+  upsertTransportWatermark(input: UpsertTransportWatermarkInput): WorldTransportWatermarkRecord {
+    return this.revisionsWatermarks.upsertTransportWatermark(input);
   }
 }

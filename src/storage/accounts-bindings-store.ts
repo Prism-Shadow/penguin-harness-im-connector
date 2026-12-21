@@ -7,6 +7,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { parseJsonObject } from "./world-db.js";
 import {
   normalizeWorldGroupJoinPolicy,
+  normalizeWorldOfflineCatchUpMode,
   normalizeWorldSessionGranularity,
   normalizeWorldTurnProgressMode,
   type WorldAccountRecord,
@@ -15,6 +16,7 @@ import {
   type WorldChatKind,
   type WorldDiscoveredScope,
   type WorldEmitMode,
+  type WorldOfflineCatchUpMode,
   type WorldOnMode,
   type WorldPlatform,
   type WorldRecentSpeakerRecord,
@@ -40,6 +42,7 @@ export interface UpsertWorldBindingInput {
   syncDesktopOutput?: boolean;
   inboundFilter?: string;
   outboundFilter?: string;
+  offlineCatchUp?: WorldOfflineCatchUpMode;
   enabled?: boolean;
 }
 
@@ -58,6 +61,7 @@ export interface PatchWorldBindingInput {
   syncDesktopOutput?: boolean;
   inboundFilter?: string | null;
   outboundFilter?: string | null;
+  offlineCatchUp?: WorldOfflineCatchUpMode | null;
   enabled?: boolean;
 }
 
@@ -129,6 +133,9 @@ function mapBindingRow(r: Record<string, unknown>): WorldBindingRecord {
     ...(typeof r.outbound_filter === "string" && r.outbound_filter.trim() !== ""
       ? { outboundFilter: r.outbound_filter.trim() }
       : {}),
+    ...(normalizeWorldOfflineCatchUpMode(r.offline_catchup)
+      ? { offlineCatchUp: normalizeWorldOfflineCatchUpMode(r.offline_catchup)! }
+      : {}),
     enabled: Number(r.enabled) === 1,
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
@@ -140,6 +147,7 @@ function mapAccountRow(r: Record<string, unknown>): WorldAccountRecord {
   const sessionGranularity = normalizeWorldSessionGranularity(config.sessionGranularity);
   const groupJoinPolicy = normalizeWorldGroupJoinPolicy(config.groupJoinPolicy);
   const turnProgressMode = normalizeWorldTurnProgressMode(config.turnProgressMode);
+  const offlineCatchUp = normalizeWorldOfflineCatchUpMode(config.offlineCatchUp);
   const accountSessionId =
     typeof config.accountSessionId === "string" && config.accountSessionId.trim() !== ""
       ? config.accountSessionId.trim()
@@ -154,6 +162,7 @@ function mapAccountRow(r: Record<string, unknown>): WorldAccountRecord {
     sessionGranularity,
     groupJoinPolicy,
     turnProgressMode,
+    ...(offlineCatchUp ? { offlineCatchUp } : {}),
     ...(accountSessionId ? { accountSessionId } : {}),
     defaultOn: (r.default_on_mode === "off" || r.default_on_mode === "all"
       ? r.default_on_mode
@@ -275,8 +284,8 @@ export class AccountsBindingsStore {
         `INSERT INTO world_bindings
            (name, scope_key, session_id, bot_id, platform, chat_kind, chat_label, topic_label,
             on_mode, observe, back_mode, emit_mode, split_lines, render_markdown, retain_history,
-            allow_proactive_tool, sync_desktop_output, inbound_filter, outbound_filter, enabled, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            allow_proactive_tool, sync_desktop_output, inbound_filter, outbound_filter, offline_catchup, enabled, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.name,
@@ -298,6 +307,7 @@ export class AccountsBindingsStore {
         resolvedSyncDesktopOutput,
         input.inboundFilter?.trim() || null,
         input.outboundFilter?.trim() || null,
+        normalizeWorldOfflineCatchUpMode(input.offlineCatchUp) ?? null,
         input.enabled === false ? 0 : 1,
         now,
         now,
@@ -325,13 +335,18 @@ export class AccountsBindingsStore {
       input.outboundFilter !== undefined
         ? input.outboundFilter.trim() || null
         : (existing.outboundFilter ?? null);
+    const nextOfflineCatchUp =
+      input.offlineCatchUp !== undefined
+        ? (normalizeWorldOfflineCatchUpMode(input.offlineCatchUp) ?? null)
+        : (existing.offlineCatchUp ?? null);
     this.db
       .prepare(
         `UPDATE world_bindings
            SET scope_key = ?, session_id = ?, bot_id = ?, platform = ?, chat_kind = ?,
                chat_label = ?, topic_label = ?, on_mode = ?, observe = ?, back_mode = ?,
                emit_mode = ?, split_lines = ?, render_markdown = ?, retain_history = ?,
-               allow_proactive_tool = ?, sync_desktop_output = ?, inbound_filter = ?, outbound_filter = ?, enabled = ?, updated_at = ?
+               allow_proactive_tool = ?, sync_desktop_output = ?, inbound_filter = ?, outbound_filter = ?,
+               offline_catchup = ?, enabled = ?, updated_at = ?
          WHERE name = ?`,
       )
       .run(
@@ -353,6 +368,7 @@ export class AccountsBindingsStore {
         nextSyncDesktopOutput ? 1 : 0,
         nextInboundFilter,
         nextOutboundFilter,
+        nextOfflineCatchUp,
         (input.enabled ?? existing.enabled) ? 1 : 0,
         now,
         input.name,
@@ -384,13 +400,19 @@ export class AccountsBindingsStore {
         : patch.outboundFilter !== undefined
           ? patch.outboundFilter.trim() || null
           : (existing.outboundFilter ?? null);
+    const nextOfflineCatchUp =
+      patch.offlineCatchUp === null
+        ? null
+        : patch.offlineCatchUp !== undefined
+          ? (normalizeWorldOfflineCatchUpMode(patch.offlineCatchUp) ?? null)
+          : (existing.offlineCatchUp ?? null);
     this.db
       .prepare(
         `UPDATE world_bindings
            SET session_id = ?, chat_label = ?, topic_label = ?, on_mode = ?, observe = ?,
                back_mode = ?, emit_mode = ?, split_lines = ?, render_markdown = ?,
                retain_history = ?, allow_proactive_tool = ?, sync_desktop_output = ?,
-               inbound_filter = ?, outbound_filter = ?,
+               inbound_filter = ?, outbound_filter = ?, offline_catchup = ?,
                enabled = ?, updated_at = ?
          WHERE name = ?`,
       )
@@ -409,6 +431,7 @@ export class AccountsBindingsStore {
         nextSyncDesktopOutput ? 1 : 0,
         nextInboundFilter,
         nextOutboundFilter,
+        nextOfflineCatchUp,
         (patch.enabled ?? existing.enabled) ? 1 : 0,
         now,
         name,

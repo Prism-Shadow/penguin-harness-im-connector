@@ -14,6 +14,7 @@ import type {
   WorldHistoryAttachment,
   WorldInboundFilterRule,
   WorldMessagePart,
+  WorldOfflineCatchUpMode,
   WorldOnMode,
   WorldPlatform,
   WorldScopeCapabilities,
@@ -439,6 +440,8 @@ export interface WorldBindingRecord {
   inboundFilter?: string;
   /** Optional direct outbound hook filter name attached to this binding. */
   outboundFilter?: string;
+  /** Optional binding-level offline catch-up override (`skip_to_now` | `digest_batch` | `replay_recent`). */
+  offlineCatchUp?: WorldOfflineCatchUpMode;
   enabled: boolean;
   compatibility?: WorldCompatibilityResult;
   isolation?: WorldScopeIsolationInfo;

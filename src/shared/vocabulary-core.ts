@@ -237,6 +237,82 @@ export interface WorldScopeMessagesResponse {
   notice?: string;
 }
 
+export type WorldOfflineCatchUpMode = "skip_to_now" | "digest_batch" | "replay_recent";
+
+export type WorldOfflineDigestTarget = "owner_dm" | "in_scope";
+
+export interface WorldOfflineCatchUpConfig {
+  mode?: WorldOfflineCatchUpMode;
+  catchUpGraceMs?: number;
+  maxReplayAgeMs?: number;
+  maxReplayCount?: number;
+  maxPassiveReplyAgeMs?: number;
+  digestTarget?: WorldOfflineDigestTarget;
+}
+
+/** Normalizes an optional offline catch-up mode, returning undefined when unset or invalid. */
+export function normalizeWorldOfflineCatchUpMode(raw: unknown): WorldOfflineCatchUpMode | undefined {
+  if (raw === "skip_to_now" || raw === "digest_batch" || raw === "replay_recent") {
+    return raw;
+  }
+  return undefined;
+}
+
+/** Normalizes an optional offline digest target (`"owner_dm"` | `"in_scope"`). */
+export function normalizeWorldOfflineDigestTarget(raw: unknown): WorldOfflineDigestTarget | undefined {
+  if (raw === "owner_dm" || raw === "in_scope") {
+    return raw;
+  }
+  return undefined;
+}
+
+export type WorldFilterRevisionStatus = "active" | "history" | "tripped";
+
+export interface WorldFilterRevisionRecord {
+  id: number;
+  ruleName: string;
+  revision: number;
+  direction: "inbound" | "outbound";
+  contentSha256: string;
+  sourceCode: string;
+  sourcePath?: string;
+  note?: string;
+  status: WorldFilterRevisionStatus;
+  createdAt: string;
+}
+
+export interface WorldFilterTestResult {
+  ok: boolean;
+  ruleName: string;
+  direction: "inbound" | "outbound";
+  decision: WorldInboundFilterDecision | WorldOutboundFilterDecision;
+  durationMs: number;
+  stdout?: string;
+  stderr?: string;
+  errorCode?: string;
+  detail?: string;
+  sampleUsed?: Record<string, unknown>;
+}
+
+export type WorldWatermarkCursorType =
+  | "telegram_update_id"
+  | "github_since_iso"
+  | "discord_msg_id"
+  | "feishu_msg_id"
+  | "wechat_sync_buf"
+  | "qq_online_at";
+
+export interface WorldTransportWatermarkRecord {
+  accountName: string;
+  platform: WorldPlatform;
+  scopeKey: string;
+  cursorType: WorldWatermarkCursorType;
+  cursorValue: string;
+  seenIds: string[];
+  lastOnlineAt: string;
+  updatedAt: string;
+}
+
 export interface WorldCursorRecord {
   consumer: string;
   scopeKey: string;
@@ -298,6 +374,10 @@ export interface WorldInboundFilterContext {
     text: string;
     timestampMs: number;
   }>;
+  /** True when this frame was recovered during offline cold-start catch-up. */
+  isOfflineCatchUp?: boolean;
+  /** Milliseconds elapsed between the message timestamp and catch-up processing (when offline catch-up). */
+  offlineAgeMs?: number;
 }
 
 export type WorldInboundFilterFn = (
@@ -349,6 +429,8 @@ export interface WorldAccountRecord {
   groupJoinPolicy?: WorldGroupJoinPolicy;
   /** Turn progress feedback mode (`off` | `reaction` | `live_edit`, default `reaction`). */
   turnProgressMode?: WorldTurnProgressMode;
+  /** Account-level default offline catch-up strategy (`skip_to_now` | `digest_batch` | `replay_recent`). */
+  offlineCatchUp?: WorldOfflineCatchUpMode;
   defaultOn: WorldOnMode;
   defaultBack: WorldBackMode;
   retainHistory: boolean;

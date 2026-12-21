@@ -5,10 +5,15 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import {
+  DEFAULT_WORLD_CATCHUP_GRACE_MS,
   DEFAULT_WORLD_MAX_CONCURRENT_WORKERS,
+  MAX_WORLD_CATCHUP_GRACE_MS,
   MAX_WORLD_MAX_CONCURRENT_WORKERS,
+  MIN_WORLD_CATCHUP_GRACE_MS,
   MIN_WORLD_MAX_CONCURRENT_WORKERS,
+  WORLD_META_CATCHUP_GRACE_MS,
   WORLD_META_DEFAULT_MEMBER_TOOL_POLICY,
+  WORLD_META_DEFAULT_OFFLINE_CATCHUP,
   WORLD_META_MAX_CONCURRENT_WORKERS,
   getWorldMeta,
   parseJsonObject,
@@ -18,6 +23,7 @@ import {
   normalizeWorldHookFilterDirection,
   normalizeWorldHookFilterOnError,
   normalizeWorldMemberToolPolicy,
+  normalizeWorldOfflineCatchUpMode,
   type WorldCursorRecord,
   type WorldHookFilterDirection,
   type WorldHookFilterOnError,
@@ -25,6 +31,7 @@ import {
   type WorldInboundFilterKind,
   type WorldInboundFilterRule,
   type WorldMemberToolPolicy,
+  type WorldOfflineCatchUpMode,
   type WorldWorkerRunRecord,
   type WorldWorkerRunStatus,
 } from "../shared/vocabulary.js";
@@ -67,11 +74,15 @@ export interface UpsertWorldWorkerRunInput {
 export interface WorldGlobalSettings {
   defaultMemberToolPolicy: WorldMemberToolPolicy;
   maxConcurrentWorkers: number;
+  defaultOfflineCatchUp: WorldOfflineCatchUpMode;
+  catchUpGraceMs: number;
 }
 
 export interface PatchWorldGlobalSettingsInput {
   defaultMemberToolPolicy?: WorldMemberToolPolicy;
   maxConcurrentWorkers?: number;
+  defaultOfflineCatchUp?: WorldOfflineCatchUpMode;
+  catchUpGraceMs?: number;
 }
 
 function mapCursorRow(row: Record<string, unknown>): WorldCursorRecord {
@@ -438,7 +449,24 @@ export class AutomationStore {
       Math.min(MAX_WORLD_MAX_CONCURRENT_WORKERS, Math.floor(effective)),
     );
 
-    return { defaultMemberToolPolicy, maxConcurrentWorkers };
+    const rawCatchUp = getWorldMeta(this.db, WORLD_META_DEFAULT_OFFLINE_CATCHUP);
+    const defaultOfflineCatchUp = normalizeWorldOfflineCatchUpMode(rawCatchUp) ?? "skip_to_now";
+
+    const rawGrace = getWorldMeta(this.db, WORLD_META_CATCHUP_GRACE_MS);
+    const parsedGrace = rawGrace !== null ? Number(rawGrace) : Number.NaN;
+    const catchUpGraceMs = Number.isFinite(parsedGrace)
+      ? Math.max(
+          MIN_WORLD_CATCHUP_GRACE_MS,
+          Math.min(MAX_WORLD_CATCHUP_GRACE_MS, Math.floor(parsedGrace)),
+        )
+      : DEFAULT_WORLD_CATCHUP_GRACE_MS;
+
+    return {
+      defaultMemberToolPolicy,
+      maxConcurrentWorkers,
+      defaultOfflineCatchUp,
+      catchUpGraceMs,
+    };
   }
 
   patchGlobalSettings(patch: PatchWorldGlobalSettingsInput): WorldGlobalSettings {
@@ -453,6 +481,19 @@ export class AutomationStore {
         Math.min(MAX_WORLD_MAX_CONCURRENT_WORKERS, Math.floor(patch.maxConcurrentWorkers)),
       );
       setWorldMeta(this.db, WORLD_META_MAX_CONCURRENT_WORKERS, String(clamped));
+    }
+    if (patch.defaultOfflineCatchUp !== undefined) {
+      const normalized = normalizeWorldOfflineCatchUpMode(patch.defaultOfflineCatchUp);
+      if (normalized) {
+        setWorldMeta(this.db, WORLD_META_DEFAULT_OFFLINE_CATCHUP, normalized);
+      }
+    }
+    if (patch.catchUpGraceMs !== undefined && Number.isFinite(patch.catchUpGraceMs)) {
+      const clamped = Math.max(
+        MIN_WORLD_CATCHUP_GRACE_MS,
+        Math.min(MAX_WORLD_CATCHUP_GRACE_MS, Math.floor(patch.catchUpGraceMs)),
+      );
+      setWorldMeta(this.db, WORLD_META_CATCHUP_GRACE_MS, String(clamped));
     }
     return this.getGlobalSettings();
   }

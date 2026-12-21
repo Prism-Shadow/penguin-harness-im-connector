@@ -13,9 +13,14 @@ export const LEGACY_WEB_DB_FILENAME = "web.db";
 export const WORLD_MIGRATION_META_KEY = "migrated_from_web_db";
 export const WORLD_META_DEFAULT_MEMBER_TOOL_POLICY = "setting.default_member_tool_policy";
 export const WORLD_META_MAX_CONCURRENT_WORKERS = "setting.max_concurrent_workers";
+export const WORLD_META_DEFAULT_OFFLINE_CATCHUP = "setting.default_offline_catchup";
+export const WORLD_META_CATCHUP_GRACE_MS = "setting.catchup_grace_ms";
 export const DEFAULT_WORLD_MAX_CONCURRENT_WORKERS = 3;
 export const MIN_WORLD_MAX_CONCURRENT_WORKERS = 1;
 export const MAX_WORLD_MAX_CONCURRENT_WORKERS = 20;
+export const DEFAULT_WORLD_CATCHUP_GRACE_MS = 60_000;
+export const MIN_WORLD_CATCHUP_GRACE_MS = 1_000;
+export const MAX_WORLD_CATCHUP_GRACE_MS = 3_600_000;
 
 export interface WorldDbMigrationReport {
   migrated: boolean;
@@ -94,6 +99,7 @@ const WORLD_CORE_TABLES_SQL = `
     sync_desktop_output  INTEGER NOT NULL DEFAULT 0,
     inbound_filter       TEXT,
     outbound_filter      TEXT,
+    offline_catchup      TEXT,
     enabled              INTEGER NOT NULL DEFAULT 1,
     created_at           TEXT NOT NULL,
     updated_at           TEXT NOT NULL
@@ -240,6 +246,36 @@ const WORLD_GOVERNANCE_AND_AUTOMATION_TABLES_SQL = `
   );
   CREATE INDEX IF NOT EXISTS idx_world_questions_scope
     ON world_questions(scope_key, updated_at DESC);
+
+  CREATE TABLE IF NOT EXISTS world_filter_revisions (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_name      TEXT NOT NULL,
+    revision       INTEGER NOT NULL,
+    direction      TEXT NOT NULL DEFAULT 'inbound',
+    content_sha256 TEXT NOT NULL,
+    source_code    TEXT NOT NULL,
+    source_path    TEXT,
+    note           TEXT,
+    status         TEXT NOT NULL DEFAULT 'active',
+    created_at     TEXT NOT NULL,
+    UNIQUE(rule_name, revision)
+  );
+  CREATE INDEX IF NOT EXISTS idx_world_filter_revisions_rule
+    ON world_filter_revisions(rule_name, revision DESC);
+
+  CREATE TABLE IF NOT EXISTS world_transport_watermarks (
+    account_name   TEXT NOT NULL,
+    platform       TEXT NOT NULL,
+    scope_key      TEXT NOT NULL,
+    cursor_type    TEXT NOT NULL,
+    cursor_value   TEXT NOT NULL,
+    seen_ids_json  TEXT NOT NULL DEFAULT '[]',
+    last_online_at TEXT NOT NULL,
+    updated_at     TEXT NOT NULL,
+    PRIMARY KEY (account_name, scope_key)
+  );
+  CREATE INDEX IF NOT EXISTS idx_world_watermarks_platform
+    ON world_transport_watermarks(platform, updated_at DESC);
 `;
 
 const WORLD_HISTORY_TABLES_SQL = `
@@ -274,6 +310,7 @@ const ADDITIVE_COLUMN_UPGRADES: ReadonlyArray<readonly [string, string, string]>
   ["world_bindings", "sync_desktop_output", "INTEGER NOT NULL DEFAULT 0"],
   ["world_bindings", "inbound_filter", "TEXT"],
   ["world_bindings", "outbound_filter", "TEXT"],
+  ["world_bindings", "offline_catchup", "TEXT"],
   ["world_inbound_filters", "direction", "TEXT NOT NULL DEFAULT 'inbound'"],
   ["world_inbound_filters", "binding_name", "TEXT"],
   ["world_inbound_filters", "on_error", "TEXT"],
