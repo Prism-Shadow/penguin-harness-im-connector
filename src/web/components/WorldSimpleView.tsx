@@ -15,12 +15,7 @@ import { testWorldAccountConnection, type CreateWorldBindingPayload, type PatchW
 import { friendlyWorldError } from "../api-meta";
 import { getPlatformBadgeMeta } from "./WorldBotSettingsBar";
 import { WorldChatComposer } from "./WorldChatComposer";
-import {
-  WorldIntentIcon,
-  WorldPlatformIcon,
-  WorldReplyModeIcon,
-  WorldScopeKindIcon,
-} from "./WorldPlatformIcon";
+import { WorldIntentIcon, WorldPlatformIcon, WorldReplyModeIcon, WorldScopeKindIcon } from "./WorldPlatformIcon";
 import {
   buildBotIntents, buildFilteredSimpleBotGroups, buildOnboardDraft, buildScopeIntents,
   buildTogglePausePatch, findSimplePrimaryBinding, formatPlainBotStatus, formatPlainScopeStatus,
@@ -30,6 +25,7 @@ import {
 } from "./WorldSimpleIntents";
 import { ProactiveSendDrawer } from "./scope-detail/ProactiveSendDrawer";
 import { formatScopeHeaderTitle } from "./scope-detail/scope-helpers";
+import { CurrentSessionScopesSection } from "./CurrentSessionScopesSection";
 import { WorldUnboundSessionPane } from "./WorldUnboundSessionPane";
 
 const NARROW_BREAKPOINT_PX = 680;
@@ -49,10 +45,7 @@ export interface WorldSimpleViewProps {
   onPatchBinding?: (name: string, patch: PatchWorldBindingPayload) => Promise<void>;
   onSelectScopeKey?: (scopeKey: string | null) => void;
   onOpenSession?: (sessionId: string) => void;
-  onOpenAdvanced: (
-    targetSubView?: "tree" | "scripts" | "explain" | "bindings",
-    scopeKey?: string | null,
-  ) => void;
+  onOpenAdvanced: (targetSubView?: "tree" | "scripts" | "explain" | "bindings", scopeKey?: string | null) => void;
   onRefresh: () => Promise<void>;
 }
 
@@ -120,20 +113,12 @@ function useSimpleViewState(props: WorldSimpleViewProps) {
   );
 
   const sendDraft = async () => {
-    if (await onSendChat(draft)) {
-      setDraft("");
-      setActiveInspirations([]);
-    }
+    if (await onSendChat(draft)) { setDraft(""); setActiveInspirations([]); }
   };
   const fillIntent = (prompt: string, nextInspirations: readonly SimpleIntentInspiration[] = []) => {
-    setDraft(prompt);
-    setActiveInspirations(nextInspirations);
-    setFocusToken((n) => n + 1);
+    setDraft(prompt); setActiveInspirations(nextInspirations); setFocusToken((n) => n + 1);
   };
-  const pickInspiration = (prompt: string) => {
-    setDraft(prompt);
-    setFocusToken((n) => n + 1);
-  };
+  const pickInspiration = (prompt: string) => { setDraft(prompt); setFocusToken((n) => n + 1); };
   const togglePause = async () => {
     if (!primaryBinding || !onPatchBinding) return;
     setTogglingBinding(true);
@@ -173,6 +158,9 @@ function useSimpleViewState(props: WorldSimpleViewProps) {
     },
     selectScope: (key: string) => {
       setShowUnboundSession(false); setInspectBotMode(false); setSelectedScopeKey(key); setActiveInspirations([]); setMobileShowDetail(true);
+    },
+    selectUnbound: () => {
+      setShowUnboundSession(true); setInspectBotMode(false); setSelectedScopeKey(null); setActiveInspirations([]); setMobileShowDetail(true);
     },
   };
 }
@@ -344,20 +332,17 @@ function SimpleRightPane({ props, st, isNarrow }: {
             lastSentSessionId={props.lastSentSessionId} onOpenSession={props.onOpenSession}
             onSend={st.sendDraft}
           />
-          {st.intents.length > 0 && (
-            <div className="mt-3 divide-y divide-line-muted border-t border-line-muted">
-              {st.intents.map((item) => (
-                <ListRow
-                  key={item.id}
-                  leading={<WorldIntentIcon icon={item.icon} size={15} />}
-                  title={item.title}
-                  description={item.example}
-                  meta="填入"
-                  onClick={() => st.fillIntent(item.prompt, item.inspirations)}
-                />
-              ))}
-            </div>
-          )}
+      {st.intents.length > 0 && (
+        <div className="mt-3 divide-y divide-line-muted border-t border-line-muted">
+          {st.intents.map((item) => (
+            <ListRow
+              key={item.id} leading={<WorldIntentIcon icon={item.icon} size={15} />}
+              title={item.title} description={item.example} meta="填入"
+              onClick={() => st.fillIntent(item.prompt, item.inspirations)}
+            />
+          ))}
+        </div>
+      )}
         </RuledSection>
         <div className="mt-auto border-t border-line pt-3 text-xs">
           <TextAction onClick={() => props.onOpenAdvanced("tree", st.selectedScope?.scopeKey ?? null)}>
@@ -404,6 +389,11 @@ export function WorldSimpleView(props: WorldSimpleViewProps) {
         />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
+        <CurrentSessionScopesSection
+          overview={props.overview} currentSessionId={props.currentSessionId}
+          selectedScopeKey={st.selectedScope?.scopeKey ?? null} showingUnbound={st.showUnboundSession}
+          searchQuery={st.searchQuery} variant="simple" onSelectScope={st.selectScope} onSelectUnbound={st.selectUnbound}
+        />
         {st.filteredGroups.length === 0 ? (
           <div className="p-4 text-center text-xs text-fg-muted">没有匹配的机器人或群聊</div>
         ) : (

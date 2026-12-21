@@ -34,6 +34,7 @@ import {
 } from "../api";
 import { friendlyWorldError } from "../api-meta";
 import { BotTreeSection } from "./BotTreeSection";
+import { CurrentSessionScopesSection } from "./CurrentSessionScopesSection";
 import { WorldBotFallbackCard } from "./WorldBotSettingsBar";
 import { WorldScopeDetailCard } from "./scope-detail/WorldScopeDetailCard";
 import {
@@ -315,6 +316,14 @@ export function WorldTreeView(props: WorldTreeViewProps) {
         onOpenWizard={onOpenWizard}
       />
       <div className="min-h-0 flex-1 overflow-y-auto">
+        <CurrentSessionScopesSection
+          overview={overview}
+          currentSessionId={currentSessionId}
+          selectedScopeKey={st.selectedScope?.scopeKey ?? null}
+          searchQuery={st.searchQuery}
+          variant="advanced"
+          onSelectScope={st.handleSelectScope}
+        />
         {st.filteredTree.length === 0 ? (
           <div className="p-4 text-center text-xs text-fg-muted">
             {st.scopeFilter === "bound" && !st.searchQuery.trim()
