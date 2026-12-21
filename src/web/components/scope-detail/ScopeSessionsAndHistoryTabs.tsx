@@ -1,10 +1,21 @@
 /**
- * Secondary Inspector Tabs for `WorldScopeDetailCard`:
- * - Tab 2 (`sessions`): Bound sessions, context isolation / cross-group sharing, attach/create session
- * - Tab 3 (`history`): Local history switch, purge, and recent message transcript
- * - Tab 4 (`deliveries`): Delivery audit receipts
+ * Secondary Inspector Views rendered inside right-side Drawers:
+ * - `ScopeSessionsTab`: Bound sessions, split/share isolation controls, attach/create session
+ * - `ScopeHistoryTab`: Local history retention toggle, purge, and transcript rows
+ * - `ScopeDeliveriesTab`: Recent outbound delivery audit rows
  */
-import { Badge, Button, Notice, Skeleton, Switch } from "@prismshadow/penguin-ui";
+import {
+  Button,
+  Dot,
+  ListRow,
+  Notice,
+  RuledSection,
+  Select,
+  SettingsGroup,
+  Skeleton,
+  TextAction,
+  ToggleRow,
+} from "@prismshadow/penguin-ui";
 import type {
   WorldDeliveryRecord,
   WorldScopeIsolationInfo,
@@ -12,9 +23,8 @@ import type {
   WorldScopeNode,
 } from "../../../shared/vocabulary.js";
 import { DELIVERY_BADGE_META, HISTORY_SOURCE_BADGE_META } from "../../api-meta";
-import { formatAttachmentPill, formatIsolationBadge } from "./scope-helpers";
+import { formatAttachmentPill } from "./scope-helpers";
 
-/** Props for `ScopeSessionsTab`. */
 export interface ScopeSessionsTabProps {
   selectedScope: WorldScopeNode;
   selectedIsolation: WorldScopeIsolationInfo;
@@ -35,8 +45,7 @@ export interface ScopeSessionsTabProps {
   onOpenSession?: (sessionId: string) => void;
 }
 
-/** Card managing context isolation splitting and cross-group sharing approval requests. */
-function ScopeIsolationCard({
+function ScopeIsolationSection({
   selectedScope,
   selectedIsolation,
   peerScopes,
@@ -60,92 +69,84 @@ function ScopeIsolationCard({
   | "onRequestCrossGroupShare"
   | "onOpenSession"
 >) {
-  const isoBadge = formatIsolationBadge(selectedIsolation);
-  const isolationDesc =
+  const isolationSummary =
     selectedIsolation.mode === "shared"
-      ? `🔗 ${isoBadge?.text.replace(/^🔗\s*/, "") ?? "共享上下文"}：共享后两边互相能看到聊过的内容。如果希望分开记忆，可以一键拆成独立对话。`
+      ? `与 ${selectedIsolation.sharedWith.length || 1} 个群共享上下文`
       : selectedIsolation.mode === "independent"
-        ? "🔒 独立对话（不串群）：这个群拥有独立 AI 记忆，不会和其他群的内容混在一起。"
-        : "这个群还没有绑定对话，先绑定对话后即可按需拆分或发起跨群共享。";
+        ? "独立对话"
+        : "未绑定";
 
   return (
-    <div className="space-y-2 rounded-xl border border-line/80 bg-surface-subtle/40 p-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <span className="text-xs font-semibold text-fg">上下文隔离与跨群共享</span>
-        {isoBadge ? (
-          <Badge tone={isoBadge.tone} size="sm">
-            {isoBadge.text}
-          </Badge>
-        ) : (
-          <Badge tone="neutral" size="sm">
-            未绑定对话
-          </Badge>
-        )}
-      </div>
-      <div className="text-[11px] leading-relaxed text-fg-subtle">{isolationDesc}</div>
-
-      {splitFeedback && splitFeedback.scopeKey === selectedScope.scopeKey && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs">
-          <span className="text-fg">{splitFeedback.summary}</span>
-          {splitFeedback.newSessionId && onOpenSession && (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => onOpenSession(splitFeedback.newSessionId!)}
-            >
-              打开对话 →
-            </Button>
-          )}
-        </div>
-      )}
-
-      <div className="flex flex-wrap items-center gap-2">
-        {selectedScope.boundSessionIds.length > 0 && (
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={busy}
-            onClick={() => void onSplitSelected(selectedScope)}
-          >
-            拆成独立对话
-          </Button>
-        )}
-
-        {onRequestCrossGroupShare && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {peerScopes.length > 0 && (
-              <select
-                aria-label="选择要共享上下文的目标群"
-                value={shareTargetKey}
-                onChange={(e) => onShareTargetChange(e.target.value)}
-                className="h-8 max-w-[14rem] rounded-control border border-line bg-surface px-2 text-xs text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-              >
-                {peerScopes.map((peer) => (
-                  <option key={peer.scopeKey} value={peer.scopeKey}>
-                    [{peer.platformLabel}] {peer.chatLabel}
-                    {peer.topicLabel ? ` / ${peer.topicLabel}` : ""}
-                  </option>
-                ))}
-              </select>
+    <RuledSection
+      title="隔离与跨群共享"
+      level={3}
+      info="独立对话互不串话；跨群共享需经本机审批后多个空间共用同一份 AI 上下文。"
+      actions={<span className="text-xs text-fg-muted">{isolationSummary}</span>}
+    >
+      <div className="space-y-3">
+        {splitFeedback && splitFeedback.scopeKey === selectedScope.scopeKey && (
+          <div className="flex items-center justify-between gap-2 border-b border-line-muted pb-2 text-xs">
+            <span className="flex min-w-0 items-center gap-1.5 text-fg">
+              <Dot tone="success" />
+              <span className="truncate">{splitFeedback.summary}</span>
+            </span>
+            {splitFeedback.newSessionId && onOpenSession && (
+              <TextAction onClick={() => onOpenSession(splitFeedback.newSessionId!)}>
+                打开对话
+              </TextAction>
             )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2">
+          {selectedScope.boundSessionIds.length > 0 && (
             <Button
               variant="secondary"
               size="sm"
               disabled={busy}
-              onClick={() =>
-                void onRequestCrossGroupShare(selectedScope, shareTargetKey || undefined)
-              }
+              onClick={() => void onSplitSelected(selectedScope)}
             >
-              发起跨群共享审批
+              拆回独立对话
             </Button>
-          </div>
-        )}
+          )}
+
+          {onRequestCrossGroupShare && (
+            <>
+              {peerScopes.length > 0 && (
+                <div className="min-w-[11rem] flex-1">
+                  <Select
+                    aria-label="选择要共享上下文的目标空间"
+                    size="sm"
+                    value={shareTargetKey}
+                    onChange={(e) => onShareTargetChange(e.target.value)}
+                  >
+                    {peerScopes.map((peer) => (
+                      <option key={peer.scopeKey} value={peer.scopeKey}>
+                        [{peer.platformLabel}] {peer.chatLabel}
+                        {peer.topicLabel ? ` / ${peer.topicLabel}` : ""}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              )}
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  void onRequestCrossGroupShare(selectedScope, shareTargetKey || undefined)
+                }
+              >
+                发起跨群共享审批
+              </Button>
+            </>
+          )}
+        </div>
       </div>
-    </div>
+    </RuledSection>
   );
 }
 
-/** Tab 2: displays bound host sessions, isolation controls, and attach/create session selectors. */
 export function ScopeSessionsTab(props: ScopeSessionsTabProps) {
   const {
     selectedScope,
@@ -161,46 +162,35 @@ export function ScopeSessionsTab(props: ScopeSessionsTabProps) {
   } = props;
 
   return (
-    <div className="space-y-2.5">
-      {selectedScope.boundSessionIds.length > 0 ? (
-        <div className="space-y-1.5">
-          <div className="text-xs font-medium text-fg">已绑定的 AI 对话</div>
-          <div className="space-y-1.5">
+    <div className="space-y-6">
+      <RuledSection title="已关联对话" count={selectedScope.boundSessionIds.length} level={3}>
+        {selectedScope.boundSessionIds.length === 0 ? (
+          <div className="py-2 text-xs text-fg-muted">暂未关联对话</div>
+        ) : (
+          <div className="divide-y divide-line-muted">
             {selectedScope.boundSessionIds.map((sid) => {
               const isCurrent = sid === currentSessionId;
               const label =
-                sessionTitleById.get(sid) ??
-                (isCurrent ? "当前正在查看的对话" : `对话 ${sid.slice(0, 12)}`);
+                sessionTitleById.get(sid) ?? (isCurrent ? "当前对话" : `对话 ${sid.slice(0, 12)}`);
               return (
-                <div
+                <ListRow
                   key={sid}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line/70 bg-surface-subtle/40 px-2.5 py-1.5 text-xs"
-                >
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="truncate font-medium text-fg">{label}</span>
-                    {isCurrent && (
-                      <Badge tone="success" size="sm">
-                        当前对话
-                      </Badge>
-                    )}
-                  </div>
-                  {onOpenSession && (
-                    <Button variant="secondary" size="sm" onClick={() => onOpenSession(sid)}>
-                      打开对话 →
-                    </Button>
-                  )}
-                </div>
+                  leading={<Dot tone={isCurrent ? "success" : "neutral"} />}
+                  title={label}
+                  meta={isCurrent ? "当前" : undefined}
+                  trailing={
+                    onOpenSession ? (
+                      <TextAction onClick={() => onOpenSession(sid)}>打开</TextAction>
+                    ) : undefined
+                  }
+                />
               );
             })}
           </div>
-        </div>
-      ) : (
-        <Notice tone="info">
-          这个群还没有绑定 AI 对话。你可以直接给它新建一个专属对话（互不串话），或者绑定到已有对话。
-        </Notice>
-      )}
+        )}
+      </RuledSection>
 
-      <ScopeIsolationCard
+      <ScopeIsolationSection
         selectedScope={selectedScope}
         selectedIsolation={props.selectedIsolation}
         peerScopes={props.peerScopes}
@@ -213,31 +203,32 @@ export function ScopeSessionsTab(props: ScopeSessionsTabProps) {
         onOpenSession={onOpenSession}
       />
 
-      <div className="space-y-2 rounded-lg border border-line/70 bg-surface-subtle/40 p-2.5">
-        <div className="text-xs font-medium text-fg">添加或切换关联对话</div>
+      <RuledSection title="切换或新建关联对话" level={3}>
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="选择要关联的对话"
-            value={targetSessionId}
-            onChange={(e) => onTargetSessionChange(e.target.value)}
-            className="h-8 min-w-[10rem] flex-1 rounded-control border border-line bg-surface px-2 text-xs text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-          >
-            <option value={currentSessionId}>当前打开的对话</option>
-            {availableSessions
-              .filter((s) => s.sessionId !== currentSessionId)
-              .map((s) => (
-                <option key={s.sessionId} value={s.sessionId}>
-                  {s.title || s.sessionId}
-                </option>
-              ))}
-          </select>
+          <div className="min-w-[11rem] flex-1">
+            <Select
+              aria-label="选择要关联的对话"
+              size="sm"
+              value={targetSessionId}
+              onChange={(e) => onTargetSessionChange(e.target.value)}
+            >
+              <option value={currentSessionId}>当前打开的对话</option>
+              {availableSessions
+                .filter((s) => s.sessionId !== currentSessionId)
+                .map((s) => (
+                  <option key={s.sessionId} value={s.sessionId}>
+                    {s.title || s.sessionId}
+                  </option>
+                ))}
+            </Select>
+          </div>
           <Button
             variant="secondary"
             size="sm"
             disabled={busy}
             onClick={() => void onAttachExisting(selectedScope)}
           >
-            关联已有对话
+            关联已有
           </Button>
           <Button
             variant="primary"
@@ -245,15 +236,14 @@ export function ScopeSessionsTab(props: ScopeSessionsTabProps) {
             disabled={busy}
             onClick={() => void onCreateSessionAndBind(selectedScope)}
           >
-            新建专属对话并关联
+            新建专属对话
           </Button>
         </div>
-      </div>
+      </RuledSection>
     </div>
   );
 }
 
-/** Tab 3: local message history retention switch, purge control, and scrollable transcript. */
 export function ScopeHistoryTab({
   selectedScope,
   historyData,
@@ -274,131 +264,108 @@ export function ScopeHistoryTab({
     (selectedScope.capabilities.localHistoryEnabled ? "local_db" : "none");
   const sourceMeta = HISTORY_SOURCE_BADGE_META[effectiveSource];
   const hasMessages = Boolean(historyData && historyData.messages.length > 0);
-  const isDisabledLocalOnly =
-    !hasMessages &&
-    (effectiveSource === "none" ||
-      (!selectedScope.capabilities.localHistoryEnabled && effectiveSource !== "remote"));
+  const canPurge =
+    !historyBusy &&
+    hasMessages &&
+    !(effectiveSource === "remote" && !selectedScope.capabilities.localHistoryEnabled);
 
   return (
-    <div className="space-y-2 rounded-lg border border-line/70 bg-surface-subtle/40 p-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-medium text-fg">保存本机聊天记录</span>
-            <Badge tone={sourceMeta.tone} size="sm">
-              {sourceMeta.label}
-            </Badge>
-          </div>
-          <div className="text-[11px] text-fg-muted">
-            默认关闭以保护隐私；开启后仅保存在你的电脑本地，方便回看，绝不上传。
-          </div>
+    <RuledSection
+      title="聊天记录"
+      count={historyData?.messages.length}
+      level={3}
+      info="支持按需拉取平台远端历史或保存本机局部记录；关闭本机记录时不落盘。"
+      actions={
+        <div className="flex items-center gap-2 text-xs">
+          <span className="text-fg-muted">{sourceMeta.label}</span>
+          {canPurge && (
+            <TextAction tone="danger" onClick={() => void onPurge(selectedScope)}>
+              清空
+            </TextAction>
+          )}
         </div>
-        <div className="flex items-center gap-2">
-          <Switch
+      }
+    >
+      <div className="space-y-3">
+        <SettingsGroup>
+          <ToggleRow
+            label="保存本机记录"
+            info="仅保存在本机数据库，绝不上传。"
             checked={selectedScope.capabilities.localHistoryEnabled}
             disabled={historyBusy}
             onChange={(next) => void onToggleHistory(selectedScope, next)}
           />
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={
-              historyBusy ||
-              (historyData?.messages.length ?? 0) === 0 ||
-              (effectiveSource === "remote" && !selectedScope.capabilities.localHistoryEnabled)
-            }
-            onClick={() => void onPurge(selectedScope)}
-          >
-            清空记录
-          </Button>
-        </div>
-      </div>
+        </SettingsGroup>
 
-      {historyData?.notice && (
-        <div className="break-words rounded-lg border border-line/60 bg-surface px-2.5 py-1.5 text-[11px] leading-relaxed text-fg-subtle">
-          {historyData.notice}
-        </div>
-      )}
+        {historyData?.notice && <Notice tone="info">{historyData.notice}</Notice>}
 
-      {historyLoading ? (
-        <Skeleton className="h-16 w-full" />
-      ) : hasMessages ? (
-        <div className="max-h-52 space-y-1.5 overflow-y-auto rounded-lg border border-line/60 bg-surface p-2">
-          {historyData!.messages.map((m) => (
-            <div key={m.id} className="rounded-md bg-surface-subtle/60 px-2 py-1.5 text-xs">
-              <div className="flex items-center justify-between gap-2 text-[11px] text-fg-muted">
-                <span className="font-medium text-fg-subtle">
-                  {m.direction === "outbound" ? "机器人回复" : m.senderLabel || "群成员"}
-                </span>
-                <span>{new Date(m.createdAtMs).toLocaleTimeString()}</span>
-              </div>
-              {m.body && (
-                <div className="mt-0.5 whitespace-pre-wrap break-words text-fg">{m.body}</div>
-              )}
-              {m.attachments && m.attachments.length > 0 && (
-                <div className="mt-1 flex flex-wrap gap-1">
-                  {m.attachments.map((att, idx) => (
-                    <Badge key={`${m.id}-att-${idx}`} tone="neutral" size="sm">
-                      {formatAttachmentPill(att)}
-                    </Badge>
-                  ))}
+        {historyLoading ? (
+          <Skeleton className="h-20 w-full" />
+        ) : hasMessages ? (
+          <div className="divide-y divide-line-muted border-t border-line-muted">
+            {historyData!.messages.map((m) => (
+              <div key={m.id} className="py-2 text-xs">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-fg-muted">
+                  <span className="font-medium text-fg-subtle">
+                    {m.direction === "outbound" ? "机器人" : m.senderLabel || "成员"}
+                  </span>
+                  <span className="tabular-nums">
+                    {new Date(m.createdAtMs).toLocaleTimeString()}
+                  </span>
                 </div>
-              )}
-            </div>
-          ))}
-        </div>
-      ) : isDisabledLocalOnly ? (
-        <Notice tone="info">
-          当前未保存本机聊天记录。打开上方开关后，之后收到的消息会在这里显示。
-        </Notice>
-      ) : (
-        <div className="rounded-lg border border-dashed border-line bg-surface px-3 py-3 text-center text-xs text-fg-muted">
-          {effectiveSource === "remote"
-            ? "平台远端暂无最近消息。"
-            : "已开启本机记录，暂未收到新消息。"}
-        </div>
-      )}
-    </div>
+                {m.body && (
+                  <div className="mt-0.5 whitespace-pre-wrap break-words text-fg">{m.body}</div>
+                )}
+                {m.attachments && m.attachments.length > 0 && (
+                  <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] text-fg-muted">
+                    {m.attachments.map((att, idx) => (
+                      <span key={`${m.id}-att-${idx}`}>{formatAttachmentPill(att)}</span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="py-4 text-center text-xs text-fg-muted">
+            {effectiveSource === "none" ? "未开启本机记录" : "暂无最近消息"}
+          </div>
+        )}
+      </div>
+    </RuledSection>
   );
 }
 
-/** Tab 4: recent outbound delivery audit receipts for the selected scope. */
 export function ScopeDeliveriesTab({
   deliveries,
 }: {
   deliveries: readonly WorldDeliveryRecord[];
 }) {
   return (
-    <div className="space-y-2">
+    <RuledSection
+      title="投递状态"
+      count={deliveries.length}
+      level={3}
+      info="记录最近发出的消息是否送达、延迟或因目标变更被安全拦截。"
+    >
       {deliveries.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-line bg-surface-subtle/30 px-3 py-4 text-center text-xs text-fg-muted">
-          最近还没有发出过回复。机器人回复群消息后，每一条是否送达、有没有被安全拦截都会记在这里。
-        </div>
+        <div className="py-4 text-center text-xs text-fg-muted">暂无投递记录</div>
       ) : (
-        <div className="space-y-1.5">
-          {deliveries.slice(0, 10).map((d) => {
+        <div className="divide-y divide-line-muted">
+          {deliveries.slice(0, 12).map((d) => {
             const meta = DELIVERY_BADGE_META[d.state];
             return (
-              <div
+              <ListRow
                 key={d.id}
-                className="rounded-lg border border-line/70 bg-surface-subtle/40 px-2.5 py-2 text-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <Badge tone={meta.tone} size="sm">
-                    {meta.label}
-                  </Badge>
-                  <span className="text-[11px] text-fg-muted">
-                    {new Date(d.updatedAt).toLocaleTimeString()}
-                  </span>
-                </div>
-                <div className="mt-1 text-[11px] leading-relaxed text-fg">
-                  {d.reason || meta.hint}
-                </div>
-              </div>
+                leading={<Dot tone={meta.tone} />}
+                title={meta.label}
+                description={d.reason || meta.hint}
+                meta={new Date(d.updatedAt).toLocaleTimeString()}
+              />
             );
           })}
         </div>
       )}
-    </div>
+    </RuledSection>
   );
 }

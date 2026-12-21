@@ -1,16 +1,26 @@
 /**
- * Compact Split-Pane Bot & Group Workbench ("我的机器人与群"):
- * Composes PendingOwners, Questions, Workers, Filters, BotTreeSection,
- * WorldBotFallbackCard, and `WorldScopeDetailCard`.
+ * Responsive SplitPane Spaces Workbench ("空间"):
+ * - Top hairline alert strips ONLY when active (pending owners, questions, workers)
+ * - Wide (>= 680px): Penguin native SplitPane (left tree + right 3-section inspector)
+ * - Narrow (< 680px): Single-column master/detail toggle with "← 返回空间列表"
  */
-import { useEffect, useMemo, useState } from "react";
-import { Button, EmptyState, toastError, toastSuccess } from "@prismshadow/penguin-ui";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Button,
+  EmptyState,
+  SplitPane,
+  TextAction,
+  toastError,
+  toastSuccess,
+} from "@prismshadow/penguin-ui";
 import type {
   WorldBotInfo,
   WorldDiagnosticResult,
   WorldOverviewResponse,
   WorldPendingOwnerClaim,
+  WorldPlatform,
   WorldScopeNode,
+  WorldSessionGranularity,
 } from "../../shared/vocabulary.js";
 import {
   stopWorldScopeTurn,
@@ -24,21 +34,22 @@ import {
 import { friendlyWorldError } from "../api-meta";
 import { BotTreeSection } from "./BotTreeSection";
 import { WorldBotFallbackCard } from "./WorldBotSettingsBar";
-import { WorldFiltersPanel } from "./WorldFiltersPanel";
 import { WorldPendingOwnersBanner } from "./WorldPendingOwnersBanner";
-import { WorldPlaybookCards } from "./WorldPlaybookCards";
 import { WorldQuestionsStrip } from "./WorldQuestionsStrip";
 import { WorldScopeDetailCard } from "./scope-detail/WorldScopeDetailCard";
 import {
   buildBotTree,
   buildDeliveriesByScope,
   buildScopeLabelMap,
+  filterBotTree,
   resolveActiveBot,
   WorldTreeToolbar,
 } from "./WorldTreeToolbar";
 import { WorldWorkerStrip } from "./WorldWorkerStrip";
 
-/** Props for `WorldTreeView`. */
+const NARROW_BREAKPOINT_PX = 680;
+const DEFAULT_PANE_WIDTH_PX = 250;
+
 export interface WorldTreeViewProps {
   overview: WorldOverviewResponse;
   currentSessionId: string;
@@ -57,13 +68,38 @@ export interface WorldTreeViewProps {
   ) => Promise<ClaimWorldFirstOwnerResponse | void>;
   onUpsertFilter?: (input: UpsertWorldFilterInput) => Promise<void>;
   onDeleteFilter?: (name: string) => Promise<void>;
+  onOpenFilterDrawer?: (filterName?: string) => void;
+  onPrefillComposer?: (prompt: string) => void;
   onSelectScopeKey?: (scopeKey: string | null) => void;
   onOpenSession?: (sessionId: string) => void;
   onRefresh: () => Promise<void>;
-  onOpenWizard: () => void;
+  onOpenWizard: (preset?: {
+    platform?: WorldPlatform;
+    granularity?: WorldSessionGranularity;
+  }) => void;
 }
 
-/** Renders the top status banners (owner claims, interactive questions, and running workers). */
+function useContainerNarrow(ref: React.RefObject<HTMLDivElement | null>): boolean {
+  const [narrow, setNarrow] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = (width: number) => {
+      if (width > 0) setNarrow(width < NARROW_BREAKPOINT_PX);
+    };
+    update(el.getBoundingClientRect().width);
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) update(entry.contentRect.width);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+
+  return narrow;
+}
+
 function TreeStatusStrips({
   overview,
   scopeLabelByKey,
@@ -112,15 +148,17 @@ function TreeStatusStrips({
   );
 }
 
-/** Hook managing tree selection, expansion state, bot connectivity probes, and turn cancellation. */
 function useWorldTreeState(
   overview: WorldOverviewResponse,
   onSelectScopeKey: ((scopeKey: string | null) => void) | undefined,
   onRefresh: () => Promise<void>,
 ) {
-  const [treeCollapsed, setTreeCollapsed] = useState(false);
+  const [paneWidth, setPaneWidth] = useState(DEFAULT_PANE_WIDTH_PX);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [mobileShowDetail, setMobileShowDetail] = useState(false);
   const [expandedBots, setExpandedBots] = useState<Record<string, boolean>>({});
   const [expandedChats, setExpandedChats] = useState<Record<string, boolean>>({});
+  const [inspectBotMode, setInspectBotMode] = useState(false);
   const [selectedScopeKey, setSelectedScopeKey] = useState<string | null>(
     overview.scopes[0]?.scopeKey ?? null,
   );
@@ -128,14 +166,18 @@ function useWorldTreeState(
     overview.bots[0] ? `${overview.bots[0].platform}:${overview.bots[0].botId}` : null,
   );
   const [testingBotKey, setTestingBotKey] = useState<string | null>(null);
-  const [localDiagnostics, setLocalDiagnostics] = useState<Record<string, WorldDiagnosticResult>>({});
-  const [stoppingKey, setStoppingKey] = useState<string | null>(null);
-  const [stopFeedback, setStopFeedback] = useState<{ scopeKey: string; summary: string } | null>(null);
-
-  const selectedScope = useMemo(
-    () => overview.scopes.find((s) => s.scopeKey === selectedScopeKey) ?? overview.scopes[0] ?? null,
-    [overview.scopes, selectedScopeKey],
+  const [localDiagnostics, setLocalDiagnostics] = useState<Record<string, WorldDiagnosticResult>>(
+    {},
   );
+  const [stoppingKey, setStoppingKey] = useState<string | null>(null);
+  const [stopFeedback, setStopFeedback] = useState<{ scopeKey: string; summary: string } | null>(
+    null,
+  );
+
+  const selectedScope = useMemo(() => {
+    if (inspectBotMode) return null;
+    return overview.scopes.find((s) => s.scopeKey === selectedScopeKey) ?? overview.scopes[0] ?? null;
+  }, [inspectBotMode, overview.scopes, selectedScopeKey]);
 
   useEffect(() => {
     onSelectScopeKey?.(selectedScope?.scopeKey ?? null);
@@ -147,7 +189,10 @@ function useWorldTreeState(
   );
   const activeBotKey = activeBot ? `${activeBot.platform}:${activeBot.botId}` : null;
   const activeDiagnostic: WorldDiagnosticResult | null = activeBotKey
-    ? (localDiagnostics[activeBotKey] ?? overview.diagnosticsByBot?.[activeBotKey] ?? activeBot?.lastDiagnostic ?? null)
+    ? (localDiagnostics[activeBotKey] ??
+      overview.diagnosticsByBot?.[activeBotKey] ??
+      activeBot?.lastDiagnostic ??
+      null)
     : null;
 
   const deliveriesByScope = useMemo(
@@ -155,7 +200,23 @@ function useWorldTreeState(
     [overview.deliveries],
   );
   const scopeLabelByKey = useMemo(() => buildScopeLabelMap(overview), [overview]);
-  const tree = useMemo(() => buildBotTree(overview), [overview]);
+  const fullTree = useMemo(() => buildBotTree(overview), [overview]);
+  const filteredTree = useMemo(
+    () => filterBotTree(fullTree, searchQuery),
+    [fullTree, searchQuery],
+  );
+
+  const handleSelectScope = (scopeKey: string) => {
+    setInspectBotMode(false);
+    setSelectedScopeKey(scopeKey);
+    setMobileShowDetail(true);
+  };
+
+  const handleSelectBot = (botKey: string) => {
+    setSelectedBotKey(botKey);
+    setInspectBotMode(true);
+    setMobileShowDetail(true);
+  };
 
   const handleTestBot = async (bot: WorldBotInfo) => {
     const key = `${bot.platform}:${bot.botId}`;
@@ -169,7 +230,7 @@ function useWorldTreeState(
         ...(bot.hasCredentials ? { liveProbe: true } : {}),
       });
       setLocalDiagnostics((prev) => ({ ...prev, [key]: res }));
-      if (res.ok) toastSuccess("连接检测通过，机器人状态正常");
+      if (res.ok) toastSuccess("连接检测通过");
       else toastError(res.fixHint || res.summary);
       await onRefresh();
     } catch (err) {
@@ -196,19 +257,39 @@ function useWorldTreeState(
   };
 
   return {
-    treeCollapsed, setTreeCollapsed, expandedBots, setExpandedBots, expandedChats, setExpandedChats,
-    selectedScope, setSelectedScopeKey, setSelectedBotKey, activeBot, activeBotKey,
-    activeDiagnostic, testingBotKey, localDiagnostics, stoppingKey, stopFeedback, setStopFeedback,
-    deliveriesByScope, scopeLabelByKey, tree, handleTestBot, handleStopTurn,
+    paneWidth,
+    setPaneWidth,
+    searchQuery,
+    setSearchQuery,
+    mobileShowDetail,
+    setMobileShowDetail,
+    expandedBots,
+    setExpandedBots,
+    expandedChats,
+    setExpandedChats,
+    selectedScope,
+    activeBot,
+    activeBotKey,
+    activeDiagnostic,
+    testingBotKey,
+    localDiagnostics,
+    stoppingKey,
+    stopFeedback,
+    setStopFeedback,
+    deliveriesByScope,
+    scopeLabelByKey,
+    filteredTree,
+    handleSelectScope,
+    handleSelectBot,
+    handleTestBot,
+    handleStopTurn,
   };
 }
 
-/**
- * Primary bot & scope workbench view: displays live runtime strips, a collapsible
- * 3-level bot/group/topic tree, the selected scope's detail card, hook filters, and playbooks.
- */
 export function WorldTreeView(props: WorldTreeViewProps) {
   const { overview, currentSessionId, availableSessions, busy, onRefresh, onOpenWizard } = props;
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const isNarrow = useContainerNarrow(containerRef);
   const st = useWorldTreeState(overview, props.onSelectScopeKey, onRefresh);
 
   const strips = (
@@ -224,119 +305,138 @@ export function WorldTreeView(props: WorldTreeViewProps) {
     />
   );
 
-  const filtersPanel = (
-    <WorldFiltersPanel
-      filters={overview.filters ?? []}
-      bindings={overview.bindings}
-      selectedScopeKey={st.selectedScope?.scopeKey ?? null}
-      busy={busy}
-      onUpsertFilter={props.onUpsertFilter}
-      onDeleteFilter={props.onDeleteFilter}
-      onRefresh={onRefresh}
-    />
-  );
-
   if (overview.bots.length === 0) {
     return (
-      <div className="space-y-3">
+      <div className="space-y-4">
         {strips}
         <EmptyState
-          title="还没有添加任何聊天机器人"
-          description="点下方按钮，按 3 步引导接入 QQ、微信、飞书、Telegram、Discord 或 GitHub，完全不用敲命令。"
+          title="还没有接入任何机器人"
+          description="添加 QQ、微信、飞书、Telegram、Discord 或 GitHub 机器人后，空间会自动出现在这里。"
           action={
-            <Button variant="primary" size="sm" onClick={onOpenWizard}>
+            <Button variant="primary" size="sm" onClick={() => onOpenWizard()}>
               + 添加第一个机器人
             </Button>
           }
         />
-        {filtersPanel}
-        <WorldPlaybookCards />
       </div>
     );
   }
 
-  return (
-    <div className="space-y-2.5">
-      {strips}
-
+  const treeColumn = (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <WorldTreeToolbar
-        overview={overview}
-        treeCollapsed={st.treeCollapsed}
-        selectedScope={st.selectedScope}
-        activeBotKey={st.activeBotKey}
-        onSelectScopeKey={st.setSelectedScopeKey}
-        onSelectBotKey={st.setSelectedBotKey}
-        onToggleCollapse={() => st.setTreeCollapsed((v) => !v)}
+        query={st.searchQuery}
+        onQueryChange={st.setSearchQuery}
         onOpenWizard={onOpenWizard}
       />
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {st.filteredTree.length === 0 ? (
+          <div className="p-4 text-center text-xs text-fg-muted">没有匹配的空间</div>
+        ) : (
+          <BotTreeSection
+            tree={st.filteredTree}
+            overview={overview}
+            expandedBots={st.expandedBots}
+            expandedChats={st.expandedChats}
+            localDiagnostics={st.localDiagnostics}
+            deliveriesByScope={st.deliveriesByScope}
+            selectedScopeKey={st.selectedScope?.scopeKey ?? null}
+            selectedBotKey={st.activeBotKey}
+            onToggleBot={(bKey, nextOpen) =>
+              st.setExpandedBots((p) => ({ ...p, [bKey]: nextOpen }))
+            }
+            onSelectBot={st.handleSelectBot}
+            onToggleChat={(chatKey, nextOpen) =>
+              st.setExpandedChats((p) => ({ ...p, [chatKey]: nextOpen }))
+            }
+            onSelectScope={st.handleSelectScope}
+          />
+        )}
+      </div>
+    </div>
+  );
 
-      {!st.treeCollapsed && (
-        <BotTreeSection
-          tree={st.tree}
-          overview={overview}
-          expandedBots={st.expandedBots}
-          expandedChats={st.expandedChats}
-          localDiagnostics={st.localDiagnostics}
-          deliveriesByScope={st.deliveriesByScope}
-          selectedScopeKey={st.selectedScope?.scopeKey ?? null}
-          onToggleBot={(bKey, nextOpen) => {
-            st.setSelectedBotKey(bKey);
-            st.setExpandedBots((p) => ({ ...p, [bKey]: nextOpen }));
-          }}
-          onToggleChat={(chatKey, nextOpen) =>
-            st.setExpandedChats((p) => ({ ...p, [chatKey]: nextOpen }))
-          }
-          onSelectScope={st.setSelectedScopeKey}
-        />
+  const detailContent = st.selectedScope ? (
+    <WorldScopeDetailCard
+      selectedScope={st.selectedScope}
+      overview={overview}
+      activeBot={st.activeBot}
+      activeDiagnostic={st.activeDiagnostic}
+      testingActiveBot={st.testingBotKey === st.activeBotKey}
+      currentSessionId={currentSessionId}
+      availableSessions={availableSessions}
+      selectedDeliveries={st.deliveriesByScope.get(st.selectedScope.scopeKey) ?? []}
+      busy={busy}
+      stoppingKey={st.stoppingKey}
+      stopFeedback={st.stopFeedback}
+      onDismissStopFeedback={() => st.setStopFeedback(null)}
+      onStopTurn={st.handleStopTurn}
+      onTestBot={st.handleTestBot}
+      onBindSession={props.onBindSession}
+      onPatchBinding={props.onPatchBinding}
+      onCreateSessionAndBind={props.onCreateSessionAndBind}
+      onUpdateAccount={props.onUpdateAccount}
+      onSplitIndependent={props.onSplitIndependent}
+      onRequestCrossGroupShare={props.onRequestCrossGroupShare}
+      onOpenFilterDrawer={props.onOpenFilterDrawer}
+      onPrefillComposer={props.onPrefillComposer}
+      onOpenSession={props.onOpenSession}
+      onRefresh={onRefresh}
+    />
+  ) : st.activeBot ? (
+    <WorldBotFallbackCard
+      bot={st.activeBot}
+      accounts={overview.accounts}
+      diagnostic={st.activeDiagnostic}
+      testing={st.testingBotKey === st.activeBotKey}
+      busy={busy}
+      onUpdateAccount={props.onUpdateAccount}
+      onOpenSession={props.onOpenSession}
+      onRefresh={onRefresh}
+      onTestBot={st.handleTestBot}
+    />
+  ) : null;
+
+  const detailRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (detailRef.current) detailRef.current.scrollTop = 0;
+  }, [st.selectedScope?.scopeKey, st.activeBotKey]);
+
+  const detailColumn = (
+    <div ref={detailRef} className="h-full min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-3">
+      {isNarrow && (
+        <div className="mb-3 border-b border-line pb-2 text-xs">
+          <TextAction onClick={() => st.setMobileShowDetail(false)}>← 返回空间列表</TextAction>
+        </div>
       )}
+      {detailContent}
+    </div>
+  );
 
-      {!st.selectedScope && st.activeBot && (
-        <WorldBotFallbackCard
-          bot={st.activeBot}
-          accounts={overview.accounts}
-          diagnostic={st.activeDiagnostic}
-          testing={st.testingBotKey === st.activeBotKey}
-          busy={busy}
-          onUpdateAccount={props.onUpdateAccount}
-          onOpenSession={props.onOpenSession}
-          onRefresh={onRefresh}
-          onTestBot={st.handleTestBot}
-        />
+  return (
+    <div ref={containerRef} className="flex min-h-0 flex-1 flex-col gap-3">
+      {strips}
+      {isNarrow ? (
+        <div className="min-h-[380px] flex-1 border-t border-line">
+          {st.mobileShowDetail && detailContent ? detailColumn : treeColumn}
+        </div>
+      ) : (
+        <div
+          style={{ height: "clamp(360px, 56vh, 560px)" }}
+          className="flex min-h-0 w-full overflow-hidden border-t border-line"
+        >
+          <SplitPane
+            size={st.paneWidth}
+            min={220}
+            max={360}
+            onResize={st.setPaneWidth}
+            label="调整空间树宽度"
+            first={treeColumn}
+            second={detailColumn}
+            className="h-full w-full min-h-0"
+          />
+        </div>
       )}
-
-      {st.selectedScope && (
-        <WorldScopeDetailCard
-          selectedScope={st.selectedScope}
-          overview={overview}
-          activeBot={st.activeBot}
-          activeDiagnostic={st.activeDiagnostic}
-          testingActiveBot={st.testingBotKey === st.activeBotKey}
-          currentSessionId={currentSessionId}
-          availableSessions={availableSessions}
-          selectedDeliveries={st.deliveriesByScope.get(st.selectedScope.scopeKey) ?? []}
-          busy={busy}
-          stoppingKey={st.stoppingKey}
-          stopFeedback={st.stopFeedback}
-          onDismissStopFeedback={() => st.setStopFeedback(null)}
-          onStopTurn={st.handleStopTurn}
-          onTestBot={st.handleTestBot}
-          onBindSession={props.onBindSession}
-          onPatchBinding={props.onPatchBinding}
-          onCreateSessionAndBind={props.onCreateSessionAndBind}
-          onUpdateAccount={props.onUpdateAccount}
-          onSplitIndependent={props.onSplitIndependent}
-          onRequestCrossGroupShare={props.onRequestCrossGroupShare}
-          onOpenSession={props.onOpenSession}
-          onRefresh={onRefresh}
-        />
-      )}
-
-      {filtersPanel}
-
-      <WorldPlaybookCards
-        scope={st.selectedScope}
-        platform={st.selectedScope?.platform ?? st.activeBot?.platform}
-      />
     </div>
   );
 }

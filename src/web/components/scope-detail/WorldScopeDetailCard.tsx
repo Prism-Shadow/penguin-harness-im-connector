@@ -1,16 +1,18 @@
 /**
- * Selected Scope 4-Tab Detail Inspector Card (thin composition shell):
- * Composes `ScopeQuickControls`, `WorldBotSettingsBar`, `ScopeCapabilitySection`,
- * `ScopeControllersSection`, and `ScopeSessionsAndHistoryTabs`.
+ * Selected Scope 3-Section RuledSection Inspector:
+ * - Header: Penguin native `EntityHeader` (name + Dot + platform/state + openSession button)
+ * - Section 1 · `RuledSection("即刻操作")` (Active Push / Pull / Relay / Stop)
+ * - Section 2 · `RuledSection("自动接发")` (Passive routing rules via SettingsGroup)
+ * - Section 3 · `CollapsibleSection("能力与安全", defaultOpen={false})`
+ *   (Platform capability Table + Trusted controllers + Quick playbooks)
  */
 import { useState } from "react";
-import { Badge, Segmented } from "@prismshadow/penguin-ui";
+import { Button, CollapsibleSection, Dot, Drawer, EntityHeader } from "@prismshadow/penguin-ui";
 import type {
   WorldBotInfo,
   WorldDeliveryRecord,
   WorldDiagnosticResult,
   WorldOverviewResponse,
-  WorldScopeIsolationInfo,
   WorldScopeNode,
 } from "../../../shared/vocabulary.js";
 import type {
@@ -18,12 +20,8 @@ import type {
   CreateWorldBindingPayload,
   PatchWorldBindingPayload,
 } from "../../api";
-import { getGitHubResourceBadgeMeta } from "../../api-meta";
-import {
-  getPlatformBadgeMeta,
-  resolveBotAccountName,
-  WorldBotSettingsBar,
-} from "../WorldBotSettingsBar";
+import { getPlatformBadgeMeta, resolveBotAccountName } from "../WorldBotSettingsBar";
+import { WorldPlaybookCards } from "../WorldPlaybookCards";
 import {
   formatGitHubScopeDisplay,
   formatIsolationBadge,
@@ -51,9 +49,6 @@ export {
   resolveScopeIsolation,
 };
 
-type InspectorTab = "overview" | "sessions" | "history" | "deliveries";
-
-/** Props for `WorldScopeDetailCard`. */
 export interface WorldScopeDetailCardProps {
   selectedScope: WorldScopeNode;
   overview: WorldOverviewResponse;
@@ -77,162 +72,107 @@ export interface WorldScopeDetailCardProps {
     scope: WorldScopeNode,
   ) => Promise<{ newSessionId?: string; summary?: string } | void>;
   onRequestCrossGroupShare?: (scope: WorldScopeNode, targetScopeKey?: string) => Promise<void>;
+  onOpenFilterDrawer?: (filterName?: string) => void;
+  onPrefillComposer?: (prompt: string) => void;
   onOpenSession?: (sessionId: string) => void;
   onRefresh: () => Promise<void>;
 }
 
-/** Header strip displaying platform, GitHub resource, isolation, pass-through, and binding count badges. */
-function ScopeDetailHeader({
-  selectedScope,
-  selectedIsolation,
-  selectedPassThrough,
-}: {
-  selectedScope: WorldScopeNode;
-  selectedIsolation: WorldScopeIsolationInfo;
-  selectedPassThrough: boolean;
-}) {
-  const scopePlatformBadge = getPlatformBadgeMeta(
-    selectedScope.platform,
-    selectedScope.platformLabel,
-  );
-  const ghBadge =
-    selectedScope.platform === "github"
-      ? getGitHubResourceBadgeMeta(selectedScope.scopeKey)
-      : null;
-  const isoBadge = formatIsolationBadge(selectedIsolation);
-
-  return (
-    <div className="flex flex-wrap items-start justify-between gap-2">
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge tone={scopePlatformBadge.tone} size="sm">
-            {scopePlatformBadge.label}
-          </Badge>
-          {ghBadge && (
-            <Badge tone={ghBadge.tone} size="sm">
-              {ghBadge.label}
-            </Badge>
-          )}
-          <span className="min-w-0 break-words text-sm font-medium text-fg">
-            {formatScopeHeaderTitle(selectedScope)}
-          </span>
-          {selectedScope.discovered && (
-            <Badge tone="attention" variant="solid" size="sm">
-              刚发现 · 待绑定
-            </Badge>
-          )}
-          {isoBadge && (
-            <Badge tone={isoBadge.tone} size="sm">
-              {isoBadge.text}
-            </Badge>
-          )}
-          {selectedPassThrough && (
-            <span title={PASS_THROUGH_TOOLTIP}>
-              <Badge tone="info" size="sm">
-                🎯 精确直通 (Pass-Through)
-              </Badge>
-            </span>
-          )}
-        </div>
-        <div className="mt-0.5 text-[11px] text-fg-muted">{selectedScope.hint}</div>
-      </div>
-      <Badge tone={selectedScope.boundSessionIds.length > 0 ? "success" : "attention"} size="sm">
-        {selectedScope.boundSessionIds.length > 0
-          ? `已绑定 ${selectedScope.boundSessionIds.length} 个对话`
-          : "暂未绑定对话"}
-      </Badge>
-    </div>
-  );
+function resolveScopeHeaderMeta(
+  scope: WorldScopeNode,
+  isPassThrough: boolean,
+  primaryOn?: string,
+): { dotTone: "success" | "info" | "attention" | "neutral"; stateText: string } {
+  if (scope.discovered || scope.boundSessionIds.length === 0) {
+    return { dotTone: "attention", stateText: "未绑定" };
+  }
+  if (isPassThrough) {
+    return { dotTone: "info", stateText: "直通 Worker" };
+  }
+  if (primaryOn === "off") {
+    return { dotTone: "neutral", stateText: "静默" };
+  }
+  if (primaryOn === "all" || (!primaryOn && scope.capabilities.observeAll)) {
+    return { dotTone: "success", stateText: "全量" };
+  }
+  return { dotTone: "success", stateText: "仅 @" };
 }
 
-/** Renders the active inspector tab body (overview, sessions, history, or deliveries). */
-function ScopeDetailActiveTab({
-  inspectorTab,
+function ScopeDetailDrawers({
   props,
   detail,
-  historyCount,
+  historyDrawerOpen,
+  sessionsDrawerOpen,
+  onCloseHistory,
+  onCloseSessions,
 }: {
-  inspectorTab: InspectorTab;
   props: WorldScopeDetailCardProps;
   detail: ReturnType<typeof useScopeDetail>;
-  historyCount: number;
+  historyDrawerOpen: boolean;
+  sessionsDrawerOpen: boolean;
+  onCloseHistory: () => void;
+  onCloseSessions: () => void;
 }) {
-  if (inspectorTab === "overview") {
-    return (
-      <div className="space-y-2.5">
-        {props.activeBot && (
-          <WorldBotSettingsBar
-            bot={props.activeBot}
-            accounts={props.overview.accounts}
+  return (
+    <>
+      <Drawer
+        open={historyDrawerOpen}
+        side="right"
+        title="历史与投递"
+        onClose={onCloseHistory}
+        widthClass="max-w-md"
+      >
+        <div className="space-y-6 p-4">
+          <ScopeHistoryTab
+            selectedScope={props.selectedScope}
+            historyData={detail.historyData}
+            historyLoading={detail.historyLoading}
+            historyBusy={detail.historyBusy}
+            onToggleHistory={detail.toggleHistory}
+            onPurge={detail.handlePurge}
+          />
+          <ScopeDeliveriesTab deliveries={props.selectedDeliveries} />
+        </div>
+      </Drawer>
+
+      <Drawer
+        open={sessionsDrawerOpen}
+        side="right"
+        title="关联对话与共享"
+        onClose={onCloseSessions}
+        widthClass="max-w-md"
+      >
+        <div className="p-4">
+          <ScopeSessionsTab
+            selectedScope={props.selectedScope}
+            selectedIsolation={detail.selectedIsolation}
+            currentSessionId={props.currentSessionId}
+            availableSessions={props.availableSessions}
+            sessionTitleById={detail.sessionTitleById}
+            peerScopes={detail.peerScopes}
+            targetSessionId={detail.targetSessionId}
+            onTargetSessionChange={detail.setTargetSessionId}
+            shareTargetKey={detail.shareTargetKey}
+            onShareTargetChange={detail.setShareTargetKey}
+            splitFeedback={detail.splitFeedback}
             busy={props.busy}
-            showTransportStrip
-            onUpdateAccount={props.onUpdateAccount}
+            onSplitSelected={detail.handleSplitSelected}
+            onRequestCrossGroupShare={props.onRequestCrossGroupShare}
+            onAttachExisting={detail.handleAttachExisting}
+            onCreateSessionAndBind={props.onCreateSessionAndBind}
             onOpenSession={props.onOpenSession}
-            onRefresh={props.onRefresh}
           />
-        )}
-        <ScopeCapabilitySection
-          selectedScope={props.selectedScope}
-          historyCount={historyCount}
-          selectedPassThrough={detail.selectedPassThrough}
-          selectedCursors={detail.selectedCursors}
-          activeBot={props.activeBot}
-          activeDiagnostic={props.activeDiagnostic}
-          testingActiveBot={props.testingActiveBot}
-          onTestBot={props.onTestBot}
-        />
-        {props.activeBot && (
-          <ScopeControllersSection
-            bot={props.activeBot}
-            accountName={resolveBotAccountName(props.activeBot, props.overview.accounts)}
-            onRefresh={props.onRefresh}
-          />
-        )}
-      </div>
-    );
-  }
-  if (inspectorTab === "sessions") {
-    return (
-      <ScopeSessionsTab
-        selectedScope={props.selectedScope}
-        selectedIsolation={detail.selectedIsolation}
-        currentSessionId={props.currentSessionId}
-        availableSessions={props.availableSessions}
-        sessionTitleById={detail.sessionTitleById}
-        peerScopes={detail.peerScopes}
-        targetSessionId={detail.targetSessionId}
-        onTargetSessionChange={detail.setTargetSessionId}
-        shareTargetKey={detail.shareTargetKey}
-        onShareTargetChange={detail.setShareTargetKey}
-        splitFeedback={detail.splitFeedback}
-        busy={props.busy}
-        onSplitSelected={detail.handleSplitSelected}
-        onRequestCrossGroupShare={props.onRequestCrossGroupShare}
-        onAttachExisting={detail.handleAttachExisting}
-        onCreateSessionAndBind={props.onCreateSessionAndBind}
-        onOpenSession={props.onOpenSession}
-      />
-    );
-  }
-  if (inspectorTab === "history") {
-    return (
-      <ScopeHistoryTab
-        selectedScope={props.selectedScope}
-        historyData={detail.historyData}
-        historyLoading={detail.historyLoading}
-        historyBusy={detail.historyBusy}
-        onToggleHistory={detail.toggleHistory}
-        onPurge={detail.handlePurge}
-      />
-    );
-  }
-  return <ScopeDeliveriesTab deliveries={props.selectedDeliveries} />;
+        </div>
+      </Drawer>
+    </>
+  );
 }
 
-/** 4-tab inspector card for the currently selected chat or GitHub repository scope. */
 export function WorldScopeDetailCard(props: WorldScopeDetailCardProps) {
-  const { selectedScope, currentSessionId, selectedDeliveries, busy } = props;
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
+  const { selectedScope, currentSessionId, busy } = props;
+  const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
+  const [sessionsDrawerOpen, setSessionsDrawerOpen] = useState(false);
+
   const detail = useScopeDetail({
     selectedScope,
     overview: props.overview,
@@ -243,20 +183,66 @@ export function WorldScopeDetailCard(props: WorldScopeDetailCardProps) {
     onRefresh: props.onRefresh,
   });
 
-  const historyCount = detail.historyData?.count ?? selectedScope.capabilities.localHistoryCount ?? 0;
+  const primaryBinding = detail.selectedScopeBindings[0];
+  const historyCount =
+    detail.historyData?.count ?? selectedScope.capabilities.localHistoryCount ?? 0;
+  const platformLabel = getPlatformBadgeMeta(
+    selectedScope.platform,
+    selectedScope.platformLabel,
+  ).label;
+  const headerState = resolveScopeHeaderMeta(
+    selectedScope,
+    detail.selectedPassThrough,
+    primaryBinding?.on,
+  );
+  const primarySessionId = selectedScope.boundSessionIds[0];
+  const primarySessionLabel = primarySessionId
+    ? (detail.sessionTitleById.get(primarySessionId) ??
+      (primarySessionId === currentSessionId
+        ? "当前对话"
+        : `对话 ${primarySessionId.slice(0, 10)}`))
+    : undefined;
+
+  const matrix = selectedScope.capabilityMatrix ?? [];
+  const allowedCount = matrix.filter((c) => c.status === "allowed").length;
+  const controllerCount = props.activeBot?.controllers?.length ?? 0;
+  const secMetaParts: string[] = [];
+  if (matrix.length > 0) secMetaParts.push(`${allowedCount}/${matrix.length} 能力可用`);
+  if (controllerCount > 0) secMetaParts.push(`${controllerCount} 位可信主人`);
 
   return (
-    <div className="space-y-2.5 rounded-xl border border-line bg-surface p-3">
-      <ScopeDetailHeader
-        selectedScope={selectedScope}
-        selectedIsolation={detail.selectedIsolation}
-        selectedPassThrough={detail.selectedPassThrough}
+    <div className="space-y-6">
+      <EntityHeader
+        name={formatScopeHeaderTitle(selectedScope)}
+        level={2}
+        meta={
+          <>
+            <Dot tone={headerState.dotTone} />
+            <span>
+              {platformLabel} · {headerState.stateText}
+            </span>
+          </>
+        }
+        actions={
+          primarySessionId && props.onOpenSession ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => props.onOpenSession!(primarySessionId)}
+            >
+              打开对话
+            </Button>
+          ) : undefined
+        }
       />
 
       <ScopeQuickControls
         selectedScope={selectedScope}
-        primaryBinding={detail.selectedScopeBindings[0]}
+        primaryBinding={primaryBinding}
         attachedFilters={detail.attachedScopeFilters}
+        isolation={detail.selectedIsolation}
+        sessionLabel={primarySessionLabel}
+        historyCount={historyCount}
         relayCandidates={detail.relayCandidates}
         currentSessionId={currentSessionId}
         busy={busy}
@@ -267,41 +253,56 @@ export function WorldScopeDetailCard(props: WorldScopeDetailCardProps) {
         onPatchBinding={props.onPatchBinding}
         onCreateSessionAndBind={props.onCreateSessionAndBind}
         onAttachExisting={detail.handleAttachExisting}
+        onSplitIndependent={
+          props.onSplitIndependent ? () => void detail.handleSplitSelected(selectedScope) : undefined
+        }
+        onOpenFilterDrawer={props.onOpenFilterDrawer}
+        onOpenHistoryDrawer={() => setHistoryDrawerOpen(true)}
+        onOpenSessionsDrawer={() => setSessionsDrawerOpen(true)}
         onOpenSession={props.onOpenSession}
         onRefresh={props.onRefresh}
       />
 
-      <div className="min-w-0 overflow-x-auto">
-        <Segmented<InspectorTab>
-          cols={4}
-          value={inspectorTab}
-          onChange={setInspectorTab}
-          options={[
-            { value: "overview", label: "概览与连接", shortLabel: "概览" },
-            {
-              value: "sessions",
-              label: `关联对话 (${selectedScope.boundSessionIds.length})`,
-              shortLabel: `对话(${selectedScope.boundSessionIds.length})`,
-            },
-            {
-              value: "history",
-              label: `本机记录 (${historyCount})`,
-              shortLabel: `记录(${historyCount})`,
-            },
-            {
-              value: "deliveries",
-              label: `投递状态 (${selectedDeliveries.length})`,
-              shortLabel: `投递(${selectedDeliveries.length})`,
-            },
-          ]}
-        />
-      </div>
+      <CollapsibleSection
+        title="能力与安全"
+        meta={secMetaParts.join(" · ") || undefined}
+        defaultOpen={false}
+      >
+        <div className="space-y-6 p-3.5">
+          <ScopeCapabilitySection
+            selectedScope={selectedScope}
+            historyCount={historyCount}
+            selectedPassThrough={detail.selectedPassThrough}
+            selectedCursors={detail.selectedCursors}
+            activeBot={props.activeBot}
+            activeDiagnostic={props.activeDiagnostic}
+            testingActiveBot={props.testingActiveBot}
+            onTestBot={props.onTestBot}
+          />
 
-      <ScopeDetailActiveTab
-        inspectorTab={inspectorTab}
+          {props.activeBot && (
+            <ScopeControllersSection
+              bot={props.activeBot}
+              accountName={resolveBotAccountName(props.activeBot, props.overview.accounts)}
+              onRefresh={props.onRefresh}
+            />
+          )}
+
+          <WorldPlaybookCards
+            scope={selectedScope}
+            platform={selectedScope.platform}
+            onPrefillComposer={props.onPrefillComposer}
+          />
+        </div>
+      </CollapsibleSection>
+
+      <ScopeDetailDrawers
         props={props}
         detail={detail}
-        historyCount={historyCount}
+        historyDrawerOpen={historyDrawerOpen}
+        sessionsDrawerOpen={sessionsDrawerOpen}
+        onCloseHistory={() => setHistoryDrawerOpen(false)}
+        onCloseSessions={() => setSessionsDrawerOpen(false)}
       />
     </div>
   );

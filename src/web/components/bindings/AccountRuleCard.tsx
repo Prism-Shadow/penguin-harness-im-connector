@@ -1,17 +1,80 @@
 /**
- * Whole-Account Auto-Session Rules Section & Card rendered inside `WorldBindingsView`.
- * Allows configuring per-account defaults (auto-session, group join policy, session granularity).
+ * Per-bot default rules section ("机器人默认规则") rendered inside `WorldBindingsView`.
+ * Uses Penguin native `RuledSection`, `ListRow`, `SettingsGroup`, `PrefRow`, `ToggleRow`,
+ * `ChoiceGroup`, `ConfirmModal`, and `Dot` — zero nested card boxes.
  */
 import { useState } from "react";
-import { Badge, Button, FieldLabel, Input, Segmented, Switch } from "@prismshadow/penguin-ui";
+import {
+  Button,
+  ChoiceGroup,
+  ConfirmModal,
+  Dot,
+  EmptyState,
+  Field,
+  Input,
+  ListRow,
+  PrefRow,
+  RuledSection,
+  Select,
+  SettingsGroup,
+  TextAction,
+  ToggleRow,
+  toastError,
+  toastSuccess,
+} from "@prismshadow/penguin-ui";
 import type {
   WorldAccountRecord,
+  WorldBackMode,
   WorldGroupJoinPolicy,
+  WorldOfflineCatchUpMode,
+  WorldOnMode,
   WorldPlatform,
   WorldSessionGranularity,
+  WorldTurnProgressMode,
 } from "../../../shared/vocabulary.js";
-import type { CreateWorldAccountPayload } from "../../api";
-import { BINDING_PLATFORM_LABELS } from "./BindingRowCard";
+import { updateWorldAccountSecurity, type CreateWorldAccountPayload } from "../../api";
+import { friendlyWorldError } from "../../api-meta";
+import {
+  BACK_LABELS,
+  BINDING_PLATFORM_LABELS,
+  OFFLINE_MODE_LABELS,
+  ON_MODE_LABELS,
+  PROGRESS_MODE_LABELS,
+} from "./BindingRowControls";
+
+const JOIN_POLICY_OPTIONS = [
+  { value: "discover_only", label: "先静默发现" },
+  { value: "auto_session", label: "自动建会话" },
+] as const;
+
+const GRANULARITY_OPTIONS = [
+  { value: "per_channel", label: "按群独立" },
+  { value: "per_account", label: "整号单会话" },
+] as const;
+
+const ON_OPTIONS = [
+  { value: "off", label: "不唤醒" },
+  { value: "mention", label: "被 @ 触发" },
+  { value: "all", label: "每句触发" },
+] as const;
+
+const BACK_OPTIONS = [
+  { value: "off", label: "不自动发" },
+  { value: "reply", label: "引用回复" },
+  { value: "send", label: "发新消息" },
+] as const;
+
+const PROGRESS_OPTIONS = [
+  { value: "off", label: "关闭" },
+  { value: "reaction", label: "表情回应" },
+  { value: "live_edit", label: "实时进度卡" },
+] as const;
+
+const OFFLINE_OPTIONS = [
+  { value: "skip_to_now", label: "跳过旧消息" },
+  { value: "digest_batch", label: "合批摘要" },
+  { value: "replay_recent", label: "回放最近" },
+] as const;
 
 /** Props for `AccountRulesSection`. */
 export interface AccountRulesSectionProps {
@@ -23,14 +86,15 @@ export interface AccountRulesSectionProps {
   onDeleteAccount: (name: string) => Promise<void>;
 }
 
-/** Patchable whole-account rule fields updated from `AccountRuleItemCard`. */
 interface AccountRulePatch {
   autoSession?: boolean;
   sessionGranularity?: WorldSessionGranularity;
   groupJoinPolicy?: WorldGroupJoinPolicy;
+  defaultOn?: WorldOnMode;
+  defaultBack?: WorldBackMode;
+  offlineCatchUp?: WorldOfflineCatchUpMode;
 }
 
-/** Resolves the effective session granularity for an account record. */
 function resolveAccountGranularity(acc: WorldAccountRecord): WorldSessionGranularity {
   return (
     acc.sessionGranularity ??
@@ -38,7 +102,6 @@ function resolveAccountGranularity(acc: WorldAccountRecord): WorldSessionGranula
   );
 }
 
-/** Resolves the effective group join policy for an account record. */
 function resolveAccountGroupJoinPolicy(acc: WorldAccountRecord): WorldGroupJoinPolicy {
   return (
     acc.groupJoinPolicy ??
@@ -46,61 +109,12 @@ function resolveAccountGroupJoinPolicy(acc: WorldAccountRecord): WorldGroupJoinP
   );
 }
 
-/** Policy and granularity toggles for a newly created whole-account rule. */
-function NewAccountPolicyFields({
-  groupJoinPolicy,
-  autoSession,
-  granularity,
-  onChangeGroupJoinPolicy,
-  onChangeAutoSession,
-  onChangeGranularity,
-}: {
-  groupJoinPolicy: WorldGroupJoinPolicy;
-  autoSession: boolean;
-  granularity: WorldSessionGranularity;
-  onChangeGroupJoinPolicy: (next: WorldGroupJoinPolicy) => void;
-  onChangeAutoSession: (next: boolean) => void;
-  onChangeGranularity: (next: WorldSessionGranularity) => void;
-}) {
-  return (
-    <>
-      <div className="space-y-1">
-        <FieldLabel>新拉进陌生群时的行为</FieldLabel>
-        <Segmented<WorldGroupJoinPolicy>
-          cols={2}
-          value={groupJoinPolicy}
-          onChange={onChangeGroupJoinPolicy}
-          options={[
-            { value: "discover_only", label: "先静默发现再通知我（防社死推荐）" },
-            { value: "auto_session", label: "自动建对话并按规则回复" },
-          ]}
-        />
-      </div>
-
-      <div className="flex items-center justify-between gap-2 rounded-lg border border-line/70 bg-surface px-2.5 py-2">
-        <span className="text-xs text-fg">新群发来消息时自动新建对话</span>
-        <Switch checked={autoSession} onChange={onChangeAutoSession} />
-      </div>
-
-      {autoSession && (
-        <div className="space-y-1">
-          <FieldLabel>对话隔离粒度</FieldLabel>
-          <Segmented<WorldSessionGranularity>
-            cols={2}
-            value={granularity}
-            onChange={onChangeGranularity}
-            options={[
-              { value: "per_channel", label: "🔒 按群独立会话" },
-              { value: "per_account", label: "🧭 整号单会话 · 原路回发" },
-            ]}
-          />
-        </div>
-      )}
-    </>
-  );
+function resolveAccountProgressMode(acc: WorldAccountRecord): WorldTurnProgressMode {
+  const raw = acc.turnProgressMode ?? acc.config?.turnProgressMode;
+  if (raw === "off" || raw === "live_edit" || raw === "reaction") return raw;
+  return "reaction";
 }
 
-/** Collapsible form for creating a new whole-account auto-session rule. */
 function NewAccountRuleForm({
   agents,
   defaultAgentId,
@@ -114,129 +128,149 @@ function NewAccountRuleForm({
   onSubmit: (payload: CreateWorldAccountPayload) => Promise<void>;
   onCancel: () => void;
 }) {
-  const [accPlatform, setAccPlatform] = useState<WorldPlatform>("feishu");
-  const [accBotId, setAccBotId] = useState("");
-  const [accBotLabel, setAccBotLabel] = useState("");
-  const [accAgentId, setAccAgentId] = useState(
-    defaultAgentId || agents[0]?.agentId || "default_agent",
-  );
-  const [accAutoSession, setAccAutoSession] = useState(true);
-  const [accGroupJoinPolicy, setAccGroupJoinPolicy] =
-    useState<WorldGroupJoinPolicy>("discover_only");
-  const [accGranularity, setAccGranularity] = useState<WorldSessionGranularity>("per_channel");
+  const [platform, setPlatform] = useState<WorldPlatform>("feishu");
+  const [botId, setBotId] = useState("");
+  const [botLabel, setBotLabel] = useState("");
+  const [agentId, setAgentId] = useState(defaultAgentId || agents[0]?.agentId || "default_agent");
+  const [autoSession, setAutoSession] = useState(true);
+  const [groupJoinPolicy, setGroupJoinPolicy] = useState<WorldGroupJoinPolicy>("discover_only");
+  const [granularity, setGranularity] = useState<WorldSessionGranularity>("per_channel");
 
   const handleSave = async () => {
-    const botId = accBotId.trim();
-    const agentId = accAgentId.trim();
-    if (!botId || !agentId) return;
+    const id = botId.trim();
+    const agent = agentId.trim();
+    if (!id || !agent) return;
     await onSubmit({
-      platform: accPlatform,
-      botId,
-      botLabel: accBotLabel.trim() || `${BINDING_PLATFORM_LABELS[accPlatform]} 机器人 (${botId})`,
-      agentId,
-      autoSession: accAutoSession,
-      sessionGranularity: accGranularity,
-      groupJoinPolicy: accGroupJoinPolicy,
+      platform,
+      botId: id,
+      botLabel: botLabel.trim() || `${BINDING_PLATFORM_LABELS[platform]} (${id})`,
+      agentId: agent,
+      autoSession,
+      sessionGranularity: granularity,
+      groupJoinPolicy,
       defaultOn: "mention",
-      defaultBack: accPlatform === "qq" ? "reply" : "send",
+      defaultBack: platform === "qq" ? "reply" : "send",
       retainHistory: false,
       enabled: true,
-      config: { sessionGranularity: accGranularity, groupJoinPolicy: accGroupJoinPolicy },
+      config: { sessionGranularity: granularity, groupJoinPolicy },
     });
-    setAccBotId("");
-    setAccBotLabel("");
+    setBotId("");
+    setBotLabel("");
     onCancel();
   };
 
   return (
-    <div className="space-y-2.5 rounded-xl border border-line bg-surface-subtle/50 p-3">
-      <div className="grid grid-cols-2 gap-2">
-        <div className="space-y-1">
-          <FieldLabel>聊天软件</FieldLabel>
-          <select
-            value={accPlatform}
-            onChange={(e) => setAccPlatform(e.target.value as WorldPlatform)}
-            className="h-8 w-full rounded-control border border-line bg-surface px-2 text-xs text-fg"
-          >
+    <div className="mb-3 space-y-3 border-b border-line pb-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field label="平台">
+          <Select size="sm" aria-label="平台" value={platform} onChange={(e) => setPlatform(e.target.value as WorldPlatform)}>
             <option value="qq">QQ</option>
             <option value="feishu">飞书</option>
             <option value="telegram">Telegram</option>
             <option value="discord">Discord</option>
             <option value="wechat">微信</option>
-            <option value="github">GitHub（代码仓）</option>
-          </select>
-        </div>
-        <div className="space-y-1">
-          <FieldLabel required>负责的 AI 助手（Agent）</FieldLabel>
+            <option value="github">GitHub</option>
+          </Select>
+        </Field>
+        <Field label="AI 助手" required>
           {agents.length > 0 ? (
-            <select
-              value={accAgentId}
-              onChange={(e) => setAccAgentId(e.target.value)}
-              className="h-8 w-full rounded-control border border-line bg-surface px-2 text-xs text-fg"
-            >
+            <Select size="sm" aria-label="AI 助手" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
               {agents.map((a) => (
                 <option key={a.agentId} value={a.agentId}>
                   {a.name ? `${a.name} (${a.agentId})` : a.agentId}
                 </option>
               ))}
-            </select>
+            </Select>
           ) : (
-            <Input
-              value={accAgentId}
-              onChange={(e) => setAccAgentId(e.target.value)}
-              placeholder="default_agent"
-            />
+            <Input size="sm" value={agentId} onChange={(e) => setAgentId(e.target.value)} placeholder="default_agent" />
           )}
-        </div>
+        </Field>
+        <Field label="机器人 ID" required>
+          <Input size="sm" value={botId} onChange={(e) => setBotId(e.target.value)} placeholder="App ID / Bot ID" />
+        </Field>
+        <Field label="机器人名称">
+          <Input size="sm" value={botLabel} onChange={(e) => setBotLabel(e.target.value)} placeholder="例如：研发通知机器人" />
+        </Field>
       </div>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <div className="space-y-1">
-          <FieldLabel required>机器人 ID</FieldLabel>
-          <Input
-            value={accBotId}
-            onChange={(e) => setAccBotId(e.target.value)}
-            placeholder="App ID / Bot ID"
-          />
-        </div>
-        <div className="space-y-1">
-          <FieldLabel>机器人名称</FieldLabel>
-          <Input
-            value={accBotLabel}
-            onChange={(e) => setAccBotLabel(e.target.value)}
-            placeholder="例如：客服总管机器人"
-          />
-        </div>
-      </div>
-
-      <NewAccountPolicyFields
-        groupJoinPolicy={accGroupJoinPolicy}
-        autoSession={accAutoSession}
-        granularity={accGranularity}
-        onChangeGroupJoinPolicy={setAccGroupJoinPolicy}
-        onChangeAutoSession={setAccAutoSession}
-        onChangeGranularity={setAccGranularity}
-      />
+      <SettingsGroup>
+        <PrefRow label="陌生群策略" wrapControl>
+          <ChoiceGroup shape="chip" size="sm" value={groupJoinPolicy} onChange={(v) => setGroupJoinPolicy(v as WorldGroupJoinPolicy)} options={JOIN_POLICY_OPTIONS} />
+        </PrefRow>
+        <ToggleRow label="新群自动开对话" checked={autoSession} onChange={setAutoSession} />
+        {autoSession && (
+          <PrefRow label="会话隔离" wrapControl>
+            <ChoiceGroup shape="chip" size="sm" value={granularity} onChange={(v) => setGranularity(v as WorldSessionGranularity)} options={GRANULARITY_OPTIONS} />
+          </PrefRow>
+        )}
+      </SettingsGroup>
 
       <div className="flex justify-end gap-2">
-        <Button variant="secondary" size="sm" onClick={onCancel}>
-          取消
-        </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={busy || accBotId.trim() === "" || accAgentId.trim() === ""}
-          onClick={() => void handleSave()}
-        >
-          保存整号规则
+        <Button variant="secondary" size="sm" onClick={onCancel}>取消</Button>
+        <Button variant="primary" size="sm" disabled={busy || botId.trim() === "" || agentId.trim() === ""} onClick={() => void handleSave()}>
+          保存规则
         </Button>
       </div>
     </div>
   );
 }
 
-/** Card displaying one whole-account bot rule with live toggles for join policy and granularity. */
-function AccountRuleItemCard({
+function AccountRuleEditor({
+  account: acc,
+  granularity,
+  groupJoinPolicy,
+  progressMode,
+  offlineMode,
+  busy,
+  savingProgress,
+  onPatch,
+  onChangeProgress,
+}: {
+  account: WorldAccountRecord;
+  granularity: WorldSessionGranularity;
+  groupJoinPolicy: WorldGroupJoinPolicy;
+  progressMode: WorldTurnProgressMode;
+  offlineMode: WorldOfflineCatchUpMode;
+  busy: boolean;
+  savingProgress: boolean;
+  onPatch: (patch: AccountRulePatch) => void;
+  onChangeProgress: (next: WorldTurnProgressMode) => void;
+}) {
+  return (
+    <div className="px-3 pb-3 pt-2">
+      <SettingsGroup>
+        <ToggleRow
+          label="新群自动开会话"
+          info="开启后，机器人加入新群或收到新空间消息时自动创建会话。"
+          checked={acc.autoSession}
+          disabled={busy}
+          onChange={(autoSession) => onPatch({ autoSession })}
+        />
+        <PrefRow label="陌生群策略" wrapControl>
+          <ChoiceGroup shape="chip" size="sm" value={groupJoinPolicy} disabled={busy} onChange={(v) => onPatch({ groupJoinPolicy: v as WorldGroupJoinPolicy })} options={JOIN_POLICY_OPTIONS} />
+        </PrefRow>
+        <PrefRow label="会话隔离" wrapControl>
+          <ChoiceGroup shape="chip" size="sm" value={granularity} disabled={busy} onChange={(v) => onPatch({ sessionGranularity: v as WorldSessionGranularity })} options={GRANULARITY_OPTIONS} />
+        </PrefRow>
+        <PrefRow label="默认触发" wrapControl>
+          <ChoiceGroup shape="chip" size="sm" value={acc.defaultOn} disabled={busy} onChange={(v) => onPatch({ defaultOn: v as WorldOnMode })} options={ON_OPTIONS} />
+        </PrefRow>
+        <PrefRow label="默认发回" wrapControl>
+          <ChoiceGroup shape="chip" size="sm" value={acc.defaultBack} disabled={busy} onChange={(v) => onPatch({ defaultBack: v as WorldBackMode })} options={BACK_OPTIONS} />
+        </PrefRow>
+        <PrefRow label="进度反馈" info="飞书、Telegram、Discord 支持实时进度卡（含一键停止按钮）或表情回应。" wrapControl>
+          <ChoiceGroup shape="chip" size="sm" value={progressMode} disabled={busy || savingProgress} onChange={(v) => onChangeProgress(v as WorldTurnProgressMode)} options={PROGRESS_OPTIONS} />
+        </PrefRow>
+        <PrefRow label="离线重连" wrapControl>
+          <ChoiceGroup shape="chip" size="sm" value={offlineMode} disabled={busy} onChange={(v) => onPatch({ offlineCatchUp: v as WorldOfflineCatchUpMode })} options={OFFLINE_OPTIONS} />
+        </PrefRow>
+      </SettingsGroup>
+    </div>
+  );
+}
+
+/** Inline editable row for one bot account's default rules. */
+export function AccountRuleCard({
   account: acc,
   busy,
   onPatch,
@@ -247,92 +281,70 @@ function AccountRuleItemCard({
   onPatch: (patch: AccountRulePatch) => void;
   onDelete: () => void;
 }) {
+  const [editing, setEditing] = useState(false);
+  const [progressOverride, setProgressOverride] = useState<WorldTurnProgressMode | null>(null);
+  const [savingProgress, setSavingProgress] = useState(false);
+
   const granularity = resolveAccountGranularity(acc);
   const groupJoinPolicy = resolveAccountGroupJoinPolicy(acc);
-  const statusCopy = !acc.autoSession
-    ? "安全白名单模式：新群会先出现在列表里，等你手动绑定才会回复。"
-    : granularity === "per_account"
-      ? "已开启整号单会话：这个机器人收到的消息汇总到同一个 AI 对话，回复时原路发回原群或话题。"
-      : "已开启新群自动开对话：拉进新群后会自动分配专属独立对话，互不串话。";
+  const progressMode = progressOverride ?? resolveAccountProgressMode(acc);
+  const offlineMode = acc.offlineCatchUp ?? "skip_to_now";
+
+  const summary = [
+    BINDING_PLATFORM_LABELS[acc.platform],
+    acc.agentId,
+    granularity === "per_account" ? "整号单会话" : "按群独立",
+    `触发 ${ON_MODE_LABELS[acc.defaultOn]}`,
+    `发回 ${BACK_LABELS[acc.defaultBack]}`,
+    `进度 ${PROGRESS_MODE_LABELS[progressMode]}`,
+    `离线 ${OFFLINE_MODE_LABELS[offlineMode]}`,
+  ].join(" · ");
+
+  const handleProgressChange = async (next: WorldTurnProgressMode) => {
+    setProgressOverride(next);
+    setSavingProgress(true);
+    try {
+      await updateWorldAccountSecurity(acc.name, { turnProgressMode: next });
+      toastSuccess(`已更新「${acc.botLabel}」进度反馈为 ${PROGRESS_MODE_LABELS[next]}`);
+    } catch (err) {
+      setProgressOverride(null);
+      toastError(friendlyWorldError(err, "更新进度反馈失败，请稍后重试。"));
+    } finally {
+      setSavingProgress(false);
+    }
+  };
 
   return (
-    <div className="space-y-2 rounded-xl border border-line bg-surface p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone={acc.platform === "github" ? "neutral" : "info"} size="sm">
-              {BINDING_PLATFORM_LABELS[acc.platform]}
-            </Badge>
-            <span className="truncate text-xs font-medium text-fg">{acc.botLabel}</span>
-            <Badge tone="neutral" size="sm">
-              AI 助手：{acc.agentId}
-            </Badge>
-            <Badge tone={granularity === "per_account" ? "info" : "neutral"} size="sm">
-              {granularity === "per_account" ? "🧭 整号单会话 · 原路回发" : "🔒 按群独立会话"}
-            </Badge>
+    <div>
+      <ListRow
+        leading={<Dot tone={acc.enabled ? "success" : "neutral"} />}
+        title={acc.botLabel}
+        description={summary}
+        trailing={
+          <div className="flex items-center gap-2 text-xs">
+            <TextAction onClick={() => setEditing((v) => !v)}>{editing ? "收起" : "编辑"}</TextAction>
+            <TextAction tone="danger" disabled={busy} onClick={onDelete}>删除</TextAction>
           </div>
-          <div className="text-[11px] text-fg-muted">{statusCopy}</div>
-        </div>
-        <div className="flex items-center gap-2">
-          <Switch
-            checked={acc.autoSession}
-            disabled={busy}
-            onChange={(autoSession) => onPatch({ autoSession })}
-          />
-          <Button variant="secondary" size="sm" disabled={busy} onClick={onDelete}>
-            移除
-          </Button>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2">
-        <span className="text-[11px] font-medium text-fg-subtle">新拉进陌生群时的行为</span>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            variant={groupJoinPolicy === "discover_only" ? "primary" : "secondary"}
-            size="sm"
-            disabled={busy}
-            onClick={() => onPatch({ groupJoinPolicy: "discover_only" })}
-          >
-            先静默发现再通知我（防社死推荐）
-          </Button>
-          <Button
-            variant={groupJoinPolicy === "auto_session" ? "primary" : "secondary"}
-            size="sm"
-            disabled={busy}
-            onClick={() => onPatch({ groupJoinPolicy: "auto_session" })}
-          >
-            自动建对话并按规则回复
-          </Button>
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-2">
-        <span className="text-[11px] font-medium text-fg-subtle">对话隔离粒度</span>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            variant={granularity === "per_channel" ? "primary" : "secondary"}
-            size="sm"
-            disabled={busy}
-            onClick={() => onPatch({ sessionGranularity: "per_channel" })}
-          >
-            🔒 按群独立会话
-          </Button>
-          <Button
-            variant={granularity === "per_account" ? "primary" : "secondary"}
-            size="sm"
-            disabled={busy}
-            onClick={() => onPatch({ sessionGranularity: "per_account" })}
-          >
-            🧭 整号单会话 · 原路回发
-          </Button>
-        </div>
-      </div>
+        }
+      />
+      {editing && (
+        <AccountRuleEditor
+          account={acc}
+          granularity={granularity}
+          groupJoinPolicy={groupJoinPolicy}
+          progressMode={progressMode}
+          offlineMode={offlineMode}
+          busy={busy}
+          savingProgress={savingProgress}
+          onPatch={onPatch}
+          onChangeProgress={(next) => void handleProgressChange(next)}
+        />
+      )}
     </div>
   );
 }
 
-/** Section managing whole-account bot auto-session, join policy, and isolation rules. */
+/** Section managing per-bot default rules (granularity, on/back, progress mode, offline catch-up). */
 export function AccountRulesSection({
   accounts,
   agents,
@@ -342,10 +354,12 @@ export function AccountRulesSection({
   onDeleteAccount,
 }: AccountRulesSectionProps) {
   const [addingAccount, setAddingAccount] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<WorldAccountRecord | null>(null);
 
   const updateAccountPatch = (acc: WorldAccountRecord, patch: AccountRulePatch) => {
     const granularity = patch.sessionGranularity ?? resolveAccountGranularity(acc);
     const groupJoinPolicy = patch.groupJoinPolicy ?? resolveAccountGroupJoinPolicy(acc);
+    const offlineCatchUp = patch.offlineCatchUp ?? acc.offlineCatchUp;
     void onCreateAccount({
       name: acc.name,
       platform: acc.platform,
@@ -355,8 +369,9 @@ export function AccountRulesSection({
       autoSession: patch.autoSession ?? acc.autoSession,
       sessionGranularity: granularity,
       groupJoinPolicy,
-      defaultOn: acc.defaultOn,
-      defaultBack: acc.defaultBack,
+      ...(offlineCatchUp ? { offlineCatchUp } : {}),
+      defaultOn: patch.defaultOn ?? acc.defaultOn,
+      defaultBack: patch.defaultBack ?? acc.defaultBack,
       retainHistory: acc.retainHistory,
       enabled: acc.enabled,
       config: { ...acc.config, sessionGranularity: granularity, groupJoinPolicy },
@@ -364,19 +379,16 @@ export function AccountRulesSection({
   };
 
   return (
-    <div className="space-y-2.5 border-t border-line pt-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="text-xs font-semibold text-fg">机器人整号规则（新群自动分配）</div>
-          <div className="text-[11px] text-fg-muted">
-            把整个机器人交给某位 AI 助手：开启自动开对话后，机器人每加一个新群就会自动分配独立对话，互不串话。
-          </div>
-        </div>
+    <RuledSection
+      title="机器人默认规则"
+      count={accounts.length}
+      info="每个机器人账号的默认会话隔离、触发、发回、进度反馈与离线重连策略；可被下方空间规则覆盖。"
+      actions={
         <Button variant="secondary" size="sm" onClick={() => setAddingAccount((v) => !v)}>
-          {addingAccount ? "收起" : "+ 新增整号规则"}
+          {addingAccount ? "收起" : "+ 添加默认规则"}
         </Button>
-      </div>
-
+      }
+    >
       {addingAccount && (
         <NewAccountRuleForm
           agents={agents}
@@ -388,22 +400,38 @@ export function AccountRulesSection({
       )}
 
       {accounts.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-line px-3 py-3 text-center text-xs text-fg-muted">
-          还没有整号规则；在「添加机器人」里添加机器人后会自动出现在这里。
-        </div>
+        <EmptyState title="暂无机器人默认规则" description="添加机器人后会自动生成默认规则。" />
       ) : (
-        <div className="space-y-2">
+        <div className="divide-y divide-line-muted">
           {accounts.map((acc) => (
-            <AccountRuleItemCard
+            <AccountRuleCard
               key={acc.name}
               account={acc}
               busy={busy}
               onPatch={(patch) => updateAccountPatch(acc, patch)}
-              onDelete={() => void onDeleteAccount(acc.name)}
+              onDelete={() => setPendingDelete(acc)}
             />
           ))}
         </div>
       )}
-    </div>
+
+      <ConfirmModal
+        open={pendingDelete !== null}
+        title="确认删除机器人规则"
+        tone="danger"
+        confirmLabel="删除"
+        cancelLabel="取消"
+        busy={busy}
+        onClose={() => setPendingDelete(null)}
+        onConfirm={() => {
+          if (!pendingDelete) return;
+          const target = pendingDelete.name;
+          setPendingDelete(null);
+          void onDeleteAccount(target);
+        }}
+      >
+        <p className="text-sm text-fg">确定删除机器人默认规则「{pendingDelete?.botLabel}」？</p>
+      </ConfirmModal>
+    </RuledSection>
   );
 }

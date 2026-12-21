@@ -1,17 +1,26 @@
 /**
  * Chat-inline Day 0 Onboarding Card for `world_onboard` tool outputs.
- * Uses `registerToolInlineCard` from `@prismshadow/penguin-web-plugin` so Day 0
- * onboarding cards render inline in chat with ZERO hardcoding in the host Web App.
+ * Renders a clean in-place credential form or QR scan directly inside chat,
+ * posting credentials straight to the local vault one-time endpoint.
  */
 import { useState } from "react";
-import { Badge, Button, Notice } from "@prismshadow/penguin-ui";
+import {
+  Button,
+  CopyButton,
+  Dot,
+  Field,
+  Input,
+  Notice,
+  PasswordInput,
+  RuledSection,
+} from "@prismshadow/penguin-ui";
 import { registerToolInlineCard } from "@prismshadow/penguin-web-plugin";
 import type {
   WorldAuthChallenge,
   WorldAuthChallengeKind,
   WorldPlatform,
 } from "../../shared/vocabulary.js";
-import { copyWorldText, WORLD_PLATFORM_META } from "../api-meta";
+import { WORLD_PLATFORM_META } from "../api-meta";
 
 const VALID_CHALLENGE_KINDS = new Set<WorldAuthChallengeKind>([
   "qr_scan",
@@ -27,12 +36,6 @@ const VALID_PLATFORMS = new Set<WorldPlatform>([
   "wechat",
   "github",
 ]);
-
-const KIND_LABELS: Readonly<Record<WorldAuthChallengeKind, string>> = {
-  qr_scan: "扫码快捷接入",
-  credential_input: "安全凭据录入",
-  app_key: "GitHub App 密钥接入",
-};
 
 export const WORLD_ONBOARD_SECURITY_REMINDER =
   "密钥直写本机保险库，绝不进入聊天记录和大模型上下文";
@@ -52,6 +55,34 @@ export interface ParsedWorldOnboardCard {
   securityNotice?: string;
 }
 
+interface OnboardFieldSpec {
+  key: string;
+  label: string;
+  placeholder: string;
+  required: boolean;
+  secret?: boolean;
+}
+
+const PLATFORM_FORM_FIELDS: Readonly<Record<WorldPlatform, readonly OnboardFieldSpec[]>> = {
+  telegram: [{ key: "botToken", label: "Bot Token", placeholder: "123456:ABC-DEF...", required: true, secret: true }],
+  discord: [{ key: "botToken", label: "Bot Token", placeholder: "粘贴 Discord Bot Token", required: true, secret: true }],
+  feishu: [
+    { key: "appId", label: "App ID", placeholder: "cli_xxxxxxxx", required: true },
+    { key: "appSecret", label: "App Secret", placeholder: "粘贴飞书 App Secret", required: true, secret: true },
+  ],
+  qq: [
+    { key: "appId", label: "App ID", placeholder: "QQ 开放平台 App ID", required: true },
+    { key: "appSecret", label: "Client Secret", placeholder: "粘贴 QQ Client Secret", required: true, secret: true },
+  ],
+  github: [
+    { key: "appId", label: "App ID", placeholder: "GitHub App ID", required: true },
+    { key: "installationId", label: "Installation ID", placeholder: "安装 ID（数字）", required: true },
+    { key: "privateKeyPath", label: "私钥路径 (.pem)", placeholder: "/path/to/app.private-key.pem", required: true },
+    { key: "repos", label: "仓库 (owner/repo)", placeholder: "owner/repo（多个用逗号分隔）", required: false },
+  ],
+  wechat: [{ key: "token", label: "凭证 Token", placeholder: "粘贴访问 Token", required: true, secret: true }],
+};
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
@@ -64,39 +95,24 @@ function asNonEmptyString(value: unknown): string | undefined {
 function sanitizeSafeUrl(raw: unknown): string | undefined {
   const url = asNonEmptyString(raw);
   if (!url) return undefined;
-  if (/^https?:\/\//i.test(url) || url.startsWith("/")) {
-    return url;
-  }
-  return undefined;
+  return /^https?:\/\//i.test(url) || url.startsWith("/") ? url : undefined;
 }
 
 function inferPlatform(raw: unknown): WorldPlatform | undefined {
   const val = asNonEmptyString(raw)?.toLowerCase();
-  if (val && VALID_PLATFORMS.has(val as WorldPlatform)) {
-    return val as WorldPlatform;
-  }
-  return undefined;
+  return val && VALID_PLATFORMS.has(val as WorldPlatform) ? (val as WorldPlatform) : undefined;
 }
 
-function inferKind(
-  raw: unknown,
-  platform: WorldPlatform,
-  qrSupported?: boolean,
-): WorldAuthChallengeKind {
+function inferKind(raw: unknown, platform: WorldPlatform, qrSupported?: boolean): WorldAuthChallengeKind {
   const val = asNonEmptyString(raw);
   if (val && VALID_CHALLENGE_KINDS.has(val as WorldAuthChallengeKind)) {
     return val as WorldAuthChallengeKind;
   }
-  if (qrSupported || platform === "wechat" || platform === "qq") return "qr_scan";
+  if (qrSupported || platform === "wechat") return "qr_scan";
   if (platform === "github") return "app_key";
   return "credential_input";
 }
 
-function defaultCliCommand(platform: WorldPlatform): string {
-  return `penguin world --server auth set ${platform} --prompt`;
-}
-
-/** Parses a raw string or object tool output into a plain record, or returns null. */
 function parseRawObject(raw: unknown): Record<string, unknown> | null {
   if (typeof raw !== "string") return asRecord(raw);
   const trimmed = raw.trim();
@@ -108,7 +124,6 @@ function parseRawObject(raw: unknown): Record<string, unknown> | null {
   }
 }
 
-/** Returns the first non-empty trimmed string across candidate fields. */
 function firstString(...values: unknown[]): string | undefined {
   for (const val of values) {
     const str = asNonEmptyString(val);
@@ -117,7 +132,6 @@ function firstString(...values: unknown[]): string | undefined {
   return undefined;
 }
 
-/** Returns the first sanitized http(s) or root-relative URL across candidate fields. */
 function firstSafeUrl(...values: unknown[]): string | undefined {
   for (const val of values) {
     const url = sanitizeSafeUrl(val);
@@ -126,47 +140,13 @@ function firstSafeUrl(...values: unknown[]): string | undefined {
   return undefined;
 }
 
-/** Checks whether the payload represents a recognized Day 0 onboarding card or auth challenge. */
-function isRecognizedOnboardPayload(
-  obj: Record<string, unknown>,
-  challenge: Record<string, unknown> | null,
-): { recognized: boolean; isDirectChallenge: boolean } {
-  const isExplicitCard = obj.worldOnboardCard === true;
-  const challengeKind = challenge ? asNonEmptyString(challenge.kind) : undefined;
-  const hasValidChallenge =
-    challengeKind !== undefined && VALID_CHALLENGE_KINDS.has(challengeKind as WorldAuthChallengeKind);
-  const directKind = asNonEmptyString(obj.kind);
-  const isDirectChallenge =
-    directKind !== undefined &&
-    VALID_CHALLENGE_KINDS.has(directKind as WorldAuthChallengeKind) &&
-    inferPlatform(obj.platform) !== undefined;
-  return {
-    recognized: isExplicitCard || hasValidChallenge || isDirectChallenge,
-    isDirectChallenge,
-  };
-}
-
-/** Resolves whether QR onboarding is supported for the card payload and platform. */
-function resolveQrSupported(
-  source: Record<string, unknown>,
-  obj: Record<string, unknown>,
-  platform: WorldPlatform,
-): boolean {
-  if (typeof source.qrSupported === "boolean") return source.qrSupported;
-  if (typeof obj.qrSupported === "boolean") return obj.qrSupported;
-  return platform === "wechat" || platform === "qq";
-}
-
-/** Extracts non-empty onboarding step labels from the primary source or outer payload. */
-function extractSteps(source: Record<string, unknown>, obj: Record<string, unknown>): string[] {
-  const rawSteps = Array.isArray(source.steps)
-    ? source.steps
-    : Array.isArray(obj.steps)
-      ? obj.steps
-      : [];
-  return rawSteps
-    .map((step) => asNonEmptyString(step))
-    .filter((step): step is string => step !== undefined);
+function extractOneTimeSubmitPath(oneTimeUrl: string): string {
+  try {
+    const parsedUrl = new URL(oneTimeUrl);
+    return `${parsedUrl.pathname}${parsedUrl.search}`;
+  } catch {
+    return oneTimeUrl.startsWith("/") ? oneTimeUrl : `/api/world/auth/onetime/${oneTimeUrl}`;
+  }
 }
 
 /**
@@ -179,34 +159,42 @@ export function parseWorldOnboardResult(raw: unknown): ParsedWorldOnboardCard | 
 
   const challenge = asRecord(obj.challenge);
   const submit = asRecord(obj.submit);
-  const { recognized, isDirectChallenge } = isRecognizedOnboardPayload(obj, challenge);
+  const challengeKind = challenge ? asNonEmptyString(challenge.kind) : undefined;
+  const directKind = asNonEmptyString(obj.kind);
+  const isDirectChallenge =
+    directKind !== undefined &&
+    VALID_CHALLENGE_KINDS.has(directKind as WorldAuthChallengeKind) &&
+    inferPlatform(obj.platform) !== undefined;
+  const recognized =
+    obj.worldOnboardCard === true ||
+    (challengeKind !== undefined && VALID_CHALLENGE_KINDS.has(challengeKind as WorldAuthChallengeKind)) ||
+    isDirectChallenge;
   if (!recognized) return null;
 
-  const source = challenge ?? (isDirectChallenge ? obj : submit ?? obj);
+  const source = challenge ?? (isDirectChallenge ? obj : (submit ?? obj));
   const platform =
-    inferPlatform(source.platform) ??
-    inferPlatform(obj.platform) ??
-    inferPlatform(submit?.platform);
+    inferPlatform(source.platform) ?? inferPlatform(obj.platform) ?? inferPlatform(submit?.platform);
   if (!platform) return null;
 
   const platformLabel =
     firstString(source.platformLabel, obj.platformLabel) ?? WORLD_PLATFORM_META[platform].label;
-  const qrSupported = resolveQrSupported(source, obj, platform);
+  const qrSupported =
+    typeof source.qrSupported === "boolean"
+      ? source.qrSupported
+      : typeof obj.qrSupported === "boolean"
+        ? obj.qrSupported
+        : platform === "wechat";
   const kind = inferKind(source.kind ?? obj.kind, platform, qrSupported);
   const oneTimeUrl = firstSafeUrl(source.oneTimeUrl, obj.oneTimeUrl, submit?.url, obj.url);
   const expiresAt = firstString(submit?.expiresAt, obj.expiresAt);
-  const qrEndpoint = firstString(source.qrEndpoint, obj.qrEndpoint);
-  const steps = extractSteps(source, obj);
-  const cliCommand = firstString(source.cliCommand, obj.cliCommand) ?? defaultCliCommand(platform);
+  const qrEndpoint = firstSafeUrl(source.qrEndpoint, obj.qrEndpoint);
+  const rawSteps = Array.isArray(source.steps) ? source.steps : Array.isArray(obj.steps) ? obj.steps : [];
+  const steps = rawSteps.map((s) => asNonEmptyString(s)).filter((s): s is string => s !== undefined);
+  const cliCommand =
+    firstString(source.cliCommand, obj.cliCommand) ?? `penguin world --server auth set ${platform} --prompt`;
   const title = firstString(source.title, obj.title) ?? `接入 ${platformLabel} 机器人`;
-  const summary =
-    firstString(source.summary, obj.summary) ??
-    `按以下安全步骤完成 ${platformLabel} 机器人接入，凭据直接写入本机保险库。`;
-  const securityNotice = firstString(
-    source.securityNotice,
-    submit?.securityNotice,
-    obj.securityNotice,
-  );
+  const summary = firstString(source.summary, obj.summary) ?? "";
+  const securityNotice = firstString(source.securityNotice, submit?.securityNotice, obj.securityNotice);
 
   return {
     platform,
@@ -224,6 +212,125 @@ export function parseWorldOnboardResult(raw: unknown): ParsedWorldOnboardCard | 
   };
 }
 
+function buildOneTimeSubmitBody(
+  platform: WorldPlatform,
+  values: Readonly<Record<string, string>>,
+): Record<string, unknown> {
+  const get = (k: string) => (values[k] ?? "").trim();
+  if (platform === "telegram" || platform === "discord") {
+    const botToken = get("botToken");
+    return { botToken, token: botToken };
+  }
+  if (platform === "feishu" || platform === "qq") {
+    return { appId: get("appId"), appSecret: get("appSecret") };
+  }
+  if (platform === "github") {
+    const repos = get("repos")
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return {
+      appId: get("appId"),
+      installationId: get("installationId"),
+      privateKeyPath: get("privateKeyPath"),
+      ...(repos.length > 0 ? { repos } : {}),
+    };
+  }
+  return { token: get("token") };
+}
+
+function InPlaceCredentialForm({
+  platform,
+  oneTimeUrl,
+  onSuccess,
+}: {
+  platform: WorldPlatform;
+  oneTimeUrl: string;
+  onSuccess: () => void;
+}) {
+  const fields = PLATFORM_FORM_FIELDS[platform];
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const canSubmit = fields.every((f) => !f.required || (values[f.key] ?? "").trim() !== "");
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSubmit || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const submitPath = extractOneTimeSubmitPath(oneTimeUrl);
+      const res = await fetch(submitPath, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(buildOneTimeSubmitBody(platform, values)),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+        setError(data?.error?.message ?? `提交失败（HTTP ${res.status}）`);
+        return;
+      }
+      setValues({});
+      onSuccess();
+    } catch {
+      setError("无法连接本机保险库接口，请改用下方终端命令。");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form onSubmit={(e) => void handleSubmit(e)} className="space-y-2.5" autoComplete="off">
+      {fields.map((field) => {
+        const val = values[field.key] ?? "";
+        if (field.secret) {
+          return (
+            <PasswordInput
+              key={field.key}
+              size="sm"
+              label={field.label}
+              required={field.required}
+              placeholder={field.placeholder}
+              value={val}
+              disabled={submitting}
+              onChange={(e) => setValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
+            />
+          );
+        }
+        return (
+          <Field key={field.key} label={field.label} required={field.required}>
+            <Input
+              size="sm"
+              placeholder={field.placeholder}
+              value={val}
+              disabled={submitting}
+              onChange={(e) => setValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
+            />
+          </Field>
+        );
+      })}
+
+      {error && <Notice tone="danger">{error}</Notice>}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+        <a
+          href={oneTimeUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-xs text-fg-muted underline-offset-2 hover:text-fg hover:underline"
+        >
+          在独立页打开
+        </a>
+        <Button type="submit" variant="primary" size="sm" disabled={!canSubmit || submitting}>
+          {submitting ? "写入中…" : "写入本机保险库并连接"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 export interface WorldOnboardCardProps {
   rawOutput?: unknown;
   card?: ParsedWorldOnboardCard;
@@ -231,7 +338,7 @@ export interface WorldOnboardCardProps {
 }
 
 export function WorldOnboardCard({ rawOutput, card, challenge }: WorldOnboardCardProps) {
-  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
 
   const parsed =
     card ??
@@ -240,107 +347,74 @@ export function WorldOnboardCard({ rawOutput, card, challenge }: WorldOnboardCar
 
   if (!parsed) return null;
 
-  const platformMeta = WORLD_PLATFORM_META[parsed.platform];
-  const kindLabel = KIND_LABELS[parsed.kind];
   const qrCliCommand = `penguin world --server auth login ${parsed.platform} --qr`;
-
-  const handleCopyCli = async () => {
-    const ok = await copyWorldText(parsed.cliCommand);
-    if (ok) {
-      setCopiedCmd(true);
-      if (typeof window !== "undefined") {
-        window.setTimeout(() => setCopiedCmd(false), 2_000);
-      }
-    }
-  };
+  const showInPlaceForm = Boolean(parsed.oneTimeUrl) && parsed.kind !== "qr_scan";
 
   return (
     <div
       data-testid="world-onboard-card"
       data-world-platform={parsed.platform}
-      className="space-y-3 rounded-xl border border-accent/35 bg-surface p-3.5 text-xs shadow-sm"
+      className="space-y-3 text-xs"
     >
-      <div className="space-y-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge tone={platformMeta?.tone ?? "info"} size="sm">
+      <RuledSection
+        level={3}
+        title={parsed.title}
+        info={WORLD_ONBOARD_SECURITY_REMINDER}
+        actions={
+          <span className="inline-flex items-center gap-1.5 text-xs text-fg-muted">
+            <Dot tone={submitted ? "success" : "info"} />
             {parsed.platformLabel}
-          </Badge>
-          <Badge tone="neutral" size="sm">
-            {kindLabel}
-          </Badge>
-          {parsed.qrSupported && (
-            <Badge tone="success" size="sm">
-              支持手机扫码
-            </Badge>
+          </span>
+        }
+      >
+        <div className="space-y-3">
+          {submitted ? (
+            <div className="flex items-center gap-2 text-xs font-medium text-fg">
+              <Dot tone="success" />
+              <span>已写入本机保险库并启动连接</span>
+            </div>
+          ) : (
+            <>
+              {showInPlaceForm && parsed.oneTimeUrl && (
+                <InPlaceCredentialForm
+                  platform={parsed.platform}
+                  oneTimeUrl={parsed.oneTimeUrl}
+                  onSuccess={() => setSubmitted(true)}
+                />
+              )}
+
+              {parsed.qrSupported && (
+                <div className="space-y-2">
+                  {parsed.qrEndpoint && (
+                    <img
+                      src={parsed.qrEndpoint}
+                      alt={`${parsed.platformLabel} 登录二维码`}
+                      className="h-40 w-40 rounded-md bg-white p-1.5"
+                    />
+                  )}
+                  <div className="flex items-center justify-between gap-2 text-xs text-fg-muted">
+                    <code className="truncate font-mono text-fg">{qrCliCommand}</code>
+                    <CopyButton text={qrCliCommand} label="复制扫码命令" size="sm" />
+                  </div>
+                </div>
+              )}
+            </>
           )}
-        </div>
-        <div className="text-sm font-semibold text-fg">{parsed.title}</div>
-        <p className="leading-relaxed text-fg-subtle">{parsed.summary}</p>
-      </div>
 
-      {parsed.oneTimeUrl && (
-        <div className="flex flex-wrap items-center gap-2">
-          <a
-            href={parsed.oneTimeUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-white shadow-xs transition-opacity hover:opacity-90"
-          >
-            🔐 打开本机安全录入表（5 分钟有效，不进聊天记录）
-          </a>
-        </div>
-      )}
+          {parsed.steps.length > 0 && !submitted && (
+            <ol className="list-inside list-decimal space-y-1 text-xs text-fg-muted">
+              {parsed.steps.map((step, idx) => (
+                <li key={`${idx}-${step.slice(0, 24)}`}>{step}</li>
+              ))}
+            </ol>
+          )}
 
-      {parsed.qrSupported && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-2.5 py-2 text-[11px] text-fg-subtle">
-          <div className="space-y-0.5">
-            <div className="font-medium text-fg">
-              📱 可直接在右侧「World 远程控制 → 添加机器人」中完成快捷接入
-            </div>
-            <div className="text-fg-muted">
-              也可在本机终端执行 <code className="font-mono text-fg">{qrCliCommand}</code> 扫码登录。
-            </div>
+          <div className="flex items-center justify-between gap-2 border-t border-line-muted pt-2 text-xs text-fg-muted">
+            <code className="min-w-0 flex-1 truncate font-mono text-fg">{parsed.cliCommand}</code>
+            <CopyButton text={parsed.cliCommand} label="复制终端命令" size="sm" />
           </div>
-          <Badge tone="success" size="sm">
-            免手填密钥
-          </Badge>
         </div>
-      )}
-
-      {parsed.steps.length > 0 && (
-        <ol className="space-y-1.5 rounded-lg border border-line/70 bg-surface-subtle/50 p-2.5 text-[11px] leading-relaxed text-fg-subtle">
-          {parsed.steps.map((step, idx) => (
-            <li key={`${idx}-${step.slice(0, 24)}`} className="flex items-start gap-2">
-              <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-accent/15 text-[10px] font-semibold text-accent">
-                {idx + 1}
-              </span>
-              <span className="min-w-0 flex-1 text-fg">{step}</span>
-            </li>
-          ))}
-        </ol>
-      )}
-
-      <div className="space-y-1">
-        <div className="flex items-center justify-between gap-2 text-[11px] text-fg-muted">
-          <span>本机终端安全录入命令（无回显）</span>
-          <Button variant="secondary" size="sm" onClick={() => void handleCopyCli()}>
-            {copiedCmd ? "已复制" : "复制命令"}
-          </Button>
-        </div>
-        <pre className="overflow-x-auto rounded-lg border border-line/70 bg-surface-subtle/70 px-2.5 py-2 font-mono text-[11px] text-fg">
-          {parsed.cliCommand}
-        </pre>
-      </div>
-
-      <Notice tone="info">
-        <div className="space-y-0.5 text-[11px]">
-          <div className="font-medium text-fg">🛡️ {WORLD_ONBOARD_SECURITY_REMINDER}</div>
-          {parsed.securityNotice &&
-            !parsed.securityNotice.includes(WORLD_ONBOARD_SECURITY_REMINDER) && (
-              <div className="text-fg-muted">{parsed.securityNotice}</div>
-            )}
-        </div>
-      </Notice>
+      </RuledSection>
     </div>
   );
 }

@@ -1,9 +1,20 @@
 /**
- * Sub-components for `FilterRuleForm`:
- * - `FilterPresetPicker`: zero-code one-click preset templates with script path copy notice.
- * - `FilterCustomFields`: direction, name, binding/scope selector, kind, onError, and command/debounce inputs.
+ * Form field sub-components for `FilterRuleForm`:
+ * - `FilterPresetPicker`: single-line quick template rows with copyable script path notice.
+ * - `FilterCustomFields`: Penguin native `SettingsGroup` + `PrefRow` + `ChoiceGroup` + `Input` / `Select`.
  */
-import { Badge, Button, Notice } from "@prismshadow/penguin-ui";
+import {
+  ChoiceGroup,
+  CopyButton,
+  Input,
+  ListRow,
+  Notice,
+  PrefRow,
+  RuledSection,
+  Select,
+  SettingsGroup,
+  TextAction,
+} from "@prismshadow/penguin-ui";
 import type {
   WorldBindingRecord,
   WorldHookFilterDirection,
@@ -19,7 +30,7 @@ export interface PresetFeedbackState {
   scriptPath: string;
 }
 
-/** Zero-code preset template grid rendered at the top of `FilterRuleForm`. */
+/** Single-line preset template rows rendered inside the create drawer. */
 export function FilterPresetPicker({
   presets,
   effectiveScope,
@@ -27,7 +38,6 @@ export function FilterPresetPicker({
   creatingPresetId,
   presetFeedback,
   onCreatePreset,
-  onCopyScriptPath,
 }: {
   presets: readonly WorldFilterPresetItem[];
   effectiveScope: string;
@@ -35,172 +45,51 @@ export function FilterPresetPicker({
   creatingPresetId: string | null;
   presetFeedback: PresetFeedbackState | null;
   onCreatePreset: (preset: WorldFilterPresetItem) => void;
-  onCopyScriptPath: (scriptPath: string) => void;
 }) {
   return (
-    <div className="space-y-2 rounded-lg border border-line/70 bg-surface-subtle/40 p-2">
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-xs font-semibold text-fg">一键使用预设模板</span>
-          <Badge tone="info" size="sm">
-            零代码
-          </Badge>
-        </div>
-        <span className="text-[11px] text-fg-muted">
-          作用范围：<code className="font-mono text-fg">{effectiveScope}</code>
-        </span>
-      </div>
-
-      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+    <RuledSection
+      title="快速模板"
+      level={3}
+      info={`按当前作用范围（${effectiveScope}）一键创建规则；脚本类模板创建后可在抽屉中直接编辑源码。`}
+    >
+      <div className="divide-y divide-line-muted">
         {presets.map((preset) => {
           const isCreating = creatingPresetId === preset.id;
           return (
-            <div
+            <ListRow
               key={preset.id}
-              className="flex flex-col justify-between gap-1.5 rounded-md border border-line/70 bg-surface p-2"
-            >
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center justify-between gap-1">
-                  <span className="text-xs font-medium text-fg">{preset.title}</span>
-                  <Badge tone={preset.direction === "outbound" ? "attention" : "info"} size="sm">
-                    {preset.direction === "outbound" ? "被动发送" : "被动接收"}
-                  </Badge>
-                </div>
-                <p className="text-[11px] leading-snug text-fg-muted">{preset.description}</p>
-                <p className="text-[10px] text-fg-subtle">{preset.sampleBehavior}</p>
-              </div>
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                <span className="truncate font-mono text-[10px] text-fg-muted">
-                  {preset.defaultName}
-                </span>
-                <Button
-                  variant="secondary"
-                  size="sm"
+              title={preset.title}
+              meta={preset.direction === "outbound" ? "出站" : "入站"}
+              trailing={
+                <TextAction
+                  busy={isCreating}
                   disabled={busy || creatingPresetId !== null}
                   onClick={() => onCreatePreset(preset)}
                 >
-                  {isCreating ? "创建中…" : "一键创建"}
-                </Button>
-              </div>
-            </div>
+                  创建
+                </TextAction>
+              }
+            />
           );
         })}
       </div>
 
       {presetFeedback && (
-        <Notice tone="info">
-          <div className="space-y-1 text-[11px]">
-            <div className="font-medium text-fg">
-              已创建预设「{presetFeedback.title}」（规则名：{presetFeedback.filterName}）
+        <div className="mt-3">
+          <Notice tone="info">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="min-w-0 break-all font-mono">
+                已创建 {presetFeedback.filterName}
+                {presetFeedback.scriptPath ? ` · ${presetFeedback.scriptPath}` : ""}
+              </span>
+              {presetFeedback.scriptPath && (
+                <CopyButton text={presetFeedback.scriptPath} label="复制脚本路径" size="sm" />
+              )}
             </div>
-            {presetFeedback.scriptPath ? (
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <span className="min-w-0 break-all font-mono text-[11px] text-fg-subtle">
-                  可编辑脚本：{presetFeedback.scriptPath}
-                </span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => onCopyScriptPath(presetFeedback.scriptPath)}
-                >
-                  复制路径
-                </Button>
-              </div>
-            ) : (
-              <div className="text-fg-muted">内置防抖合批规则已生效，无需本地脚本文件。</div>
-            )}
-          </div>
-        </Notice>
+          </Notice>
+        </div>
       )}
-    </div>
-  );
-}
-
-/** Execution parameter inputs for either debounce window or command/args/timeout. */
-function FilterExecutionFields({
-  direction,
-  kind,
-  debounceMs,
-  command,
-  timeoutMs,
-  argsText,
-  inputCls,
-  onDebounceMsChange,
-  onCommandChange,
-  onTimeoutMsChange,
-  onArgsTextChange,
-}: {
-  direction: WorldHookFilterDirection;
-  kind: WorldInboundFilterKind;
-  debounceMs: string;
-  command: string;
-  timeoutMs: string;
-  argsText: string;
-  inputCls: string;
-  onDebounceMsChange: (next: string) => void;
-  onCommandChange: (next: string) => void;
-  onTimeoutMsChange: (next: string) => void;
-  onArgsTextChange: (next: string) => void;
-}) {
-  if (direction === "inbound" && kind === "debounce") {
-    return (
-      <label className="block space-y-1">
-        <span className="block text-[11px] font-medium text-fg-subtle">合批等待窗口（毫秒）</span>
-        <input
-          type="number"
-          aria-label="合批等待窗口（毫秒）"
-          min={200}
-          step={500}
-          value={debounceMs}
-          onChange={(e) => onDebounceMsChange(e.target.value)}
-          className={inputCls}
-        />
-      </label>
-    );
-  }
-  return (
-    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-      <label className="space-y-1 sm:col-span-2">
-        <span className="block text-[11px] font-medium text-fg-subtle">脚本命令</span>
-        <input
-          type="text"
-          aria-label="脚本命令"
-          value={command}
-          onChange={(e) => onCommandChange(e.target.value)}
-          placeholder={
-            direction === "outbound"
-              ? "例如：node ./scripts/mask-ip.mjs"
-              : "例如：node ./scripts/sample-30pct.mjs"
-          }
-          className={`${inputCls} font-mono placeholder:text-fg-muted`}
-        />
-      </label>
-      <label className="space-y-1">
-        <span className="block text-[11px] font-medium text-fg-subtle">超时（毫秒）</span>
-        <input
-          type="number"
-          aria-label="超时时间（毫秒）"
-          min={200}
-          step={500}
-          value={timeoutMs}
-          onChange={(e) => onTimeoutMsChange(e.target.value)}
-          className={inputCls}
-        />
-      </label>
-      <label className="space-y-1 sm:col-span-3">
-        <span className="block text-[11px] font-medium text-fg-subtle">
-          命令参数（空格分隔，可选）
-        </span>
-        <input
-          type="text"
-          aria-label="命令参数"
-          value={argsText}
-          onChange={(e) => onArgsTextChange(e.target.value)}
-          placeholder="例如：--strict --redact-ip"
-          className={`${inputCls} font-mono placeholder:text-fg-muted`}
-        />
-      </label>
-    </div>
+    </RuledSection>
   );
 }
 
@@ -229,7 +118,91 @@ export interface FilterCustomFieldsProps {
   onArgsTextChange: (next: string) => void;
 }
 
-/** Custom filter rule configuration fields (direction, scope, kind, onError, and command/debounce inputs). */
+/** Execution-parameter rows for either debounce window or command script execution. */
+function FilterExecutionRows({
+  direction,
+  isDebounce,
+  debounceMs,
+  command,
+  argsText,
+  timeoutMs,
+  onDebounceMsChange,
+  onCommandChange,
+  onArgsTextChange,
+  onTimeoutMsChange,
+}: {
+  direction: WorldHookFilterDirection;
+  isDebounce: boolean;
+  debounceMs: string;
+  command: string;
+  argsText: string;
+  timeoutMs: string;
+  onDebounceMsChange: (next: string) => void;
+  onCommandChange: (next: string) => void;
+  onArgsTextChange: (next: string) => void;
+  onTimeoutMsChange: (next: string) => void;
+}) {
+  if (isDebounce) {
+    return (
+      <PrefRow label="合批窗口 (ms)">
+        <Input
+          type="number"
+          aria-label="合批等待窗口（毫秒）"
+          size="sm"
+          min={200}
+          step={500}
+          value={debounceMs}
+          onChange={(e) => onDebounceMsChange(e.target.value)}
+          className="w-36"
+        />
+      </PrefRow>
+    );
+  }
+  return (
+    <>
+      <PrefRow label="脚本命令" info="子进程沙盒执行，不传入平台密钥或 Token。">
+        <Input
+          aria-label="脚本命令"
+          size="sm"
+          value={command}
+          onChange={(e) => onCommandChange(e.target.value)}
+          placeholder={
+            direction === "outbound"
+              ? "node ./scripts/mask-ip.mjs"
+              : "node ./scripts/sample-30pct.mjs"
+          }
+          className="w-56 font-mono"
+        />
+      </PrefRow>
+
+      <PrefRow label="命令参数" info="多个参数用空格分隔。">
+        <Input
+          aria-label="命令参数"
+          size="sm"
+          value={argsText}
+          onChange={(e) => onArgsTextChange(e.target.value)}
+          placeholder="--strict"
+          className="w-56 font-mono"
+        />
+      </PrefRow>
+
+      <PrefRow label="超时 (ms)">
+        <Input
+          type="number"
+          aria-label="超时时间（毫秒）"
+          size="sm"
+          min={200}
+          step={500}
+          value={timeoutMs}
+          onChange={(e) => onTimeoutMsChange(e.target.value)}
+          className="w-36"
+        />
+      </PrefRow>
+    </>
+  );
+}
+
+/** Custom filter rule fields using Penguin native `SettingsGroup`, `PrefRow`, and `ChoiceGroup`. */
 export function FilterCustomFields({
   bindings,
   direction,
@@ -253,118 +226,119 @@ export function FilterCustomFields({
   onTimeoutMsChange,
   onArgsTextChange,
 }: FilterCustomFieldsProps) {
-  const inputCls =
-    "h-8 w-full rounded-control border border-line bg-surface px-2 text-xs text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40";
+  const isDebounce = direction === "inbound" && kind === "debounce";
+  const errorOptions =
+    direction === "inbound"
+      ? [
+          { value: "drop", label: "拦截" },
+          { value: "dispatch", label: "放行" },
+        ]
+      : [
+          { value: "drop", label: "拦截" },
+          { value: "send", label: "照常发出" },
+        ];
 
   return (
-    <>
-      <div className="border-t border-line/60 pt-2 text-xs font-medium text-fg">
-        或自定义新增过滤规则
-      </div>
+    <SettingsGroup title="自定义规则">
+      <PrefRow
+        label="方向"
+        info="入站脚本在唤醒 AI 前决定放行、暂缓或丢弃；出站脚本在回复发回前脱敏或拦截。"
+      >
+        <ChoiceGroup
+          shape="chip"
+          size="sm"
+          aria-label="过滤方向"
+          value={direction}
+          onChange={(val) => onDirectionChange(val as WorldHookFilterDirection)}
+          options={[
+            { value: "inbound", label: "入站" },
+            { value: "outbound", label: "出站" },
+          ]}
+        />
+      </PrefRow>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <label className="space-y-1">
-          <span className="block text-[11px] font-medium text-fg-subtle">过滤方向</span>
-          <select
-            aria-label="过滤方向"
-            value={direction}
-            onChange={(e) => onDirectionChange(e.target.value as WorldHookFilterDirection)}
-            className={inputCls}
-          >
-            <option value="inbound">被动接收（进 AI 前）</option>
-            <option value="outbound">被动发送（发出前）</option>
-          </select>
-        </label>
-        <label className="space-y-1">
-          <span className="block text-[11px] font-medium text-fg-subtle">规则名称</span>
-          <input
-            type="text"
-            aria-label="规则名称"
-            value={name}
-            onChange={(e) => onNameChange(e.target.value)}
-            placeholder={direction === "outbound" ? "例如：mask-internal-ip" : "例如：sample-30pct"}
-            className={`${inputCls} placeholder:text-fg-muted`}
-          />
-        </label>
-      </div>
+      <PrefRow label="名称">
+        <Input
+          aria-label="规则名称"
+          size="sm"
+          value={name}
+          onChange={(e) => onNameChange(e.target.value)}
+          placeholder={direction === "outbound" ? "mask-internal-ip" : "sample-30pct"}
+          className="w-56"
+        />
+      </PrefRow>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <label className="space-y-1">
-          <span className="block text-[11px] font-medium text-fg-subtle">绑定专属（可选）</span>
-          <select
-            aria-label="挂载到绑定"
-            value={bindingName}
-            onChange={(e) => onBindingChange(e.target.value)}
-            className={inputCls}
-          >
-            <option value="">按空间/通配生效（不限单条绑定）</option>
-            {bindings.map((b) => (
-              <option key={b.name} value={b.name}>
-                绑定专属：{b.name}（{b.chatLabel}
-                {b.topicLabel ? ` / ${b.topicLabel}` : ""}）
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="space-y-1">
-          <span className="block text-[11px] font-medium text-fg-subtle">
-            作用范围（scopeKey 或通配 *）
-          </span>
-          <input
-            type="text"
-            aria-label="作用范围"
-            value={scopeKey}
-            onChange={(e) => onScopeKeyChange(e.target.value)}
-            placeholder="* 或 telegram/* 或具体 scopeKey"
-            className={`${inputCls} font-mono placeholder:text-fg-muted`}
-          />
-        </label>
-      </div>
+      <PrefRow label="专属绑定" info="留空则按下方作用范围匹配。">
+        <Select
+          aria-label="挂载到绑定"
+          size="sm"
+          value={bindingName}
+          onChange={(e) => onBindingChange(e.target.value)}
+          className="w-56"
+        >
+          <option value="">按作用范围匹配</option>
+          {bindings.map((b) => (
+            <option key={b.name} value={b.name}>
+              {b.name}（{b.chatLabel}
+              {b.topicLabel ? ` / ${b.topicLabel}` : ""}）
+            </option>
+          ))}
+        </Select>
+      </PrefRow>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <label className="space-y-1">
-          <span className="block text-[11px] font-medium text-fg-subtle">规则类型</span>
-          <select
+      <PrefRow label="作用范围" info="填写具体 scopeKey，或用 * / telegram/* 通配。">
+        <Input
+          aria-label="作用范围"
+          size="sm"
+          value={scopeKey}
+          onChange={(e) => onScopeKeyChange(e.target.value)}
+          placeholder="*"
+          className="w-56 font-mono"
+        />
+      </PrefRow>
+
+      {direction === "inbound" && (
+        <PrefRow label="类型">
+          <ChoiceGroup
+            shape="chip"
+            size="sm"
             aria-label="规则类型"
-            value={direction === "outbound" ? "command" : kind}
-            onChange={(e) => onKindChange(e.target.value as WorldInboundFilterKind)}
-            className={inputCls}
-          >
-            <option value="command">自定义脚本</option>
-            {direction === "inbound" && <option value="debounce">连发防抖</option>}
-          </select>
-        </label>
-        <label className="space-y-1">
-          <span className="block text-[11px] font-medium text-fg-subtle">脚本异常兜底策略</span>
-          <select
-            aria-label="异常兜底策略"
-            value={onError}
-            onChange={(e) => onErrorChange(e.target.value as WorldHookFilterOnError)}
-            className={inputCls}
-          >
-            <option value="drop">异常安全拦截（推荐）</option>
-            {direction === "inbound" ? (
-              <option value="dispatch">异常时仍放行进 AI</option>
-            ) : (
-              <option value="send">异常时照常发出（不推荐）</option>
-            )}
-          </select>
-        </label>
-      </div>
+            value={kind}
+            onChange={(val) => onKindChange(val as WorldInboundFilterKind)}
+            options={[
+              { value: "command", label: "脚本" },
+              { value: "debounce", label: "防抖合批" },
+            ]}
+          />
+        </PrefRow>
+      )}
 
-      <FilterExecutionFields
+      <PrefRow
+        label="异常兜底"
+        info="脚本报错或超时时的默认动作。连续报错 3 次会自动熔断并回滚上一个正常版本。"
+      >
+        <ChoiceGroup
+          shape="chip"
+          size="sm"
+          aria-label="异常兜底策略"
+          value={onError}
+          onChange={(val) => onErrorChange(val as WorldHookFilterOnError)}
+          options={errorOptions}
+        />
+      </PrefRow>
+
+      <FilterExecutionRows
         direction={direction}
-        kind={kind}
+        isDebounce={isDebounce}
         debounceMs={debounceMs}
         command={command}
-        timeoutMs={timeoutMs}
         argsText={argsText}
-        inputCls={inputCls}
+        timeoutMs={timeoutMs}
         onDebounceMsChange={onDebounceMsChange}
         onCommandChange={onCommandChange}
-        onTimeoutMsChange={onTimeoutMsChange}
         onArgsTextChange={onArgsTextChange}
+        onTimeoutMsChange={onTimeoutMsChange}
       />
-    </>
+    </SettingsGroup>
   );
 }

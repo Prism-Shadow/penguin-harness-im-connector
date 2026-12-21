@@ -1,9 +1,8 @@
 /**
- * Background Worker Status Strip ("后台 Worker 运行状态"):
- * Displays concurrency badge ("并发运行 X / Y"), queue depth pill ("排队中 N"),
- * per-worker status/branch/PR link, "⏹ 停止当前轮", and "打开 Worker 对话 →".
+ * Background Worker Status Strip ("后台 Worker"):
+ * Renders active and recent background worker runs as ruled rows.
  */
-import { Badge, Button } from "@prismshadow/penguin-ui";
+import { Dot, ListRow, RuledSection, TextAction } from "@prismshadow/penguin-ui";
 import type { WorldWorkerRunRecord, WorldWorkerRunStatus } from "../../shared/vocabulary.js";
 
 const WORKER_STATUS_META: Readonly<
@@ -11,7 +10,7 @@ const WORKER_STATUS_META: Readonly<
 > = {
   running: { label: "运行中", tone: "info" },
   completed: { label: "已完成", tone: "success" },
-  awaiting_human: { label: "等待人工确认", tone: "attention" },
+  awaiting_human: { label: "待确认", tone: "attention" },
   failed: { label: "失败", tone: "danger" },
 };
 
@@ -36,110 +35,98 @@ export function WorldWorkerStrip({
   onStopTurn,
   onOpenSession,
 }: WorldWorkerStripProps) {
-  const runningWorkerCount = workers.filter((w) => w.status === "running").length;
-  const resolvedActiveCount = activeWorkerCount ?? runningWorkerCount;
+  const activeWorkers = workers.filter((w) => w.status === "running" || w.status === "awaiting_human");
+  const recentFinished = workers.filter((w) => w.status !== "running" && w.status !== "awaiting_human");
+  const runningCount = workers.filter((w) => w.status === "running").length;
+  const resolvedActive = activeWorkerCount ?? runningCount;
 
-  if (workers.length === 0 && resolvedActiveCount <= 0 && queuedDispatchCount <= 0) {
+  if (workers.length === 0 && resolvedActive <= 0 && queuedDispatchCount <= 0) {
     return null;
   }
 
-  return (
-    <div className="space-y-2 rounded-xl border border-line/80 bg-surface-subtle/40 p-2.5 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-semibold text-fg">后台 Worker 运行状态</span>
-          <Badge tone="info" size="sm">
-            {workers.length} 个任务
-          </Badge>
-          <Badge
-            tone={resolvedActiveCount >= maxConcurrentWorkers ? "attention" : "neutral"}
-            size="sm"
-          >
-            并发运行 {resolvedActiveCount} / {maxConcurrentWorkers}
-          </Badge>
-          {queuedDispatchCount > 0 && (
-            <Badge tone="attention" size="sm">
-              排队中 {queuedDispatchCount}
-            </Badge>
-          )}
-        </div>
-        <span className="text-[11px] text-fg-muted">
-          运行中 {runningWorkerCount} · 已完成{" "}
-          {workers.filter((w) => w.status === "completed").length}
-        </span>
-      </div>
-      {workers.length > 0 && (
-        <div className="space-y-1.5">
-          {workers.map((worker) => {
-            const statusMeta = WORKER_STATUS_META[worker.status] ?? WORKER_STATUS_META.running;
-            const summaryLine = worker.summary || worker.promptPreview;
-            return (
-              <div
-                key={`${worker.sessionId}:${worker.scopeKey}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line/70 bg-surface px-2.5 py-2"
+  const renderWorkerRow = (worker: WorldWorkerRunRecord) => {
+    const statusMeta = WORKER_STATUS_META[worker.status] ?? WORKER_STATUS_META.running;
+    const title = worker.summary || worker.promptPreview || worker.scopeKey;
+    const descParts = [worker.scopeKey];
+    if (worker.branch) descParts.push(`分支 ${worker.branch}`);
+    const stopKey = `${worker.scopeKey}:${worker.sessionId ?? ""}`;
+    return (
+      <ListRow
+        key={`${worker.sessionId}:${worker.scopeKey}`}
+        leading={<Dot tone={statusMeta.tone} pulse={worker.status === "running"} />}
+        title={title}
+        description={descParts.join(" · ")}
+        meta={statusMeta.label}
+        trailing={
+          <div className="flex items-center gap-2 text-xs">
+            {worker.prUrl && (
+              <a
+                href={worker.prUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-fg underline-offset-2 hover:underline"
               >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge tone={statusMeta.tone} size="sm">
-                      {statusMeta.label}
-                    </Badge>
-                    {worker.branch && (
-                      <Badge tone="neutral" size="sm">
-                        🌿 {worker.branch}
-                      </Badge>
-                    )}
-                    <span className="truncate font-mono text-[11px] text-fg-muted">
-                      {worker.scopeKey}
-                    </span>
-                  </div>
-                  {summaryLine && (
-                    <div className="truncate text-[11px] leading-relaxed text-fg-subtle">
-                      {summaryLine}
-                    </div>
-                  )}
-                  {worker.prUrl && (
-                    <div className="truncate text-[11px]">
-                      <a
-                        href={worker.prUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="font-medium text-accent underline-offset-2 hover:underline"
-                      >
-                        {worker.prUrl}
-                      </a>
-                    </div>
-                  )}
-                </div>
-                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                  {worker.status === "running" && (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={
-                        busy || stoppingKey === `${worker.scopeKey}:${worker.sessionId ?? ""}`
-                      }
-                      onClick={() => void onStopTurn(worker.scopeKey, worker.sessionId)}
-                    >
-                      {stoppingKey === `${worker.scopeKey}:${worker.sessionId ?? ""}`
-                        ? "停止中…"
-                        : "⏹ 停止当前轮"}
-                    </Button>
-                  )}
-                  {worker.sessionId && onOpenSession && (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => onOpenSession(worker.sessionId)}
-                    >
-                      打开 Worker 对话 →
-                    </Button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+                PR
+              </a>
+            )}
+            {worker.status === "running" && (
+              <TextAction
+                tone="danger"
+                disabled={busy || stoppingKey === stopKey}
+                busy={stoppingKey === stopKey}
+                onClick={() => void onStopTurn(worker.scopeKey, worker.sessionId)}
+              >
+                停止
+              </TextAction>
+            )}
+            {worker.sessionId && onOpenSession && (
+              <TextAction onClick={() => onOpenSession(worker.sessionId)}>
+                打开对话
+              </TextAction>
+            )}
+          </div>
+        }
+      />
+    );
+  };
+
+  if (activeWorkers.length === 0 && queuedDispatchCount <= 0) {
+    return (
+      <details className="text-xs text-fg-muted">
+        <summary className="cursor-pointer select-none py-1 text-fg-subtle hover:text-fg">
+          历史后台 Worker（{recentFinished.length} · 并发 {resolvedActive}/{maxConcurrentWorkers}）
+        </summary>
+        <div className="divide-y divide-line-muted border-t border-line-muted">
+          {recentFinished.map(renderWorkerRow)}
         </div>
+      </details>
+    );
+  }
+
+  return (
+    <RuledSection
+      title="后台 Worker"
+      count={activeWorkers.length}
+      level={3}
+      info="由 Router 派生出的独立后台任务会话，并发数受全局上限控制。"
+      actions={
+        <span className="text-xs tabular-nums text-fg-muted">
+          并发 {resolvedActive}/{maxConcurrentWorkers}
+          {queuedDispatchCount > 0 ? ` · 排队 ${queuedDispatchCount}` : ""}
+        </span>
+      }
+    >
+      {activeWorkers.length > 0 && (
+        <div className="divide-y divide-line-muted">{activeWorkers.map(renderWorkerRow)}</div>
       )}
-    </div>
+      {recentFinished.length > 0 && (
+        <details className="mt-1 border-t border-line-muted pt-1.5 text-xs text-fg-muted">
+          <summary className="cursor-pointer select-none text-fg-subtle hover:text-fg">
+            已完成（{recentFinished.length}）
+          </summary>
+          <div className="divide-y divide-line-muted">{recentFinished.map(renderWorkerRow)}</div>
+        </details>
+      )}
+    </RuledSection>
   );
 }

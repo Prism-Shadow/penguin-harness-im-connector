@@ -1,17 +1,15 @@
 /**
  * Dedicated Settings Page (`Settings › Plugins › World`):
- * - Global Member Tool Security Policy (`chat_only` / `workspace_readonly` / `inherit`)
- * - Worker Max Concurrency (`1–20`, default `3`)
- * - Global Offline Catch-Up Strategy (`skip_to_now` / `digest_batch` / `replay_recent`) & Grace Window
- * - GitHub Webhook Callback URL template & per-account Webhook Secret rotation
- *   (NEVER renders plaintext secrets in DOM or console; only displays masked preview).
+ * Built with Penguin native `SettingsSection`, `SettingsGroup`, `PrefRow`, `Table`,
+ * `ConfirmModal`, and `CopyButton`. Fetches `/api/world/settings` and `/api/world/watermarks`.
  */
-import { useEffect, useState } from "react";
-import type { SettingsPageProps } from "@prismshadow/penguin-web-plugin";
-import { Notice, toastError, toastSuccess } from "@prismshadow/penguin-ui";
+import { useCallback, useEffect, useState } from "react";
+import { apiFetch, type SettingsPageProps } from "@prismshadow/penguin-web-plugin";
+import { Notice, SettingsSection, toastError, toastSuccess } from "@prismshadow/penguin-ui";
 import type {
   WorldMemberToolPolicy,
   WorldOfflineCatchUpMode,
+  WorldTransportWatermarkRecord,
 } from "../../shared/vocabulary.js";
 import {
   getWorldGlobalSettings,
@@ -20,13 +18,14 @@ import {
   type WorldGitHubWebhookAccountStatus,
   type WorldGlobalSettings,
 } from "../api";
-import { copyWorldText, friendlyWorldError } from "../api-meta";
+import { friendlyWorldError } from "../api-meta";
 import {
   DEFAULT_CALLBACK_TEMPLATE,
   DEFAULT_CATCH_UP_GRACE_MS,
   GitHubWebhookSection,
   MemberToolPolicySection,
   OfflineCatchUpSection,
+  OfflineWatermarksSection,
   WorkerConcurrencySection,
 } from "./WorldSettingsSections";
 
@@ -34,11 +33,21 @@ import {
 export interface WorldSettingsPageProps extends Partial<SettingsPageProps> {
   /** Optional preloaded settings snapshot used in tests or SSR hydration. */
   initialSettings?: WorldGlobalSettings;
+  /** Optional preloaded watermarks snapshot used in tests or SSR hydration. */
+  initialWatermarks?: WorldTransportWatermarkRecord[];
 }
 
 function graceMsToSeconds(ms?: number): number {
   const safe = typeof ms === "number" && Number.isFinite(ms) ? ms : DEFAULT_CATCH_UP_GRACE_MS;
   return Math.max(1, Math.min(3600, Math.round(safe / 1000)));
+}
+
+async function fetchWorldWatermarks(): Promise<WorldTransportWatermarkRecord[]> {
+  const res = await apiFetch<{ watermarks?: WorldTransportWatermarkRecord[] } | null>(
+    "/api/world/watermarks",
+    { server: null },
+  );
+  return Array.isArray(res?.watermarks) ? res.watermarks : [];
 }
 
 /** Manages per-account GitHub webhook secret input & rotation status. */
@@ -69,7 +78,7 @@ function useWebhookSecretState(
         ...prev,
         [accountName]: { maskedPreview: res.maskedPreview, rotatedAt: res.rotatedAt },
       }));
-      toastSuccess(`已更新「${accountName}」的 GitHub Webhook 密钥（${res.maskedPreview}）`);
+      toastSuccess(`已轮换「${accountName}」密钥（${res.maskedPreview}）`);
     } catch (err) {
       toastError(friendlyWorldError(err, "轮换 GitHub Webhook 密钥失败，请稍后重试。"));
     } finally {
@@ -80,37 +89,46 @@ function useWebhookSecretState(
   return { secretInputs, setSecretInputs, rotatingAccount, rotatedStatus, handleRotateSecret };
 }
 
+/** Manages offline transport watermarks fetching & refresh. */
+function useWorldWatermarks(initialWatermarks?: WorldTransportWatermarkRecord[]) {
+  const [watermarks, setWatermarks] = useState<WorldTransportWatermarkRecord[]>(
+    initialWatermarks ?? [],
+  );
+  const [watermarksLoading, setWatermarksLoading] = useState(false);
+
+  const refreshWatermarks = useCallback(async () => {
+    setWatermarksLoading(true);
+    try {
+      setWatermarks(await fetchWorldWatermarks());
+    } catch {
+      // Watermarks are diagnostic; keep settings page usable if unavailable.
+    } finally {
+      setWatermarksLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!initialWatermarks) void refreshWatermarks();
+  }, [initialWatermarks, refreshWatermarks]);
+
+  return { watermarks, watermarksLoading, refreshWatermarks };
+}
+
 /** Manages global settings fetching and policy/concurrency/offline-catch-up mutations. */
 function useWorldSettingsState(initialSettings?: WorldGlobalSettings) {
   const initGraceSec = graceMsToSeconds(initialSettings?.catchUpGraceMs);
   const [loading, setLoading] = useState(!initialSettings);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [policy, setPolicy] = useState<WorldMemberToolPolicy>(
-    initialSettings?.defaultMemberToolPolicy ?? "chat_only",
-  );
-  const [savedPolicy, setSavedPolicy] = useState<WorldMemberToolPolicy>(
-    initialSettings?.defaultMemberToolPolicy ?? "chat_only",
-  );
-  const [maxWorkersInput, setMaxWorkersInput] = useState<string>(
-    String(initialSettings?.maxConcurrentWorkers ?? 3),
-  );
-  const [savedMaxWorkers, setSavedMaxWorkers] = useState<number>(
-    initialSettings?.maxConcurrentWorkers ?? 3,
-  );
-  const [catchUpMode, setCatchUpMode] = useState<WorldOfflineCatchUpMode>(
-    initialSettings?.defaultOfflineCatchUp ?? "skip_to_now",
-  );
-  const [savedCatchUpMode, setSavedCatchUpMode] = useState<WorldOfflineCatchUpMode>(
-    initialSettings?.defaultOfflineCatchUp ?? "skip_to_now",
-  );
+  const [policy, setPolicy] = useState<WorldMemberToolPolicy>(initialSettings?.defaultMemberToolPolicy ?? "chat_only");
+  const [savedPolicy, setSavedPolicy] = useState<WorldMemberToolPolicy>(initialSettings?.defaultMemberToolPolicy ?? "chat_only");
+  const [maxWorkersInput, setMaxWorkersInput] = useState<string>(String(initialSettings?.maxConcurrentWorkers ?? 3));
+  const [savedMaxWorkers, setSavedMaxWorkers] = useState<number>(initialSettings?.maxConcurrentWorkers ?? 3);
+  const [catchUpMode, setCatchUpMode] = useState<WorldOfflineCatchUpMode>(initialSettings?.defaultOfflineCatchUp ?? "skip_to_now");
+  const [savedCatchUpMode, setSavedCatchUpMode] = useState<WorldOfflineCatchUpMode>(initialSettings?.defaultOfflineCatchUp ?? "skip_to_now");
   const [graceSecondsInput, setGraceSecondsInput] = useState<string>(String(initGraceSec));
   const [savedGraceSeconds, setSavedGraceSeconds] = useState<number>(initGraceSec);
-  const [webhookTemplate, setWebhookTemplate] = useState<string>(
-    initialSettings?.webhookCallbackTemplate || DEFAULT_CALLBACK_TEMPLATE,
-  );
-  const [githubAccounts, setGithubAccounts] = useState<WorldGitHubWebhookAccountStatus[]>(
-    initialSettings?.githubAccounts ?? [],
-  );
+  const [webhookTemplate, setWebhookTemplate] = useState<string>(initialSettings?.webhookCallbackTemplate || DEFAULT_CALLBACK_TEMPLATE);
+  const [githubAccounts, setGithubAccounts] = useState<WorldGitHubWebhookAccountStatus[]>(initialSettings?.githubAccounts ?? []);
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [savingWorkers, setSavingWorkers] = useState(false);
   const [savingCatchUp, setSavingCatchUp] = useState(false);
@@ -140,20 +158,12 @@ function useWorldSettingsState(initialSettings?: WorldGlobalSettings) {
     setLoading(true);
     setLoadError(null);
     void getWorldGlobalSettings()
-      .then((res) => {
-        if (!cancelled && res?.settings) applySettings(res.settings);
-      })
+      .then((res) => { if (!cancelled && res?.settings) applySettings(res.settings); })
       .catch((err: unknown) => {
-        if (!cancelled) {
-          setLoadError(friendlyWorldError(err, "加载 World 全局设置失败，请稍后刷新重试。"));
-        }
+        if (!cancelled) setLoadError(friendlyWorldError(err, "加载 World 全局设置失败，请稍后刷新重试。"));
       })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
   }, [initialSettings]);
 
   const handleSavePolicy = async () => {
@@ -164,7 +174,7 @@ function useWorldSettingsState(initialSettings?: WorldGlobalSettings) {
       else setSavedPolicy(policy);
       toastSuccess("已保存全局群友安全档位");
     } catch (err) {
-      toastError(friendlyWorldError(err, "保存全局群友安全档位失败，请稍后重试。"));
+      toastError(friendlyWorldError(err, "保存安全档位失败，请稍后重试。"));
     } finally {
       setSavingPolicy(false);
     }
@@ -173,7 +183,7 @@ function useWorldSettingsState(initialSettings?: WorldGlobalSettings) {
   const handleSaveConcurrency = async () => {
     const parsed = Number(maxWorkersInput);
     if (!Number.isInteger(parsed) || parsed < 1 || parsed > 20) {
-      toastError("Worker 最大并发上限必须为 1–20 之间的整数。");
+      toastError("Worker 最大并发必须为 1–20 的整数。");
       return;
     }
     setSavingWorkers(true);
@@ -181,9 +191,9 @@ function useWorldSettingsState(initialSettings?: WorldGlobalSettings) {
       const res = await patchWorldGlobalSettings({ maxConcurrentWorkers: parsed });
       if (res?.settings) applySettings(res.settings);
       else setSavedMaxWorkers(parsed);
-      toastSuccess(`已更新 Worker 最大并发上限为 ${parsed}`);
+      toastSuccess(`已更新 Worker 最大并发为 ${parsed}`);
     } catch (err) {
-      toastError(friendlyWorldError(err, "保存 Worker 并发上限失败，请稍后重试。"));
+      toastError(friendlyWorldError(err, "保存并发上限失败，请稍后重试。"));
     } finally {
       setSavingWorkers(false);
     }
@@ -192,21 +202,14 @@ function useWorldSettingsState(initialSettings?: WorldGlobalSettings) {
   const handleSaveCatchUp = async () => {
     const sec = Number(graceSecondsInput);
     if (!Number.isInteger(sec) || sec < 1 || sec > 3600) {
-      toastError("离线判定宽限期必须为 1–3600 之间的整数秒。");
+      toastError("离线宽限期必须为 1–3600 的整数秒。");
       return;
     }
-    const catchUpGraceMs = sec * 1000;
     setSavingCatchUp(true);
     try {
-      const res = await patchWorldGlobalSettings({
-        defaultOfflineCatchUp: catchUpMode,
-        catchUpGraceMs,
-      });
+      const res = await patchWorldGlobalSettings({ defaultOfflineCatchUp: catchUpMode, catchUpGraceMs: sec * 1000 });
       if (res?.settings) applySettings(res.settings);
-      else {
-        setSavedCatchUpMode(catchUpMode);
-        setSavedGraceSeconds(sec);
-      }
+      else { setSavedCatchUpMode(catchUpMode); setSavedGraceSeconds(sec); }
       toastSuccess(`已保存离线恢复策略（宽限期 ${sec} 秒）`);
     } catch (err) {
       toastError(friendlyWorldError(err, "保存离线恢复策略失败，请稍后重试。"));
@@ -219,14 +222,14 @@ function useWorldSettingsState(initialSettings?: WorldGlobalSettings) {
     loading, loadError, policy, setPolicy, savedPolicy, maxWorkersInput, setMaxWorkersInput,
     savedMaxWorkers, catchUpMode, setCatchUpMode, savedCatchUpMode, graceSecondsInput,
     setGraceSecondsInput, savedGraceSeconds, webhookTemplate, githubAccounts, savingPolicy,
-    savingWorkers, savingCatchUp, ...webhook, handleSavePolicy, handleSaveConcurrency,
-    handleSaveCatchUp,
+    savingWorkers, savingCatchUp, ...webhook, handleSavePolicy, handleSaveConcurrency, handleSaveCatchUp,
   };
 }
 
-/** Admin settings page managing global World tool policy, concurrency, offline catch-up, and GitHub webhooks. */
-export function WorldSettingsPage({ initialSettings }: WorldSettingsPageProps) {
+/** Admin settings page managing global World tool policy, concurrency, offline catch-up, watermarks, and GitHub webhooks. */
+export function WorldSettingsPage({ initialSettings, initialWatermarks }: WorldSettingsPageProps) {
   const s = useWorldSettingsState(initialSettings);
+  const wm = useWorldWatermarks(initialWatermarks);
   const parsedConcurrency = Number(s.maxWorkersInput);
   const concurrencyValid =
     Number.isInteger(parsedConcurrency) && parsedConcurrency >= 1 && parsedConcurrency <= 20;
@@ -234,60 +237,61 @@ export function WorldSettingsPage({ initialSettings }: WorldSettingsPageProps) {
   const graceValid =
     Number.isInteger(parsedGraceSec) && parsedGraceSec >= 1 && parsedGraceSec <= 3600;
 
-  const handleCopyText = async (value: string, label: string) => {
-    const ok = await copyWorldText(value);
-    if (ok) toastSuccess(`已复制${label}`);
-    else toastError("复制失败，请手动选中复制。");
-  };
-
   return (
-    <div className="space-y-4 text-sm">
-      {s.loadError && <Notice tone="danger">{s.loadError}</Notice>}
+    <SettingsSection>
+      <div className="space-y-6">
+        {s.loadError && <Notice tone="danger">{s.loadError}</Notice>}
 
-      <MemberToolPolicySection
-        policy={s.policy}
-        savedPolicy={s.savedPolicy}
-        loading={s.loading}
-        saving={s.savingPolicy}
-        onSelectPolicy={s.setPolicy}
-        onSave={() => void s.handleSavePolicy()}
-      />
+        <MemberToolPolicySection
+          policy={s.policy}
+          savedPolicy={s.savedPolicy}
+          loading={s.loading}
+          saving={s.savingPolicy}
+          onSelectPolicy={s.setPolicy}
+          onSave={() => void s.handleSavePolicy()}
+        />
 
-      <WorkerConcurrencySection
-        maxWorkersInput={s.maxWorkersInput}
-        savedMaxWorkers={s.savedMaxWorkers}
-        concurrencyValid={concurrencyValid}
-        loading={s.loading}
-        saving={s.savingWorkers}
-        onChangeInput={s.setMaxWorkersInput}
-        onSave={() => void s.handleSaveConcurrency()}
-      />
+        <WorkerConcurrencySection
+          maxWorkersInput={s.maxWorkersInput}
+          savedMaxWorkers={s.savedMaxWorkers}
+          concurrencyValid={concurrencyValid}
+          loading={s.loading}
+          saving={s.savingWorkers}
+          onChangeInput={s.setMaxWorkersInput}
+          onSave={() => void s.handleSaveConcurrency()}
+        />
 
-      <OfflineCatchUpSection
-        mode={s.catchUpMode}
-        savedMode={s.savedCatchUpMode}
-        graceSecondsInput={s.graceSecondsInput}
-        savedGraceSeconds={s.savedGraceSeconds}
-        graceValid={graceValid}
-        loading={s.loading}
-        saving={s.savingCatchUp}
-        onSelectMode={s.setCatchUpMode}
-        onChangeGraceSeconds={s.setGraceSecondsInput}
-        onSave={() => void s.handleSaveCatchUp()}
-      />
+        <OfflineCatchUpSection
+          mode={s.catchUpMode}
+          savedMode={s.savedCatchUpMode}
+          graceSecondsInput={s.graceSecondsInput}
+          savedGraceSeconds={s.savedGraceSeconds}
+          graceValid={graceValid}
+          loading={s.loading}
+          saving={s.savingCatchUp}
+          onSelectMode={s.setCatchUpMode}
+          onChangeGraceSeconds={s.setGraceSecondsInput}
+          onSave={() => void s.handleSaveCatchUp()}
+        />
 
-      <GitHubWebhookSection
-        webhookTemplate={s.webhookTemplate}
-        githubAccounts={s.githubAccounts}
-        secretInputs={s.secretInputs}
-        rotatingAccount={s.rotatingAccount}
-        rotatedStatus={s.rotatedStatus}
-        onChangeSecretInput={(name, next) =>
-          s.setSecretInputs((prev) => ({ ...prev, [name]: next }))
-        }
-        onCopyText={(val, lbl) => void handleCopyText(val, lbl)}
-        onRotateSecret={(name) => void s.handleRotateSecret(name)}
-      />
-    </div>
+        <OfflineWatermarksSection
+          watermarks={wm.watermarks}
+          loading={wm.watermarksLoading}
+          onRefresh={() => void wm.refreshWatermarks()}
+        />
+
+        <GitHubWebhookSection
+          webhookTemplate={s.webhookTemplate}
+          githubAccounts={s.githubAccounts}
+          secretInputs={s.secretInputs}
+          rotatingAccount={s.rotatingAccount}
+          rotatedStatus={s.rotatedStatus}
+          onChangeSecretInput={(name, next) =>
+            s.setSecretInputs((prev) => ({ ...prev, [name]: next }))
+          }
+          onRotateSecret={(name) => void s.handleRotateSecret(name)}
+        />
+      </div>
+    </SettingsSection>
   );
 }

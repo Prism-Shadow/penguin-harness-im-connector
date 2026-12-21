@@ -1,18 +1,19 @@
 /**
- * Collapsible 3-Level Bot -> Group -> Topic Tree List rendered inside `WorldTreeView`.
- * Displays transport health, session granularity, diagnostic status, and nested topic scopes.
+ * Hairline 3-Level Bot -> Chat -> Topic Tree List rendered in the left pane of `WorldTreeView`.
+ * Zero outer card boxes: each bot is a clean hairline group header with Dot + Count + Chevron.
  */
-import { Badge } from "@prismshadow/penguin-ui";
+import { Chevron, Count, Dot } from "@prismshadow/penguin-ui";
 import type {
   WorldBotInfo,
   WorldDeliveryRecord,
   WorldDiagnosticResult,
+  WorldOnMode,
   WorldOverviewResponse,
   WorldPlatform,
   WorldScopeNode,
 } from "../../shared/vocabulary.js";
 import { getTransportBadgeMeta } from "../api-meta";
-import { BOT_TONE, getPlatformBadgeMeta, resolveBotGranularity } from "./WorldBotSettingsBar";
+import { getPlatformBadgeMeta } from "./WorldBotSettingsBar";
 import { ScopeTreeRow } from "./ScopeTreeRow";
 import {
   formatGitHubScopeDisplay,
@@ -29,21 +30,28 @@ export interface BotTreeChatGroup {
   scopes: WorldScopeNode[];
 }
 
-/** Props for `BotTreeSection`. */
 export interface BotTreeSectionProps {
   tree: ReadonlyArray<{ bot: WorldBotInfo; chats: BotTreeChatGroup[] }>;
   overview: WorldOverviewResponse;
   expandedBots: Readonly<Record<string, boolean>>;
   expandedChats: Readonly<Record<string, boolean>>;
-  localDiagnostics: Readonly<Record<string, WorldDiagnosticResult>>;
+  localDiagnostics?: Readonly<Record<string, WorldDiagnosticResult>>;
   deliveriesByScope: ReadonlyMap<string, WorldDeliveryRecord[]>;
   selectedScopeKey: string | null;
+  selectedBotKey?: string | null;
   onToggleBot: (botKey: string, nextOpen: boolean) => void;
+  onSelectBot?: (botKey: string) => void;
   onToggleChat: (chatKey: string, nextOpen: boolean) => void;
   onSelectScope: (scopeKey: string) => void;
 }
 
-/** Renders either a flat single-scope row or a collapsible chat/repository group with nested topics. */
+function findPrimaryBindingOn(
+  overview: WorldOverviewResponse,
+  scopeKey: string,
+): WorldOnMode | undefined {
+  return overview.bindings.find((b) => b.scopeKey === scopeKey && b.enabled)?.on;
+}
+
 function BotChatGroupNode({
   chat,
   overview,
@@ -72,6 +80,7 @@ function BotChatGroupNode({
         scope={scope}
         isolation={resolveScopeIsolation(scope, overview.bindings, overview.scopes)}
         isPassThrough={isScopePassThrough(scope, overview.bindings)}
+        bindingOn={findPrimaryBindingOn(overview, scope.scopeKey)}
         latestDelivery={deliveriesByScope.get(scope.scopeKey)?.[0]}
         selected={selectedScopeKey === scope.scopeKey}
         onSelect={() => onSelectScope(scope.scopeKey)}
@@ -80,32 +89,28 @@ function BotChatGroupNode({
   }
 
   return (
-    <div className="rounded-lg border border-line/70 bg-surface/60">
+    <div>
       <button
         type="button"
         onClick={() => onToggleChat(chat.chatKey, !chatOpen)}
-        className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-surface-subtle/60"
+        className="flex w-full items-center justify-between gap-2 border-b border-line-muted py-1.5 pl-4 pr-2.5 text-left text-xs text-fg-subtle hover:bg-surface-muted hover:text-fg"
       >
-        <span className="flex min-w-0 items-center gap-1.5 font-medium text-fg">
-          <span className="text-fg-muted">{chatOpen ? "▾" : "▸"}</span>
-          {chat.platform !== "github" && (
-            <span>{chat.chatKind === "private" ? "私聊" : "群/频道"}</span>
-          )}
+        <span className="flex min-w-0 items-center gap-1.5 font-medium">
+          <Chevron open={chatOpen} size={12} className="text-fg-muted" />
           <span className="truncate">{chat.chatLabel}</span>
         </span>
-        <Badge tone="neutral" size="sm">
-          {chat.scopes.length} {chat.platform === "github" ? "个讨论" : "个话题"}
-        </Badge>
+        <Count n={chat.scopes.length} />
       </button>
 
       {chatOpen && (
-        <div className="space-y-1 border-t border-line/60 px-2 py-1.5">
+        <div>
           {chat.scopes.map((scope) => (
             <ScopeTreeRow
               key={scope.scopeKey}
               scope={scope}
               isolation={resolveScopeIsolation(scope, overview.bindings, overview.scopes)}
               isPassThrough={isScopePassThrough(scope, overview.bindings)}
+              bindingOn={findPrimaryBindingOn(overview, scope.scopeKey)}
               latestDelivery={deliveriesByScope.get(scope.scopeKey)?.[0]}
               nestedTopic
               selected={selectedScopeKey === scope.scopeKey}
@@ -118,17 +123,17 @@ function BotChatGroupNode({
   );
 }
 
-/** Renders a single collapsible bot card with transport/diagnostic badges and its nested chat groups. */
 function BotTreeNode({
   bot,
   chats,
   overview,
   botOpen,
-  botDiag,
+  botSelected,
   expandedChats,
   deliveriesByScope,
   selectedScopeKey,
   onToggleBot,
+  onSelectBot,
   onToggleChat,
   onSelectScope,
 }: {
@@ -136,77 +141,63 @@ function BotTreeNode({
   chats: BotTreeChatGroup[];
   overview: WorldOverviewResponse;
   botOpen: boolean;
-  botDiag?: WorldDiagnosticResult;
+  botSelected: boolean;
   expandedChats: Readonly<Record<string, boolean>>;
   deliveriesByScope: ReadonlyMap<string, WorldDeliveryRecord[]>;
   selectedScopeKey: string | null;
   onToggleBot: () => void;
+  onSelectBot?: () => void;
   onToggleChat: (chatKey: string, nextOpen: boolean) => void;
   onSelectScope: (scopeKey: string) => void;
 }) {
-  const transportBadge = getTransportBadgeMeta(bot);
-  const platformBadge = getPlatformBadgeMeta(bot.platform, bot.platformLabel);
-  const botGranularity = resolveBotGranularity(bot, overview.accounts);
-  const diagTone =
-    botDiag?.status === "healthy"
-      ? "success"
-      : botDiag?.status === "warning"
-        ? "attention"
-        : "danger";
+  const transport = getTransportBadgeMeta(bot);
+  const platform = getPlatformBadgeMeta(bot.platform, bot.platformLabel);
+  const scopeCount = chats.reduce((sum, c) => sum + c.scopes.length, 0);
 
   return (
-    <div className="rounded-xl border border-line bg-surface-subtle/40">
-      <button
-        type="button"
-        onClick={onToggleBot}
-        className="flex w-full flex-wrap items-center justify-between gap-1.5 px-3 py-2 text-left hover:bg-surface-subtle/80"
+    <div className="border-b border-line last:border-b-0">
+      <div
+        className={`flex items-center gap-1 px-2 py-2 transition-colors ${
+          botSelected ? "bg-accent-muted" : "hover:bg-surface-muted"
+        }`}
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="shrink-0 text-xs text-fg-muted">{botOpen ? "▾" : "▸"}</span>
-          <Badge tone={platformBadge.tone} size="sm">
-            {platformBadge.label}
-          </Badge>
-          <span className="truncate text-xs font-medium text-fg">{bot.label}</span>
-          {bot.transportState === "connected" && bot.identityLabel && (
-            <span className="truncate text-[11px] text-fg-muted">{bot.identityLabel}</span>
-          )}
-          {bot.autoSession && (
-            <Badge tone="neutral" size="sm">
-              新群自动开对话
-            </Badge>
-          )}
-          <Badge tone={botGranularity === "per_account" ? "info" : "neutral"} size="sm">
-            {botGranularity === "per_account" ? "🧭 整号单会话 · 原路回发" : "🔒 按群独立会话"}
-          </Badge>
-          {botDiag && (
-            <Badge tone={diagTone} size="sm">
-              {botDiag.statusLabel}
-            </Badge>
-          )}
-        </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-1">
-          <Badge tone={transportBadge.tone} size="sm">
-            {transportBadge.label}
-          </Badge>
-          <Badge tone={BOT_TONE[bot.state]} size="sm">
-            {bot.statusLabel}
-          </Badge>
-        </div>
-      </button>
+        <button
+          type="button"
+          aria-label={botOpen ? `折叠 ${bot.label}` : `展开 ${bot.label}`}
+          aria-expanded={botOpen}
+          onClick={onToggleBot}
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-fg-muted hover:text-fg"
+        >
+          <Chevron open={botOpen} size={12} />
+        </button>
+
+        <button
+          type="button"
+          onClick={onSelectBot ?? onToggleBot}
+          className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Dot
+              tone={transport.tone}
+              pulse={bot.transportState === "reconnecting" || bot.transportState === "connecting"}
+            />
+            <span className="truncate text-xs font-semibold text-fg">{bot.label}</span>
+            <span className="shrink-0 text-[11px] text-fg-muted">{platform.label}</span>
+          </span>
+          <Count n={scopeCount} />
+        </button>
+      </div>
 
       {botOpen && (
-        <div className="space-y-1.5 border-t border-line/70 px-2.5 py-2">
-          <div className="px-1 text-[11px] leading-relaxed text-fg-muted">{bot.hint}</div>
+        <div className="border-t border-line-muted">
           {bot.transportState === "error" && bot.lastTransportError && (
-            <div className="break-words rounded-lg border border-red-500/30 bg-red-500/8 px-2 py-1 text-[11px] leading-relaxed text-red-700 dark:text-red-300">
-              连接异常：{bot.lastTransportError}
+            <div className="border-b border-line-muted px-4 py-1.5 text-[11px] text-tone-danger-fg">
+              {bot.lastTransportError}
             </div>
           )}
 
           {chats.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-line px-2.5 py-2 text-xs text-fg-muted">
-              还没有收到群聊或私聊消息。把机器人拉进群发一句话，那个群就会自动出现在这里！
-            </div>
+            <div className="px-4 py-2 text-xs text-fg-muted">拉进群发一句话即自动出现</div>
           ) : (
             chats.map((chat) => (
               <BotChatGroupNode
@@ -227,26 +218,24 @@ function BotTreeNode({
   );
 }
 
-/** Renders the full 3-level Bot -> Chat -> Scope collapsible tree list. */
 export function BotTreeSection({
   tree,
   overview,
   expandedBots,
   expandedChats,
-  localDiagnostics,
   deliveriesByScope,
   selectedScopeKey,
+  selectedBotKey,
   onToggleBot,
+  onSelectBot,
   onToggleChat,
   onSelectScope,
 }: BotTreeSectionProps) {
   return (
-    <div className="space-y-2">
+    <div>
       {tree.map(({ bot, chats }) => {
         const bKey = `${bot.platform}:${bot.botId}`;
         const botOpen = expandedBots[bKey] ?? true;
-        const botDiag =
-          localDiagnostics[bKey] ?? overview.diagnosticsByBot?.[bKey] ?? bot.lastDiagnostic;
         return (
           <BotTreeNode
             key={bKey}
@@ -254,11 +243,12 @@ export function BotTreeSection({
             chats={chats}
             overview={overview}
             botOpen={botOpen}
-            botDiag={botDiag}
+            botSelected={selectedScopeKey === null && selectedBotKey === bKey}
             expandedChats={expandedChats}
             deliveriesByScope={deliveriesByScope}
             selectedScopeKey={selectedScopeKey}
             onToggleBot={() => onToggleBot(bKey, !botOpen)}
+            onSelectBot={onSelectBot ? () => onSelectBot(bKey) : undefined}
             onToggleChat={onToggleChat}
             onSelectScope={onSelectScope}
           />

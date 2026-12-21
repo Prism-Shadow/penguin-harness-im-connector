@@ -3,12 +3,19 @@
  * configures default cold-start recovery policy (`skip_to_now` / `digest_batch` / `replay_recent`)
  * and offline detection grace period (`catchUpGraceMs`, exposed in seconds).
  */
-import { Badge, Button, Input, Notice } from "@prismshadow/penguin-ui";
+import {
+  Button,
+  ChoiceGroup,
+  Input,
+  Notice,
+  PrefRow,
+  SettingsGroup,
+} from "@prismshadow/penguin-ui";
 import type { WorldOfflineCatchUpMode } from "../../shared/vocabulary.js";
 
 export const DEFAULT_CATCH_UP_GRACE_MS = 60_000;
 
-/** Supported cold-start offline catch-up modes with Chinese UX descriptions. */
+/** Supported cold-start offline catch-up modes with concise Chinese labels. */
 export const OFFLINE_CATCH_UP_OPTIONS: ReadonlyArray<{
   value: WorldOfflineCatchUpMode;
   label: string;
@@ -18,26 +25,31 @@ export const OFFLINE_CATCH_UP_OPTIONS: ReadonlyArray<{
 }> = [
   {
     value: "skip_to_now",
-    label: "静默跳过旧消息",
-    badge: "推荐群聊",
+    label: "跳过旧消息",
+    badge: "群聊默认",
     tone: "success",
-    desc: "开机或断网重连后直接推进水位到最新消息，彻底防止对离线积压消息刷屏回复。",
+    desc: "重连后直接推进水位到最新消息，避免离线积压刷屏。",
   },
   {
     value: "digest_batch",
-    label: "合批摘要 1 轮汇报",
-    badge: "推荐工作群与 GitHub",
+    label: "合批摘要",
+    badge: "工作群",
     tone: "info",
-    desc: "将离线期间积压消息合并为单次摘要汇总汇报，兼顾不漏重要信息与防开机洪峰。",
+    desc: "将离线积压消息合并为单轮摘要汇报。",
   },
   {
     value: "replay_recent",
-    label: "回放近期小窗",
-    badge: "仅适合 1:1 私聊",
+    label: "回放最近",
+    badge: "私聊",
     tone: "attention",
-    desc: "回放离线前最近一小段窗口内的消息；群聊场景慎用，以免开机连发多条回复。",
+    desc: "回放离线前最近一小段窗口内的消息，仅建议 1:1 私聊使用。",
   },
 ];
+
+const CATCH_UP_CHOICES = OFFLINE_CATCH_UP_OPTIONS.map((o) => ({
+  value: o.value,
+  label: o.label,
+}));
 
 /** Props for `OfflineCatchUpSection`. */
 export interface OfflineCatchUpSectionProps {
@@ -53,7 +65,7 @@ export interface OfflineCatchUpSectionProps {
   onSave: () => void;
 }
 
-/** Settings section for global laptop-offline cold-start recovery and grace window. */
+/** Settings group for global offline cold-start recovery strategy and grace window. */
 export function OfflineCatchUpSection({
   mode,
   savedMode,
@@ -66,96 +78,67 @@ export function OfflineCatchUpSection({
   onChangeGraceSeconds,
   onSave,
 }: OfflineCatchUpSectionProps) {
-  const activeMeta =
-    OFFLINE_CATCH_UP_OPTIONS.find((item) => item.value === mode) ?? OFFLINE_CATCH_UP_OPTIONS[0]!;
   const savedLabel =
     OFFLINE_CATCH_UP_OPTIONS.find((item) => item.value === savedMode)?.label ?? savedMode;
 
   return (
-    <section
-      data-testid="world-offline-catchup-section"
-      className="space-y-3 rounded-xl border border-line bg-surface p-4"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-sm font-semibold text-fg">笔记本关机离线恢复（防开机消息洪峰）</h3>
-          <p className="mt-0.5 text-xs text-fg-muted">
-            设置电脑合盖休眠、断网或重启后，对离线期间积压消息的全局默认冷启动处理策略。
-          </p>
-        </div>
-        <Badge tone={activeMeta.tone} size="sm">
-          {activeMeta.label} · {activeMeta.badge}
-        </Badge>
-      </div>
+    <div data-testid="world-offline-catchup-section" className="space-y-3">
+      <SettingsGroup title="离线恢复">
+        <PrefRow
+          label="冷启动策略"
+          hint={`当前生效：${savedLabel}`}
+          info="电脑休眠、断网或重启后，对离线积压消息的全局默认处理方式。跳过旧消息最防刷屏；合批摘要适合工作群与 GitHub；回放最近仅建议 1:1 私聊。"
+          wrapControl
+        >
+          <ChoiceGroup
+            shape="chip"
+            size="sm"
+            aria-label="离线恢复策略"
+            value={mode}
+            disabled={loading || saving}
+            onChange={(v) => onSelectMode(v as WorldOfflineCatchUpMode)}
+            options={CATCH_UP_CHOICES}
+          />
+        </PrefRow>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        {OFFLINE_CATCH_UP_OPTIONS.map((opt) => {
-          const selected = opt.value === mode;
-          return (
-            <button
-              key={opt.value}
-              type="button"
-              aria-pressed={selected}
+        <PrefRow
+          label="离线宽限期（秒）"
+          hint={`1–3600 秒 · 当前生效：${savedGraceSeconds} 秒`}
+          info="断线时长超过该宽限期后，重连时按冷启动策略处理离线期间的消息。"
+        >
+          <div className="flex items-center gap-2">
+            <Input
+              type="number"
+              size="sm"
+              aria-label="离线判定宽限期（秒）"
+              min={1}
+              max={3600}
+              step={1}
+              value={graceSecondsInput}
               disabled={loading || saving}
-              onClick={() => onSelectMode(opt.value)}
-              className={`rounded-lg border p-2.5 text-left transition-colors ${
-                selected
-                  ? "border-accent bg-accent/10 text-fg"
-                  : "border-line bg-surface-subtle/40 text-fg-subtle hover:border-line-strong"
-              }`}
+              onChange={(e) => onChangeGraceSeconds(e.target.value)}
+              className="w-24"
+            />
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={loading || saving || !graceValid}
+              onClick={onSave}
             >
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="text-xs font-semibold text-fg">{opt.label}</span>
-                <Badge tone={opt.tone} size="sm">
-                  {opt.badge}
-                </Badge>
-              </div>
-              <p className="mt-1 text-[11px] leading-relaxed text-fg-muted">{opt.desc}</p>
-            </button>
-          );
-        })}
-      </div>
+              {saving ? "保存中…" : "保存"}
+            </Button>
+          </div>
+        </PrefRow>
+      </SettingsGroup>
 
       {mode === "replay_recent" && (
         <Notice tone="attention">
-          提示：「回放近期小窗」仅适合 1:1 私聊；活跃群聊建议使用「静默跳过旧消息」或「合批摘要 1 轮汇报」。
+          「回放最近」仅建议用于 1:1 私聊；活跃群聊请选用「跳过旧消息」或「合批摘要」。
         </Notice>
       )}
-
-      <div className="flex flex-wrap items-end justify-between gap-3 pt-1">
-        <label className="space-y-1">
-          <span className="block text-xs font-medium text-fg-subtle">
-            离线判定宽限期（秒，范围 1–3600，默认 60 秒）
-          </span>
-          <Input
-            type="number"
-            aria-label="离线判定宽限期（秒）"
-            min={1}
-            max={3600}
-            step={1}
-            value={graceSecondsInput}
-            disabled={loading || saving}
-            onChange={(e) => onChangeGraceSeconds(e.target.value)}
-          />
-        </label>
-
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="text-xs text-fg-muted">
-            当前已生效：
-            <strong className="font-medium text-fg">
-              {savedLabel} · 宽限期 {savedGraceSeconds} 秒
-            </strong>
-          </span>
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={loading || saving || !graceValid}
-            onClick={onSave}
-          >
-            {saving ? "保存中…" : "保存离线恢复策略"}
-          </Button>
-        </div>
-      </div>
-    </section>
+    </div>
   );
 }
+
+/** Alias preserving file-name export convention alongside `OfflineCatchUpSection`. */
+export const WorldOfflineCatchUpSection = OfflineCatchUpSection;

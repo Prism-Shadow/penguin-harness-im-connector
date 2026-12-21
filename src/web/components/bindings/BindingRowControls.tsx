@@ -1,22 +1,32 @@
 /**
- * Header and interactive behavior control sections extracted from `BindingRowCard`.
- * Keeps each binding rule card modular, under 150 lines per component, and low complexity.
+ * Shared label maps, helpers, and box-free Penguin-UI behavior controls for binding rules.
+ * Used by `WorldBindingsView`, `BindingEditorModal`, and `BindingRowCard`.
  */
-import { Badge, Button, Input, Notice, Segmented, Switch } from "@prismshadow/penguin-ui";
+import {
+  Button,
+  ChoiceGroup,
+  Dot,
+  Input,
+  Notice,
+  PrefRow,
+  SettingsGroup,
+  Switch,
+  TextAction,
+  ToggleRow,
+} from "@prismshadow/penguin-ui";
 import type {
   WorldBackMode,
   WorldBindingRecord,
   WorldDeliveryRecord,
   WorldEmitMode,
+  WorldOfflineCatchUpMode,
+  WorldOnMode,
   WorldPlatform,
   WorldScopeIsolationInfo,
+  WorldTurnProgressMode,
 } from "../../../shared/vocabulary.js";
 import type { PatchWorldBindingPayload } from "../../api";
-import {
-  COMPATIBILITY_BADGE_META,
-  DELIVERY_BADGE_META,
-  getGitHubResourceBadgeMeta,
-} from "../../api-meta";
+import { COMPATIBILITY_BADGE_META, DELIVERY_BADGE_META } from "../../api-meta";
 
 /** High-level inbound wakeup choices mapped onto binding `on` and `observe` fields. */
 export type InboundTriggerChoice = "observe" | "mention" | "all";
@@ -28,57 +38,89 @@ export const BINDING_PLATFORM_LABELS: Readonly<Record<WorldPlatform, string>> = 
   telegram: "Telegram",
   discord: "Discord",
   wechat: "微信",
-  github: "GitHub 代码仓",
+  github: "GitHub",
 };
 
-const TRIGGER_HELP: Readonly<Record<InboundTriggerChoice, string>> = {
-  observe: "群里消息只看不插嘴；开启「保存本机记录」后会静默留存群聊背景，等你随时来问。",
-  mention: "推荐：群里有人 @ 机器人才自动回复；若平台开通了全量消息且开启本机记录，普通群消息仍会静默留存。",
-  all: "群里每一句话都会自动唤醒 AI 回复，适合 1 对 1 私聊或专属小群。",
+export const TRIGGER_LABELS: Readonly<Record<InboundTriggerChoice, string>> = {
+  observe: "仅旁听",
+  mention: "被 @ 回复",
+  all: "每句回复",
 };
 
-const BACK_HELP: Readonly<Record<WorldBackMode, string>> = {
-  off: "群消息触发的回答只留在电脑对话里，不自动发回群里。",
-  reply: "推荐：引用群友原消息回复，仅针对群里发来的消息，不影响你在电脑里自己和 AI 聊天。",
-  send: "把群消息触发的回答作为一条新消息发到群里（不会自动发你电脑端私聊，除非下方开启「播报模式」）。",
+export const ON_MODE_LABELS: Readonly<Record<WorldOnMode, string>> = {
+  off: "不唤醒",
+  mention: "被 @ 触发",
+  all: "每句触发",
 };
 
-const EMIT_HELP: Readonly<Record<WorldEmitMode, string>> = {
-  final: "等 AI 彻底想好、写完完整回答再一次发出去（最省心）。",
-  each: "AI 每思考出一段就立刻发一条，适合长任务实时播报。",
+export const BACK_LABELS: Readonly<Record<WorldBackMode, string>> = {
+  off: "不自动发",
+  reply: "引用回复",
+  send: "发新消息",
 };
 
-/** Compact inline switch cell used for split/markdown/retainHistory binding toggles. */
-function MiniSwitchRow({
-  label,
-  checked,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  checked: boolean;
-  disabled: boolean;
-  onChange: (next: boolean) => void;
-}) {
-  return (
-    <div className="flex min-w-[180px] flex-1 items-center justify-between gap-3 rounded-lg border border-line/60 bg-surface-subtle/40 px-3 py-2">
-      <span className="min-w-0 text-[11px] leading-snug text-fg">{label}</span>
-      <div className="shrink-0">
-        <Switch checked={checked} disabled={disabled} onChange={onChange} />
-      </div>
-    </div>
+export const EMIT_LABELS: Readonly<Record<WorldEmitMode, string>> = {
+  final: "完成后一次发",
+  each: "分段发送",
+};
+
+export const OFFLINE_MODE_LABELS: Readonly<Record<WorldOfflineCatchUpMode, string>> = {
+  skip_to_now: "跳过旧消息",
+  digest_batch: "合批摘要",
+  replay_recent: "回放最近",
+};
+
+export const PROGRESS_MODE_LABELS: Readonly<Record<WorldTurnProgressMode, string>> = {
+  off: "关闭",
+  reaction: "表情回应",
+  live_edit: "实时进度卡",
+};
+
+/** Maps binding `on` and `observe` flags to the 3-way wakeup selector choice. */
+export function triggerChoiceOf(b: WorldBindingRecord): InboundTriggerChoice {
+  if (b.observe && b.on === "off") return "observe";
+  if (b.on === "all") return "all";
+  return "mention";
+}
+
+/** Computes whether a binding shares its host session with peer scopes or runs independently. */
+export function resolveBindingIsolation(
+  b: WorldBindingRecord,
+  allBindings: readonly WorldBindingRecord[],
+): WorldScopeIsolationInfo {
+  if (b.isolation) return b.isolation;
+  const peers = allBindings.filter(
+    (other) => other.scopeKey !== b.scopeKey && other.sessionId === b.sessionId,
   );
+  if (peers.length > 0) {
+    const seen = new Set<string>();
+    const sharedWith: WorldScopeIsolationInfo["sharedWith"] = [];
+    for (const p of peers) {
+      if (seen.has(p.scopeKey)) continue;
+      seen.add(p.scopeKey);
+      sharedWith.push({
+        scopeKey: p.scopeKey,
+        chatLabel: p.chatLabel,
+        ...(p.topicLabel ? { topicLabel: p.topicLabel } : {}),
+        platformLabel: BINDING_PLATFORM_LABELS[p.platform] ?? p.platform,
+      });
+    }
+    return {
+      mode: "shared",
+      label: `共享（${sharedWith.length} 个群）`,
+      summary: "多个群共享同一会话上下文，可拆分为独立对话。",
+      sharedWith,
+    };
+  }
+  return {
+    mode: "independent",
+    label: "独立会话",
+    summary: "该空间拥有独立会话记忆。",
+    sharedWith: [],
+  };
 }
 
-/** Formats the shared-context badge label for a shared binding isolation status. */
-function formatSharedBadgeText(isolation: WorldScopeIsolationInfo): string {
-  if (isolation.sharedWith.length === 0) return "🔗 共享上下文";
-  const sharedNames = isolation.sharedWith.slice(0, 2).map((p) => p.chatLabel).join("、");
-  const suffix = isolation.sharedWith.length > 2 ? ` 等 ${isolation.sharedWith.length} 个群` : "";
-  return `🔗 与「${sharedNames}${suffix}」共享上下文`;
-}
-
-/** Renders the top header bar of a binding card: inline rename, status badges, enable switch, and actions. */
+/** Clean box-free header row for a binding rule (inline rename, state dot, enable switch, actions). */
 export function BindingRowHeader({
   binding: b,
   isolation,
@@ -110,17 +152,23 @@ export function BindingRowHeader({
 }) {
   const deliveryMeta = latestDelivery ? DELIVERY_BADGE_META[latestDelivery.state] : null;
   const compat = b.compatibility;
-  const ghBadge = b.platform === "github" ? getGitHubResourceBadgeMeta(b.scopeKey) : null;
+  const statusTone = !b.enabled
+    ? "neutral"
+    : compat?.status === "incompatible"
+      ? "danger"
+      : compat?.status === "degraded"
+        ? "attention"
+        : "success";
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <Badge tone={b.platform === "github" ? "neutral" : "info"} size="sm">
-          {BINDING_PLATFORM_LABELS[b.platform]}
-        </Badge>
+    <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+        <Dot tone={statusTone} />
+        <span className="text-fg-muted">{BINDING_PLATFORM_LABELS[b.platform]}</span>
         {renaming ? (
           <div className="flex items-center gap-1">
             <Input
+              size="sm"
               aria-label="修改显示备注名"
               value={renameDraft}
               onChange={(e) => onChangeRenameDraft(e.target.value)}
@@ -128,9 +176,14 @@ export function BindingRowHeader({
                 if (e.key === "Enter") onSaveRename();
                 if (e.key === "Escape") onCancelRename();
               }}
-              className="h-6 w-32 text-xs"
+              className="w-36"
             />
-            <Button variant="primary" size="sm" disabled={busy || renameDraft.trim() === ""} onClick={onSaveRename}>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={busy || renameDraft.trim() === ""}
+              onClick={onSaveRename}
+            >
               保存
             </Button>
             <Button variant="secondary" size="sm" onClick={onCancelRename}>
@@ -139,79 +192,39 @@ export function BindingRowHeader({
           </div>
         ) : (
           <>
-            <span className="truncate text-xs font-semibold text-fg">
+            <span className="truncate font-medium text-fg">
               {b.chatLabel}
               {b.topicLabel ? ` / ${b.topicLabel}` : ""}
             </span>
-            <button
-              type="button"
-              className="text-[11px] text-fg-muted underline-offset-2 hover:text-fg hover:underline"
-              onClick={onStartRename}
-            >
-              改备注
-            </button>
+            <TextAction onClick={onStartRename}>改名</TextAction>
           </>
         )}
-        {ghBadge ? (
-          <Badge tone={ghBadge.tone} size="sm">
-            {ghBadge.label}
-          </Badge>
-        ) : (
-          <Badge tone="neutral" size="sm">
-            {b.chatKind === "private" ? "私聊" : "群聊"}
-          </Badge>
+        <span className="text-fg-muted">{isolation.label}</span>
+        {compat && compat.status !== "compatible" && (
+          <span className="text-fg-muted">· {COMPATIBILITY_BADGE_META[compat.status].label}</span>
         )}
-        <Badge tone={isolation.mode === "shared" ? "attention" : "success"} size="sm">
-          {isolation.mode === "shared" ? formatSharedBadgeText(isolation) : "🔒 独立对话（不串群）"}
-        </Badge>
-        {b.isPassThrough && (
-          <span title="精确绑定优先于账号级 Router 默认会话，摘绑后自动回落">
-            <Badge tone="info" size="sm">
-              🎯 精确直通 (Pass-Through)
-            </Badge>
-          </span>
-        )}
-        {b.inboundFilter && (
-          <Badge tone="info" size="sm">
-            被动接收脚本：{b.inboundFilter}
-          </Badge>
-        )}
-        {b.outboundFilter && (
-          <Badge tone="attention" size="sm">
-            被动发送脚本：{b.outboundFilter}
-          </Badge>
-        )}
-        {compat && (
-          <Badge tone={COMPATIBILITY_BADGE_META[compat.status].tone} size="sm">
-            {COMPATIBILITY_BADGE_META[compat.status].label}
-          </Badge>
-        )}
-        {deliveryMeta && (
-          <Badge tone={deliveryMeta.tone} size="sm">
-            {deliveryMeta.label}
-          </Badge>
-        )}
+        {deliveryMeta && <span className="text-fg-muted">· {deliveryMeta.label}</span>}
       </div>
-      <div className="flex items-center gap-1.5">
+
+      <div className="flex items-center gap-2 text-xs">
         {onOpenSession && (
-          <Button variant="secondary" size="sm" onClick={() => onOpenSession(b.sessionId)}>
-            打开对话 →
-          </Button>
+          <TextAction onClick={() => onOpenSession(b.sessionId)}>打开对话</TextAction>
         )}
         <Switch
           checked={b.enabled}
           disabled={busy}
+          aria-label={`启用 ${b.chatLabel}`}
           onChange={(enabled) => void onPatchBinding(b.name, { enabled })}
         />
-        <Button variant="secondary" size="sm" disabled={busy} onClick={() => void onDeleteBinding(b.name)}>
-          移除
-        </Button>
+        <TextAction tone="danger" disabled={busy} onClick={() => void onDeleteBinding(b.name)}>
+          删除
+        </TextAction>
       </div>
     </div>
   );
 }
 
-/** Renders the wakeup, reply mode, proactive/broadcast switches, emit mode, and mini option toggles. */
+/** Box-free settings rows for binding trigger, back mode, offline catch-up, emit cadence, and toggles. */
 export function BindingBehaviorControls({
   binding: b,
   triggerChoice,
@@ -225,108 +238,139 @@ export function BindingBehaviorControls({
   onTriggerChange: (choice: InboundTriggerChoice) => void;
   onPatchBinding: (name: string, patch: PatchWorldBindingPayload) => Promise<void>;
 }) {
+  const offlineValue = b.offlineCatchUp ?? "inherit";
+
   return (
-    <>
-      <div className="space-y-1">
-        <div className="text-[11px] font-medium text-fg">群里来消息时，何时唤醒 AI</div>
-        <Segmented<InboundTriggerChoice>
-          cols={3}
-          value={triggerChoice}
-          onChange={onTriggerChange}
-          options={[
-            { value: "observe", label: "仅旁听" },
-            { value: "mention", label: "被 @ 才回复" },
-            { value: "all", label: "每句都回复" },
-          ]}
-        />
-        <div className="text-[11px] text-fg-muted">{TRIGGER_HELP[triggerChoice]}</div>
-      </div>
-
-      <div className="space-y-1">
-        <div className="text-[11px] font-medium text-fg">群友找它时，回复怎么发回群里</div>
-        <Segmented<WorldBackMode>
-          cols={3}
-          value={b.back}
-          onChange={(back) => void onPatchBinding(b.name, { back })}
-          options={[
-            { value: "off", label: "不自动发" },
-            { value: "reply", label: "回复原消息" },
-            { value: "send", label: "发新消息到群里" },
-          ]}
-        />
-        <div className="text-[11px] text-fg-muted">{BACK_HELP[b.back]}</div>
-      </div>
-
-      <div className="space-y-2 rounded-lg border border-line/60 bg-surface-subtle/35 p-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-[11px] font-medium text-fg">允许 AI 按你的指令主动发群消息</div>
-            <div className="text-[10.5px] leading-snug text-fg-muted">
-              你在电脑里明确说「帮我往群里发一句…」时才发送，平时私聊 AI 绝不发进群。
-            </div>
-          </div>
-          <Switch
-            checked={b.allowProactiveTool !== false}
+    <div className="space-y-4">
+      <SettingsGroup>
+        <PrefRow
+          label="触发方式"
+          info="仅旁听不自动回复；被 @ 回复仅响应点名；每句回复响应全部消息。"
+          wrapControl
+        >
+          <ChoiceGroup
+            shape="chip"
+            size="sm"
+            aria-label="触发方式"
+            value={triggerChoice}
             disabled={busy}
-            onChange={(allowProactiveTool) => void onPatchBinding(b.name, { allowProactiveTool })}
+            onChange={(v) => onTriggerChange(v as InboundTriggerChoice)}
+            options={[
+              { value: "observe", label: "仅旁听" },
+              { value: "mention", label: "被 @ 回复" },
+              { value: "all", label: "每句回复" },
+            ]}
           />
-        </div>
-        <div className="flex items-center justify-between gap-2 border-t border-line/50 pt-2">
-          <div className="min-w-0">
-            <div className="text-[11px] font-medium text-fg">电脑端对话自动同步进群（播报模式）</div>
-            <div className="text-[10.5px] leading-snug text-fg-muted">
-              默认关闭防误发；开启后，你在左侧电脑直接跟 AI 聊的每一句回复都会自动发到该群。
-            </div>
-          </div>
-          <Switch
-            checked={b.syncDesktopOutput === true}
+        </PrefRow>
+
+        <PrefRow
+          label="发回方式"
+          info="不自动发仅留在桌面端；引用回复引用原消息；发新消息直接发到群里。"
+          wrapControl
+        >
+          <ChoiceGroup
+            shape="chip"
+            size="sm"
+            aria-label="发回方式"
+            value={b.back}
             disabled={busy}
-            onChange={(syncDesktopOutput) => void onPatchBinding(b.name, { syncDesktopOutput })}
+            onChange={(v) => void onPatchBinding(b.name, { back: v as WorldBackMode })}
+            options={[
+              { value: "off", label: "不自动发" },
+              { value: "reply", label: "引用回复" },
+              { value: "send", label: "发新消息" },
+            ]}
           />
-        </div>
-        {b.syncDesktopOutput === true && (
-          <Notice tone="attention">
-            <span className="text-[11px]">
-              播报模式已开启：你在电脑主聊天窗里直接与 AI 的对话回复也会自动发进「{b.chatLabel}」。
-            </span>
-          </Notice>
-        )}
-      </div>
+        </PrefRow>
 
-      <div className="space-y-1">
-        <div className="text-[11px] font-medium text-fg">发送节奏</div>
-        <Segmented<WorldEmitMode>
-          cols={2}
-          value={b.emit}
-          onChange={(emit) => void onPatchBinding(b.name, { emit })}
-          options={[
-            { value: "final", label: "想好再一次发" },
-            { value: "each", label: "边想边发" },
-          ]}
+        <PrefRow
+          label="离线重连策略"
+          info="覆盖全局冷启动离线恢复策略；选跟随全局则沿用账号或插件默认设置。"
+          wrapControl
+        >
+          <ChoiceGroup
+            shape="chip"
+            size="sm"
+            aria-label="离线重连策略"
+            value={offlineValue}
+            disabled={busy}
+            onChange={(v) =>
+              void onPatchBinding(b.name, {
+                offlineCatchUp: v === "inherit" ? null : (v as WorldOfflineCatchUpMode),
+              })
+            }
+            options={[
+              { value: "inherit", label: "跟随全局" },
+              { value: "skip_to_now", label: "跳过旧消息" },
+              { value: "digest_batch", label: "合批摘要" },
+              { value: "replay_recent", label: "回放最近" },
+            ]}
+          />
+        </PrefRow>
+
+        <PrefRow
+          label="发送节奏"
+          info="完成后一次发等模型生成完再发；分段发送每段立刻推送。"
+          wrapControl
+        >
+          <ChoiceGroup
+            shape="chip"
+            size="sm"
+            aria-label="发送节奏"
+            value={b.emit}
+            disabled={busy}
+            onChange={(v) => void onPatchBinding(b.name, { emit: v as WorldEmitMode })}
+            options={[
+              { value: "final", label: "完成后一次发" },
+              { value: "each", label: "分段发送" },
+            ]}
+          />
+        </PrefRow>
+
+        <ToggleRow
+          label="允许按指令主动发消息"
+          info="你在电脑端明确指示时，允许 AI 主动往此空间发消息。"
+          checked={b.allowProactiveTool !== false}
+          disabled={busy}
+          onChange={(allowProactiveTool) => void onPatchBinding(b.name, { allowProactiveTool })}
         />
-        <div className="text-[11px] text-fg-muted">{EMIT_HELP[b.emit]}</div>
-      </div>
 
-      <div className="flex flex-wrap gap-2 pt-0.5">
-        <MiniSwitchRow
-          label="每行拆成一条"
+        <ToggleRow
+          label="桌面端对话同步进群（播报）"
+          info="开启后，你在电脑主窗口直接与 AI 聊天的回复也会自动发进该空间。"
+          checked={b.syncDesktopOutput === true}
+          disabled={busy}
+          onChange={(syncDesktopOutput) => void onPatchBinding(b.name, { syncDesktopOutput })}
+        />
+
+        <ToggleRow
+          label="按行拆分发送"
           checked={b.split}
           disabled={busy}
           onChange={(split) => void onPatchBinding(b.name, { split })}
         />
-        <MiniSwitchRow
-          label="漂亮排版 (Markdown)"
+
+        <ToggleRow
+          label="Markdown 排版"
           checked={b.markdown}
           disabled={busy}
           onChange={(markdown) => void onPatchBinding(b.name, { markdown })}
         />
-        <MiniSwitchRow
-          label="保存本机记录"
+
+        <ToggleRow
+          label="保存本机局部记录"
+          info="在本机 SQLite 留存该空间近期消息，用于上下文回忆与过滤脚本。"
           checked={b.retainHistory}
           disabled={busy}
           onChange={(retainHistory) => void onPatchBinding(b.name, { retainHistory })}
         />
-      </div>
-    </>
+      </SettingsGroup>
+
+      {b.syncDesktopOutput === true && (
+        <Notice tone="attention">
+          播报模式已开启：电脑端直接与 AI 的回复将同步发进「{b.chatLabel}」。
+        </Notice>
+      )}
+    </div>
   );
 }

@@ -1,10 +1,25 @@
 /**
- * Plain-Chinese Reply Rules View ("回复规则") — thin composition shell (<= 150 lines):
- * Composes `BindingEditorModal`, `BindingRowCard`, and `AccountRulesSection`.
+ * Rules View ("规则"):
+ * - Top `RuledSection("机器人默认规则")`: per-bot defaults via `AccountRulesSection`.
+ * - Bottom `RuledSection("空间绑定规则")`: crisp Penguin `Table` with edit modal & confirm delete.
  */
 import { useMemo, useState } from "react";
-import { Button, EmptyState } from "@prismshadow/penguin-ui";
-import type { WorldOverviewResponse } from "../../../shared/vocabulary.js";
+import {
+  Button,
+  ConfirmModal,
+  Dot,
+  EmptyState,
+  RuledSection,
+  Switch,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeaderCell,
+  TableRow,
+  TextAction,
+} from "@prismshadow/penguin-ui";
+import type { WorldBindingRecord, WorldOverviewResponse } from "../../../shared/vocabulary.js";
 import type {
   CreateWorldAccountPayload,
   CreateWorldBindingPayload,
@@ -12,7 +27,14 @@ import type {
 } from "../../api";
 import { AccountRulesSection } from "./AccountRuleCard";
 import { BindingEditorModal } from "./BindingEditorModal";
-import { BindingRowCard } from "./BindingRowCard";
+import {
+  BACK_LABELS,
+  BINDING_PLATFORM_LABELS,
+  OFFLINE_MODE_LABELS,
+  resolveBindingIsolation,
+  TRIGGER_LABELS,
+  triggerChoiceOf,
+} from "./BindingRowControls";
 
 export interface WorldBindingsViewProps {
   overview: WorldOverviewResponse;
@@ -28,6 +50,118 @@ export interface WorldBindingsViewProps {
   onDeleteAccount: (name: string) => Promise<void>;
   onSplitIndependent?: (scopeKey: string) => Promise<unknown>;
   onOpenSession?: (sessionId: string) => void;
+}
+
+function BindingsRulesTable({
+  bindings,
+  allBindings,
+  sessionId,
+  sessionTitleById,
+  busy,
+  onEdit,
+  onPatchBinding,
+  onDelete,
+  onOpenSession,
+}: {
+  bindings: readonly WorldBindingRecord[];
+  allBindings: readonly WorldBindingRecord[];
+  sessionId: string;
+  sessionTitleById: ReadonlyMap<string, string>;
+  busy: boolean;
+  onEdit: (name: string) => void;
+  onPatchBinding: (name: string, patch: PatchWorldBindingPayload) => Promise<void>;
+  onDelete: (binding: WorldBindingRecord) => void;
+  onOpenSession?: (sessionId: string) => void;
+}) {
+  return (
+    <Table size="sm" caption="空间绑定规则" tableClassName="table-fixed" style={{ tableLayout: "fixed" }}>
+      <TableHead>
+        <TableHeaderCell style={{ width: "30%" }}>空间</TableHeaderCell>
+        <TableHeaderCell style={{ width: "20%" }}>策略</TableHeaderCell>
+        <TableHeaderCell style={{ width: "12%" }}>离线</TableHeaderCell>
+        <TableHeaderCell style={{ width: "16%" }}>会话</TableHeaderCell>
+        <TableHeaderCell align="right" style={{ width: "22%" }}>操作</TableHeaderCell>
+      </TableHead>
+      <TableBody>
+        {bindings.map((b) => {
+          const triggerLabel = TRIGGER_LABELS[triggerChoiceOf(b)];
+          const backLabel = BACK_LABELS[b.back];
+          const offlineLabel = b.offlineCatchUp ? OFFLINE_MODE_LABELS[b.offlineCatchUp] : "跟随全局";
+          const boundTitle =
+            sessionTitleById.get(b.sessionId) ??
+            (b.sessionId === sessionId ? "当前对话" : b.sessionId.slice(0, 10));
+          const isolation = resolveBindingIsolation(b, allBindings);
+          const statusTone = !b.enabled
+            ? "neutral"
+            : b.compatibility?.status === "incompatible"
+              ? "danger"
+              : b.compatibility?.status === "degraded"
+                ? "attention"
+                : "success";
+
+          return (
+            <TableRow key={b.name}>
+              <TableCell>
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <Dot tone={statusTone} />
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-fg" title={b.chatLabel}>
+                      {b.chatLabel}
+                      {b.topicLabel ? ` / ${b.topicLabel}` : ""}
+                    </div>
+                    <div className="truncate text-fg-muted">
+                      {BINDING_PLATFORM_LABELS[b.platform]}
+                      {b.inboundFilter || b.outboundFilter ? " · 脚本" : ""}
+                      {b.syncDesktopOutput ? " · 播报" : ""}
+                    </div>
+                  </div>
+                </div>
+              </TableCell>
+              <TableCell>
+                <div className="truncate" title={`${triggerLabel} · ${backLabel}`}>
+                  {`${triggerLabel} · ${backLabel}`}
+                </div>
+              </TableCell>
+              <TableCell className="text-fg-muted">
+                <div className="truncate" title={offlineLabel}>{offlineLabel}</div>
+              </TableCell>
+              <TableCell className="overflow-hidden">
+                <div className="flex min-w-0 items-center gap-1 overflow-hidden">
+                  {onOpenSession ? (
+                    <button
+                      type="button"
+                      className="min-w-0 max-w-full truncate text-left text-fg hover:underline"
+                      title={boundTitle}
+                      onClick={() => onOpenSession(b.sessionId)}
+                    >
+                      {boundTitle}
+                    </button>
+                  ) : (
+                    <span className="truncate" title={boundTitle}>{boundTitle}</span>
+                  )}
+                  {isolation.mode === "shared" && <span className="shrink-0 text-fg-muted">共享</span>}
+                </div>
+              </TableCell>
+              <TableCell align="right">
+                <div className="inline-flex items-center justify-end gap-1.5">
+                  <TextAction onClick={() => onEdit(b.name)}>编辑</TextAction>
+                  <Switch
+                    checked={b.enabled}
+                    disabled={busy}
+                    aria-label={`开关 ${b.chatLabel}`}
+                    onChange={(enabled) => void onPatchBinding(b.name, { enabled })}
+                  />
+                  <TextAction tone="danger" disabled={busy} onClick={() => onDelete(b)}>
+                    删除
+                  </TextAction>
+                </div>
+              </TableCell>
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
+  );
 }
 
 export function WorldBindingsView({
@@ -47,10 +181,17 @@ export function WorldBindingsView({
 }: WorldBindingsViewProps) {
   const [showAllSessions, setShowAllSessions] = useState(false);
   const [addingScope, setAddingScope] = useState(false);
+  const [editingName, setEditingName] = useState<string | null>(null);
+  const [deletingBinding, setDeletingBinding] = useState<WorldBindingRecord | null>(null);
 
   const sessionBindings = overview.bindings.filter((b) => b.sessionId === sessionId);
   const otherBindingsCount = overview.bindings.length - sessionBindings.length;
   const visibleBindings = showAllSessions ? overview.bindings : sessionBindings;
+
+  const editingBinding = useMemo(
+    () => (editingName ? (overview.bindings.find((b) => b.name === editingName) ?? null) : null),
+    [editingName, overview.bindings],
+  );
 
   const sessionTitleById = useMemo(() => {
     const map = new Map<string, string>();
@@ -61,76 +202,7 @@ export function WorldBindingsView({
   }, [availableSessions]);
 
   return (
-    <div className="space-y-4">
-      <div className="space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-xs font-semibold text-fg">群聊与私聊的回复规则</div>
-            <div className="text-[11px] text-fg-muted">
-              决定被动收/发（通过绑定挂在对话两端，可挂脚本）；主动看/发（无需绑定，随时按需操作）不受此限制。
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {otherBindingsCount > 0 && (
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setShowAllSessions((v) => !v)}
-              >
-                {showAllSessions
-                  ? "只看当前对话"
-                  : `查看全部规则（含其他对话 ${otherBindingsCount} 条）`}
-              </Button>
-            )}
-            <Button variant="secondary" size="sm" onClick={() => setAddingScope((v) => !v)}>
-              {addingScope ? "收起表单" : "+ 手动加一条规则"}
-            </Button>
-          </div>
-        </div>
-
-        {addingScope && (
-          <BindingEditorModal
-            overview={overview}
-            sessionId={sessionId}
-            busy={busy}
-            onCreateBinding={onCreateBinding}
-            onClose={() => setAddingScope(false)}
-          />
-        )}
-
-        {visibleBindings.length === 0 ? (
-          <EmptyState
-            title="当前对话还没有绑定任何群聊"
-            description="去「我的机器人与群」里点一下群聊即可一键绑定，或者点右上角手动加一条规则。"
-          />
-        ) : (
-          <div className="space-y-2.5">
-            {visibleBindings.map((b) => {
-              const latestDelivery = (overview.deliveries ?? []).find(
-                (d) => d.bindingName === b.name || d.scopeKey === b.scopeKey,
-              );
-              const boundTitle =
-                sessionTitleById.get(b.sessionId) ??
-                (b.sessionId === sessionId ? "当前对话" : `对话 ${b.sessionId.slice(0, 12)}`);
-              return (
-                <BindingRowCard
-                  key={b.name}
-                  binding={b}
-                  allBindings={overview.bindings}
-                  latestDelivery={latestDelivery}
-                  boundTitle={boundTitle}
-                  busy={busy}
-                  onPatchBinding={onPatchBinding}
-                  onDeleteBinding={onDeleteBinding}
-                  onSplitIndependent={onSplitIndependent}
-                  onOpenSession={onOpenSession}
-                />
-              );
-            })}
-          </div>
-        )}
-      </div>
-
+    <div className="space-y-6">
       <AccountRulesSection
         accounts={overview.accounts}
         agents={agents}
@@ -139,6 +211,86 @@ export function WorldBindingsView({
         onCreateAccount={onCreateAccount}
         onDeleteAccount={onDeleteAccount}
       />
+
+      <RuledSection
+        title="空间绑定规则"
+        count={visibleBindings.length}
+        info="决定各群聊或私聊的被动接收与自动发回规则；主动读取或发送不受绑定限制。"
+        actions={
+          <>
+            {otherBindingsCount > 0 && (
+              <Button variant="secondary" size="sm" onClick={() => setShowAllSessions((v) => !v)}>
+                {showAllSessions ? "仅当前对话" : `全部 (${overview.bindings.length})`}
+              </Button>
+            )}
+            <Button variant="secondary" size="sm" onClick={() => setAddingScope(true)}>
+              + 添加规则
+            </Button>
+          </>
+        }
+      >
+        {visibleBindings.length === 0 ? (
+          <EmptyState
+            title="暂无空间绑定规则"
+            description="在「机器人」页点选空间即可绑定，或点击右上角手动添加。"
+          />
+        ) : (
+          <BindingsRulesTable
+            bindings={visibleBindings}
+            allBindings={overview.bindings}
+            sessionId={sessionId}
+            sessionTitleById={sessionTitleById}
+            busy={busy}
+            onEdit={setEditingName}
+            onPatchBinding={onPatchBinding}
+            onDelete={setDeletingBinding}
+            onOpenSession={onOpenSession}
+          />
+        )}
+      </RuledSection>
+
+      {addingScope && (
+        <BindingEditorModal
+          open={addingScope}
+          overview={overview}
+          sessionId={sessionId}
+          busy={busy}
+          onCreateBinding={onCreateBinding}
+          onClose={() => setAddingScope(false)}
+        />
+      )}
+
+      {editingBinding && (
+        <BindingEditorModal
+          open
+          overview={overview}
+          sessionId={sessionId}
+          binding={editingBinding}
+          busy={busy}
+          onCreateBinding={onCreateBinding}
+          onPatchBinding={onPatchBinding}
+          onSplitIndependent={onSplitIndependent}
+          onClose={() => setEditingName(null)}
+        />
+      )}
+
+      <ConfirmModal
+        open={deletingBinding !== null}
+        title="确认删除空间规则"
+        tone="danger"
+        confirmLabel="删除"
+        cancelLabel="取消"
+        busy={busy}
+        onClose={() => setDeletingBinding(null)}
+        onConfirm={() => {
+          if (!deletingBinding) return;
+          const target = deletingBinding.name;
+          setDeletingBinding(null);
+          void onDeleteBinding(target);
+        }}
+      >
+        <p className="text-sm text-fg">确定删除空间「{deletingBinding?.chatLabel}」的绑定规则？</p>
+      </ConfirmModal>
     </div>
   );
 }

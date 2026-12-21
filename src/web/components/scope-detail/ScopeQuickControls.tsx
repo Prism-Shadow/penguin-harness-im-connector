@@ -1,26 +1,40 @@
 /**
- * Scope Quick Controls Subcomponent:
- * - Attached inbound/outbound script badges
- * - Quick binding toggles (on / back / retainHistory / allowProactiveTool / syncDesktopOutput)
- * - Stop current turn & inline session relay mini-form
- * - Auto-discovered unbound group action card
+ * Sections 1 & 2 of `WorldScopeDetailCard`:
+ * - Section 1 · RuledSection("即刻操作"): Active Push (发消息 Drawer), Active Pull (看历史),
+ *   Session Relay (转群接力), and Stop Current Turn (⏹ 停止)
+ * - Section 2 · RuledSection("自动接发"): Passive inbound/outbound rules via SettingsGroup
  */
 import { useEffect, useState } from "react";
-import { Badge, Button, toastError, toastSuccess } from "@prismshadow/penguin-ui";
-import type { WorldBindingRecord, WorldScopeNode } from "../../../shared/vocabulary.js";
+import {
+  Button,
+  Dot,
+  RuledSection,
+  SettingRow,
+  TextAction,
+  toastError,
+  toastSuccess,
+} from "@prismshadow/penguin-ui";
+import type {
+  WorldBindingRecord,
+  WorldScopeIsolationInfo,
+  WorldScopeNode,
+} from "../../../shared/vocabulary.js";
 import { relayWorldSession, type PatchWorldBindingPayload } from "../../api";
 import { friendlyWorldError } from "../../api-meta";
 import {
   DiscoveredScopeBanner,
   InlineRelayForm,
+  ProactiveSendDrawer,
   QuickBindingTogglesBar,
 } from "./ScopeQuickControlParts";
 
-/** Props for `ScopeQuickControls`. */
 export interface ScopeQuickControlsProps {
   selectedScope: WorldScopeNode;
   primaryBinding?: WorldBindingRecord;
   attachedFilters: { inbound: readonly string[]; outbound: readonly string[] };
+  isolation?: WorldScopeIsolationInfo;
+  sessionLabel?: string;
+  historyCount?: number;
   relayCandidates: ReadonlyArray<{ scopeKey: string; label: string }>;
   currentSessionId: string;
   busy: boolean;
@@ -31,11 +45,14 @@ export interface ScopeQuickControlsProps {
   onPatchBinding?: (name: string, patch: PatchWorldBindingPayload) => Promise<void>;
   onCreateSessionAndBind: (scope: WorldScopeNode) => Promise<void>;
   onAttachExisting: (scope: WorldScopeNode, explicitSessionId?: string) => Promise<void>;
+  onSplitIndependent?: () => void;
+  onOpenFilterDrawer?: (filterName?: string) => void;
+  onOpenHistoryDrawer?: () => void;
+  onOpenSessionsDrawer?: () => void;
   onOpenSession?: (sessionId: string) => void;
   onRefresh: () => Promise<void>;
 }
 
-/** Manages inline session relay state and POST `/api/world/runtime/relay` invocation. */
 function useScopeRelay(
   scopeKey: string,
   relayCandidates: ReadonlyArray<{ scopeKey: string; label: string }>,
@@ -70,19 +87,17 @@ function useScopeRelay(
   const handleConfirmRelay = async () => {
     const toScopeKey = (relayCustomKey.trim() || relayTargetKey.trim()).trim();
     if (!toScopeKey) {
-      toastError("请先选择或输入要接力的目标群。");
+      toastError("请先选择或输入目标空间。");
       return;
     }
     setRelayBusy(true);
     try {
       const res = await relayWorldSession(scopeKey, toScopeKey);
       if (!res.ok) {
-        toastError(res.summary || "接力到其他群失败，请稍后重试。");
+        toastError(res.summary || "转群接力失败，请稍后重试。");
         return;
       }
-      const summary = res.summary?.includes("原聊天记录留在源群")
-        ? res.summary
-        : `原聊天记录留在源群，AI 记忆已无缝衔接。${res.summary ? ` ${res.summary}` : ""}`;
+      const summary = res.summary || "AI 对话已无缝转接至目标空间。";
       setRelayFeedback({
         fromScopeKey: scopeKey,
         toScopeKey,
@@ -91,137 +106,155 @@ function useScopeRelay(
       });
       setRelayOpen(false);
       setRelayCustomKey("");
-      toastSuccess("原聊天记录留在源群，AI 记忆已无缝衔接");
+      toastSuccess("转群接力完成");
       await onRefresh();
     } catch (err) {
-      toastError(friendlyWorldError(err, "接力到其他群失败，请稍后重试。"));
+      toastError(friendlyWorldError(err, "转群接力失败，请稍后重试。"));
     } finally {
       setRelayBusy(false);
     }
   };
 
   return {
-    relayOpen, setRelayOpen, relayTargetKey, setRelayTargetKey,
-    relayCustomKey, setRelayCustomKey, relayBusy, relayFeedback, setRelayFeedback,
+    relayOpen,
+    setRelayOpen,
+    relayTargetKey,
+    setRelayTargetKey,
+    relayCustomKey,
+    setRelayCustomKey,
+    relayBusy,
+    relayFeedback,
+    setRelayFeedback,
     handleConfirmRelay,
   };
 }
 
-/** Renders quick control actions (stop turn, session relay, filter badges, binding switches) for a scope. */
-export function ScopeQuickControls(props: ScopeQuickControlsProps) {
-  const { selectedScope, primaryBinding, attachedFilters, relayCandidates, busy } = props;
-  const relay = useScopeRelay(selectedScope.scopeKey, relayCandidates, props.onRefresh);
-  const stopTargetKey = `${selectedScope.scopeKey}:${selectedScope.boundSessionIds[0] ?? ""}`;
+function ScopeInstantActionsSection({
+  props,
+  relay,
+  isBound,
+  stopTargetKey,
+  onOpenSendDrawer,
+}: {
+  props: ScopeQuickControlsProps;
+  relay: ReturnType<typeof useScopeRelay>;
+  isBound: boolean;
+  stopTargetKey: string;
+  onOpenSendDrawer: () => void;
+}) {
+  const { selectedScope, historyCount = 0, relayCandidates, busy } = props;
   const showRelayFeedback =
     relay.relayFeedback &&
     (relay.relayFeedback.fromScopeKey === selectedScope.scopeKey ||
       relay.relayFeedback.toScopeKey === selectedScope.scopeKey);
 
   return (
-    <>
-      {selectedScope.boundSessionIds.length > 0 && (
-        <div className="space-y-2 rounded-lg border border-line/70 bg-surface-subtle/35 px-2.5 py-2 text-xs">
-          {(attachedFilters.inbound.length > 0 || attachedFilters.outbound.length > 0) && (
-            <div className="flex flex-wrap items-center gap-1.5 border-b border-line/50 pb-1.5">
-              <span className="text-[11px] font-medium text-fg-subtle">已挂脚本：</span>
-              {attachedFilters.inbound.map((name) => (
-                <Badge key={`in:${name}`} tone="info" size="sm">
-                  被动接收脚本：{name}
-                </Badge>
-              ))}
-              {attachedFilters.outbound.map((name) => (
-                <Badge key={`out:${name}`} tone="attention" size="sm">
-                  被动发送脚本：{name}
-                </Badge>
-              ))}
-            </div>
-          )}
+    <RuledSection
+      title="即刻操作"
+      level={2}
+      info="无需绑定对话，直接对该空间执行主动动作（主动发消息、查历史、转群接力或停止当前轮），不受被动过滤脚本拦截。"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="secondary" size="sm" disabled={busy} onClick={onOpenSendDrawer}>
+          发消息
+        </Button>
 
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <span className="text-[11px] font-medium text-fg-subtle">快捷控制</span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={busy || props.stoppingKey === stopTargetKey}
-                onClick={() =>
-                  void props.onStopTurn(selectedScope.scopeKey, selectedScope.boundSessionIds[0])
-                }
-              >
-                {props.stoppingKey === stopTargetKey ? "停止中…" : "⏹ 停止当前轮"}
-              </Button>
-              <Button
-                variant={relay.relayOpen ? "primary" : "secondary"}
-                size="sm"
-                aria-expanded={relay.relayOpen}
-                disabled={busy || relay.relayBusy}
-                onClick={() => relay.setRelayOpen((v) => !v)}
-              >
-                ↗ 接力到其他群
-              </Button>
-            </div>
-          </div>
+        {props.onOpenHistoryDrawer && (
+          <Button variant="secondary" size="sm" onClick={props.onOpenHistoryDrawer}>
+            {historyCount > 0 ? `看历史 (${historyCount})` : "看历史"}
+          </Button>
+        )}
 
-          {primaryBinding && props.onPatchBinding && (
-            <QuickBindingTogglesBar
-              binding={primaryBinding}
-              busy={busy}
-              onPatchBinding={props.onPatchBinding}
-            />
-          )}
+        {isBound && (
+          <Button
+            variant={relay.relayOpen ? "primary" : "secondary"}
+            size="sm"
+            aria-expanded={relay.relayOpen}
+            disabled={busy || relay.relayBusy}
+            onClick={() => relay.setRelayOpen((v) => !v)}
+          >
+            转群接力
+          </Button>
+        )}
 
-          {props.stopFeedback && props.stopFeedback.scopeKey === selectedScope.scopeKey && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line/70 bg-surface px-2.5 py-1.5 text-[11px] text-fg">
-              <span>{props.stopFeedback.summary}</span>
-              <button
-                type="button"
-                onClick={props.onDismissStopFeedback}
-                className="rounded px-1.5 py-0.5 text-[10px] text-fg-muted hover:bg-surface-subtle hover:text-fg"
-              >
-                知道了
-              </button>
-            </div>
-          )}
+        {isBound && (
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy || props.stoppingKey === stopTargetKey}
+            onClick={() =>
+              void props.onStopTurn(selectedScope.scopeKey, selectedScope.boundSessionIds[0])
+            }
+          >
+            {props.stoppingKey === stopTargetKey ? "停止中…" : "⏹ 停止"}
+          </Button>
+        )}
+      </div>
 
-          {showRelayFeedback && relay.relayFeedback && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-fg">
-              <span className="min-w-0 flex-1">{relay.relayFeedback.summary}</span>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {relay.relayFeedback.sessionId && props.onOpenSession && (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => props.onOpenSession!(relay.relayFeedback!.sessionId!)}
-                  >
-                    打开对话 →
-                  </Button>
-                )}
-                <Button variant="secondary" size="sm" onClick={() => relay.setRelayFeedback(null)}>
-                  知道了
-                </Button>
-              </div>
-            </div>
-          )}
-
-          {relay.relayOpen && (
-            <InlineRelayForm
-              relayCandidates={relayCandidates}
-              relayTargetKey={relay.relayTargetKey}
-              relayCustomKey={relay.relayCustomKey}
-              busy={busy}
-              relayBusy={relay.relayBusy}
-              onSelectTarget={relay.setRelayTargetKey}
-              onChangeCustomKey={relay.setRelayCustomKey}
-              onCancel={() => {
-                relay.setRelayOpen(false);
-                relay.setRelayCustomKey("");
-              }}
-              onConfirm={() => void relay.handleConfirmRelay()}
-            />
-          )}
+      {props.stopFeedback && props.stopFeedback.scopeKey === selectedScope.scopeKey && (
+        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line-muted pt-2 text-xs">
+          <span className="flex min-w-0 items-center gap-1.5 text-fg">
+            <Dot tone="neutral" />
+            <span className="truncate">{props.stopFeedback.summary}</span>
+          </span>
+          <TextAction onClick={props.onDismissStopFeedback}>关闭</TextAction>
         </div>
       )}
 
+      {showRelayFeedback && relay.relayFeedback && (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line-muted pt-2 text-xs">
+          <span className="flex min-w-0 items-center gap-1.5 text-fg">
+            <Dot tone="success" />
+            <span className="truncate">{relay.relayFeedback.summary}</span>
+          </span>
+          <span className="flex shrink-0 items-center gap-2">
+            {relay.relayFeedback.sessionId && props.onOpenSession && (
+              <TextAction onClick={() => props.onOpenSession!(relay.relayFeedback!.sessionId!)}>
+                打开对话
+              </TextAction>
+            )}
+            <TextAction onClick={() => relay.setRelayFeedback(null)}>关闭</TextAction>
+          </span>
+        </div>
+      )}
+
+      {relay.relayOpen && (
+        <InlineRelayForm
+          relayCandidates={relayCandidates}
+          relayTargetKey={relay.relayTargetKey}
+          relayCustomKey={relay.relayCustomKey}
+          busy={busy}
+          relayBusy={relay.relayBusy}
+          onSelectTarget={relay.setRelayTargetKey}
+          onChangeCustomKey={relay.setRelayCustomKey}
+          onCancel={() => {
+            relay.setRelayOpen(false);
+            relay.setRelayCustomKey("");
+          }}
+          onConfirm={() => void relay.handleConfirmRelay()}
+        />
+      )}
+    </RuledSection>
+  );
+}
+
+export function ScopeQuickControls(props: ScopeQuickControlsProps) {
+  const {
+    selectedScope,
+    primaryBinding,
+    attachedFilters,
+    isolation,
+    sessionLabel,
+    relayCandidates,
+    busy,
+  } = props;
+  const [sendDrawerOpen, setSendDrawerOpen] = useState(false);
+  const relay = useScopeRelay(selectedScope.scopeKey, relayCandidates, props.onRefresh);
+  const isBound = selectedScope.boundSessionIds.length > 0;
+  const stopTargetKey = `${selectedScope.scopeKey}:${selectedScope.boundSessionIds[0] ?? ""}`;
+
+  return (
+    <div className="space-y-6">
       {selectedScope.discovered && (
         <DiscoveredScopeBanner
           selectedScope={selectedScope}
@@ -231,6 +264,60 @@ export function ScopeQuickControls(props: ScopeQuickControlsProps) {
           onAttachExisting={props.onAttachExisting}
         />
       )}
-    </>
+
+      <ScopeInstantActionsSection
+        props={props}
+        relay={relay}
+        isBound={isBound}
+        stopTargetKey={stopTargetKey}
+        onOpenSendDrawer={() => setSendDrawerOpen(true)}
+      />
+
+      <RuledSection
+        title="自动接发"
+        level={2}
+        info="被动接收与被动发送规则，绑定对话后生效。进 AI 前与发回前均可挂载过滤脚本。"
+      >
+        {primaryBinding && props.onPatchBinding ? (
+          <QuickBindingTogglesBar
+            binding={primaryBinding}
+            attachedFilters={attachedFilters}
+            isolation={isolation}
+            sessionLabel={sessionLabel}
+            busy={busy}
+            onPatchBinding={props.onPatchBinding}
+            onOpenFilterDrawer={props.onOpenFilterDrawer}
+            onSplitIndependent={props.onSplitIndependent}
+            onOpenSessionsDrawer={props.onOpenSessionsDrawer}
+          />
+        ) : (
+          <SettingRow
+            title="尚未绑定对话"
+            description="绑定后按此处规则自动收发消息"
+          >
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={busy}
+              onClick={() => void props.onCreateSessionAndBind(selectedScope)}
+            >
+              新建专属对话
+            </Button>
+            {props.onOpenSessionsDrawer && (
+              <Button variant="secondary" size="sm" onClick={props.onOpenSessionsDrawer}>
+                关联已有对话
+              </Button>
+            )}
+          </SettingRow>
+        )}
+      </RuledSection>
+
+      <ProactiveSendDrawer
+        open={sendDrawerOpen}
+        scope={selectedScope}
+        onClose={() => setSendDrawerOpen(false)}
+        onSent={props.onRefresh}
+      />
+    </div>
   );
 }

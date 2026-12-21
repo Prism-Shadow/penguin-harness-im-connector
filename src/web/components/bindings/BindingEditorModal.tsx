@@ -1,24 +1,43 @@
 /**
- * Scope Binding Editor Form / Modal for creating a new group/DM reply rule.
- * Supports picking an auto-discovered chat scope or manually specifying platform/bot/chat IDs.
+ * Modal editor for creating a new space binding rule OR editing an existing one.
+ * Built with Penguin native `Modal`, `SettingsGroup`, `PrefRow`, `Field`, `Select`, `Input`, `KeyValue`.
  */
-import { useMemo, useState } from "react";
-import { Button, FieldLabel, Input, Notice } from "@prismshadow/penguin-ui";
+import { useEffect, useMemo, useState } from "react";
+import {
+  Button,
+  Field,
+  Input,
+  KeyValue,
+  KeyValueRow,
+  Modal,
+  Notice,
+  PrefRow,
+  Select,
+  SettingsGroup,
+  TextAction,
+} from "@prismshadow/penguin-ui";
 import type {
+  WorldBindingRecord,
   WorldChatKind,
   WorldOverviewResponse,
   WorldPlatform,
 } from "../../../shared/vocabulary.js";
-import type { CreateWorldBindingPayload } from "../../api";
-import { BINDING_PLATFORM_LABELS } from "./BindingRowCard";
+import type { CreateWorldBindingPayload, PatchWorldBindingPayload } from "../../api";
+import {
+  BINDING_PLATFORM_LABELS,
+  BindingBehaviorControls,
+  resolveBindingIsolation,
+  triggerChoiceOf,
+  type InboundTriggerChoice,
+} from "./BindingRowControls";
 
 const PLATFORM_CHAT_ID_PLACEHOLDERS: Readonly<Record<WorldPlatform, string>> = {
-  qq: "例如：3E5D8A1F...（group_openid / user_openid，留空仅限本地模拟）",
-  feishu: "例如：oc_a1b2c3d4...（飞书群 chat_id，留空仅限本地模拟）",
-  telegram: "例如：-1001234567890（Telegram chat_id，留空仅限本地模拟）",
-  discord: "例如：123456789012345678（频道 ID，留空仅限本地模拟）",
-  wechat: "例如：微信号/对端标识（留空仅限本地模拟）",
-  github: "例如：SXP-Simon/world-sandbox-test（owner/repo 代码仓标识）",
+  qq: "group_openid / user_openid",
+  feishu: "oc_a1b2c3d4...（飞书 chat_id）",
+  telegram: "-1001234567890",
+  discord: "123456789012345678",
+  wechat: "微信对端标识",
+  github: "owner/repo",
 };
 
 interface PickableScopeItem {
@@ -28,10 +47,8 @@ interface PickableScopeItem {
   chatKind: WorldChatKind;
   chatLabel: string;
   topicLabel?: string;
-  discovered: boolean;
 }
 
-/** Extracts the raw chat or `owner/repo` identifier segment from a canonical scope key. */
 function extractChatIdFromScopeKey(scopeKey: string): string {
   const parts = scopeKey.split("/");
   if (parts[0] === "github" && parts[2] === "repo" && parts[3] && parts[4]) {
@@ -40,36 +57,22 @@ function extractChatIdFromScopeKey(scopeKey: string): string {
   return parts[3] ?? "";
 }
 
-/** Deduplicates discovered and existing scopes into a single dropdown list. */
 function collectPickableScopes(overview: WorldOverviewResponse): PickableScopeItem[] {
   const map = new Map<string, PickableScopeItem>();
-  for (const d of overview.discoveredScopes ?? []) {
-    map.set(d.scopeKey, {
-      scopeKey: d.scopeKey,
-      platform: d.platform,
-      botId: d.botId,
-      chatKind: d.chatKind,
-      chatLabel: d.chatLabel,
-      ...(d.topicLabel ? { topicLabel: d.topicLabel } : {}),
-      discovered: true,
-    });
-  }
-  for (const s of overview.scopes) {
-    if (map.has(s.scopeKey)) continue;
-    map.set(s.scopeKey, {
-      scopeKey: s.scopeKey,
-      platform: s.platform,
-      botId: s.botId,
-      chatKind: s.chatKind,
-      chatLabel: s.chatLabel,
-      ...(s.topicLabel ? { topicLabel: s.topicLabel } : {}),
-      discovered: Boolean(s.discovered),
+  for (const item of [...(overview.discoveredScopes ?? []), ...overview.scopes]) {
+    if (map.has(item.scopeKey)) continue;
+    map.set(item.scopeKey, {
+      scopeKey: item.scopeKey,
+      platform: item.platform,
+      botId: item.botId,
+      chatKind: item.chatKind,
+      chatLabel: item.chatLabel,
+      ...(item.topicLabel ? { topicLabel: item.topicLabel } : {}),
     });
   }
   return [...map.values()];
 }
 
-/** Computes the canonical scope key from manual editor inputs or an unchanged picked scope. */
 function resolveEditorScopeKey(params: {
   chosenExisting?: PickableScopeItem;
   platform: WorldPlatform;
@@ -102,14 +105,126 @@ function resolveEditorScopeKey(params: {
     : `${platform}/${botId}/${chatKind}/${chatSegment}`;
 }
 
-/** Manual platform, bot ID, chat label, raw chat ID, and topic input fields for `BindingEditorModal`. */
-function BindingManualFields({
+/** Props for `BindingEditorModal`. Supports both create mode and edit mode (`binding` provided). */
+export interface BindingEditorModalProps {
+  open?: boolean;
+  overview: WorldOverviewResponse;
+  sessionId: string;
+  binding?: WorldBindingRecord | null;
+  busy: boolean;
+  onCreateBinding: (payload: CreateWorldBindingPayload) => Promise<void>;
+  onPatchBinding?: (name: string, patch: PatchWorldBindingPayload) => Promise<void>;
+  onSplitIndependent?: (scopeKey: string) => Promise<unknown>;
+  onClose: () => void;
+}
+
+function EditBindingBody({
+  binding: b,
+  overview,
+  busy,
+  onPatchBinding,
+  onSplitIndependent,
+}: {
+  binding: WorldBindingRecord;
+  overview: WorldOverviewResponse;
+  busy: boolean;
+  onPatchBinding: (name: string, patch: PatchWorldBindingPayload) => Promise<void>;
+  onSplitIndependent?: (scopeKey: string) => Promise<unknown>;
+}) {
+  const [labelDraft, setLabelDraft] = useState(b.chatLabel);
+  useEffect(() => setLabelDraft(b.chatLabel), [b.name, b.chatLabel]);
+
+  const isolation = resolveBindingIsolation(b, overview.bindings);
+  const triggerChoice = triggerChoiceOf(b);
+
+  const handleTriggerChange = (choice: InboundTriggerChoice) => {
+    const patch: PatchWorldBindingPayload =
+      choice === "observe"
+        ? { on: "off", observe: true }
+        : choice === "mention"
+          ? { on: "mention", observe: false }
+          : { on: "all", observe: true };
+    void onPatchBinding(b.name, patch);
+  };
+
+  const handleSaveLabel = () => {
+    const trimmed = labelDraft.trim();
+    if (trimmed && trimmed !== b.chatLabel) void onPatchBinding(b.name, { chatLabel: trimmed });
+  };
+
+  return (
+    <div className="space-y-4">
+      {b.compatibility && b.compatibility.status !== "compatible" && (
+        <Notice tone={b.compatibility.status === "incompatible" ? "danger" : "attention"}>
+          {b.compatibility.reason}
+        </Notice>
+      )}
+
+      <SettingsGroup>
+        <PrefRow label="显示名称">
+          <div className="flex items-center gap-2">
+            <Input
+              size="sm"
+              aria-label="显示名称"
+              value={labelDraft}
+              disabled={busy}
+              onChange={(e) => setLabelDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") handleSaveLabel();
+              }}
+              className="w-44"
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busy || labelDraft.trim() === "" || labelDraft.trim() === b.chatLabel}
+              onClick={handleSaveLabel}
+            >
+              改名
+            </Button>
+          </div>
+        </PrefRow>
+
+        <PrefRow label="上下文隔离" hint={isolation.label}>
+          {isolation.mode === "shared" && onSplitIndependent ? (
+            <TextAction disabled={busy} onClick={() => void onSplitIndependent(b.scopeKey)}>
+              拆为独立会话
+            </TextAction>
+          ) : (
+            <span className="text-xs text-fg-muted">{b.isPassThrough ? "精确直通" : "正常"}</span>
+          )}
+        </PrefRow>
+      </SettingsGroup>
+
+      <BindingBehaviorControls
+        binding={b}
+        triggerChoice={triggerChoice}
+        busy={busy}
+        onTriggerChange={handleTriggerChange}
+        onPatchBinding={onPatchBinding}
+      />
+
+      <KeyValue size="xs" className="border-t border-line-muted pt-3">
+        <KeyValueRow label="规则名" mono>{b.name}</KeyValueRow>
+        <KeyValueRow label="空间键" mono>{b.scopeKey}</KeyValueRow>
+        <KeyValueRow label="会话 ID" mono>{b.sessionId}</KeyValueRow>
+        {b.inboundFilter && <KeyValueRow label="入站脚本" mono>{b.inboundFilter}</KeyValueRow>}
+        {b.outboundFilter && <KeyValueRow label="出站脚本" mono>{b.outboundFilter}</KeyValueRow>}
+      </KeyValue>
+    </div>
+  );
+}
+
+function CreateBindingFormFields({
+  pickableScopes,
+  selectedKey,
   platform,
   chatKind,
   botId,
   chatLabel,
   chatId,
   topicLabel,
+  onSelectPickable,
   onChangePlatform,
   onChangeChatKind,
   onChangeBotId,
@@ -117,12 +232,15 @@ function BindingManualFields({
   onChangeChatId,
   onChangeTopicLabel,
 }: {
+  pickableScopes: readonly PickableScopeItem[];
+  selectedKey: string;
   platform: WorldPlatform;
   chatKind: WorldChatKind;
   botId: string;
   chatLabel: string;
   chatId: string;
   topicLabel: string;
+  onSelectPickable: (scopeKey: string) => void;
   onChangePlatform: (next: WorldPlatform) => void;
   onChangeChatKind: (next: WorldChatKind) => void;
   onChangeBotId: (next: string) => void;
@@ -131,144 +249,125 @@ function BindingManualFields({
   onChangeTopicLabel: (next: string) => void;
 }) {
   return (
-    <>
-      <div className="grid grid-cols-2 gap-2">
-        <div className="space-y-1">
-          <FieldLabel>聊天软件</FieldLabel>
-          <select
-            value={platform}
-            onChange={(e) => onChangePlatform(e.target.value as WorldPlatform)}
-            className="h-8 w-full rounded-control border border-line bg-surface px-2 text-xs text-fg"
-          >
+    <div className="space-y-3">
+      {pickableScopes.length > 0 && (
+        <Field label="从已发现空间选择">
+          <Select size="sm" aria-label="从已发现空间选择" value={selectedKey} onChange={(e) => onSelectPickable(e.target.value)}>
+            <option value="">手动填写</option>
+            {pickableScopes.map((s) => {
+              const shortId = extractChatIdFromScopeKey(s.scopeKey);
+              const truncated = shortId.length > 14 ? `${shortId.slice(0, 6)}…${shortId.slice(-4)}` : shortId;
+              return (
+                <option key={s.scopeKey} value={s.scopeKey}>
+                  [{BINDING_PLATFORM_LABELS[s.platform]}] {s.chatLabel}
+                  {s.topicLabel ? ` / ${s.topicLabel}` : ""}
+                  {truncated ? ` (${truncated})` : ""}
+                </option>
+              );
+            })}
+          </Select>
+        </Field>
+      )}
+
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="平台">
+          <Select size="sm" aria-label="平台" value={platform} onChange={(e) => onChangePlatform(e.target.value as WorldPlatform)}>
             <option value="qq">QQ</option>
             <option value="feishu">飞书</option>
             <option value="telegram">Telegram</option>
             <option value="discord">Discord</option>
             <option value="wechat">微信</option>
-            <option value="github">GitHub（代码仓）</option>
-          </select>
-        </div>
-        <div className="space-y-1">
-          <FieldLabel>聊天类型</FieldLabel>
-          <select
-            value={chatKind}
-            onChange={(e) => onChangeChatKind(e.target.value as WorldChatKind)}
-            className="h-8 w-full rounded-control border border-line bg-surface px-2 text-xs text-fg"
-          >
+            <option value="github">GitHub</option>
+          </Select>
+        </Field>
+        <Field label="类型">
+          <Select size="sm" aria-label="类型" value={chatKind} onChange={(e) => onChangeChatKind(e.target.value as WorldChatKind)}>
             <option value="group">群聊 / 频道</option>
             <option value="private">私聊</option>
-          </select>
-        </div>
+          </Select>
+        </Field>
       </div>
 
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <div className="space-y-1">
-          <FieldLabel>机器人 ID</FieldLabel>
-          <Input
-            value={botId}
-            onChange={(e) => onChangeBotId(e.target.value)}
-            placeholder="例如：1906706705（App ID）"
-          />
-        </div>
-        <div className="space-y-1">
-          <FieldLabel required>显示名称（备注名，方便自己认）</FieldLabel>
-          <Input
-            value={chatLabel}
-            onChange={(e) => onChangeChatLabel(e.target.value)}
-            placeholder="例如：4 人测试群、工作沟通群"
-          />
-        </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field label="机器人 ID">
+          <Input size="sm" value={botId} onChange={(e) => onChangeBotId(e.target.value)} placeholder="App ID / Bot ID" />
+        </Field>
+        <Field label="显示名称" required>
+          <Input size="sm" value={chatLabel} onChange={(e) => onChangeChatLabel(e.target.value)} placeholder="例如：研发群" />
+        </Field>
       </div>
 
-      <div className="space-y-1">
-        <FieldLabel>平台真实群 ID / openid（选填；留空仅用于本地模拟）</FieldLabel>
-        <Input
-          value={chatId}
-          onChange={(e) => onChangeChatId(e.target.value)}
-          placeholder={PLATFORM_CHAT_ID_PLACEHOLDERS[platform]}
-        />
-        <div className="text-[11px] text-fg-muted">
-          填真实群聊请优先用上方自动发现选择；只有在离线模拟或已拿到真实群 ID（如 QQ group_openid）时才需要手动填。
-        </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field label="真实空间 ID">
+          <Input size="sm" value={chatId} onChange={(e) => onChangeChatId(e.target.value)} placeholder={PLATFORM_CHAT_ID_PLACEHOLDERS[platform]} />
+        </Field>
+        <Field label="话题 / 子线程">
+          <Input size="sm" value={topicLabel} onChange={(e) => onChangeTopicLabel(e.target.value)} placeholder="可选" />
+        </Field>
       </div>
-
-      <div className="space-y-1">
-        <FieldLabel>话题 / 子线程（可选）</FieldLabel>
-        <Input
-          value={topicLabel}
-          onChange={(e) => onChangeTopicLabel(e.target.value)}
-          placeholder="例如：发布讨论"
-        />
-      </div>
-    </>
+    </div>
   );
 }
 
-/** Props for `BindingEditorModal`. */
-export interface BindingEditorModalProps {
-  overview: WorldOverviewResponse;
-  sessionId: string;
-  busy: boolean;
-  onCreateBinding: (payload: CreateWorldBindingPayload) => Promise<void>;
-  onClose: () => void;
-}
-
-/** Inline form card for creating a new scope-to-session reply rule inside `WorldBindingsView`. */
+/** Modal dialog for creating or editing a space binding rule inside `WorldBindingsView`. */
 export function BindingEditorModal({
+  open = true,
   overview,
   sessionId,
+  binding,
   busy,
   onCreateBinding,
+  onPatchBinding,
+  onSplitIndependent,
   onClose,
 }: BindingEditorModalProps) {
-  const [selectedDiscoveredKey, setSelectedDiscoveredKey] = useState("");
-  const [newPlatform, setNewPlatform] = useState<WorldPlatform>("qq");
-  const [newBotId, setNewBotId] = useState(overview.bots[0]?.botId ?? "");
-  const [newChatKind, setNewChatKind] = useState<WorldChatKind>("group");
-  const [newChatLabel, setNewChatLabel] = useState("");
-  const [newChatId, setNewChatId] = useState("");
-  const [newTopicLabel, setNewTopicLabel] = useState("");
+  const [selectedKey, setSelectedKey] = useState("");
+  const [platform, setPlatform] = useState<WorldPlatform>("qq");
+  const [botId, setBotId] = useState(overview.bots[0]?.botId ?? "");
+  const [chatKind, setChatKind] = useState<WorldChatKind>("group");
+  const [chatLabel, setChatLabel] = useState("");
+  const [chatId, setChatId] = useState("");
+  const [topicLabel, setTopicLabel] = useState("");
 
   const pickableScopes = useMemo(() => collectPickableScopes(overview), [overview]);
 
-  const handleSelectPickableScope = (scopeKey: string) => {
-    setSelectedDiscoveredKey(scopeKey);
+  const handleSelectPickable = (scopeKey: string) => {
+    setSelectedKey(scopeKey);
     const chosen = pickableScopes.find((s) => s.scopeKey === scopeKey);
     if (!chosen) return;
-    setNewPlatform(chosen.platform);
-    setNewBotId(chosen.botId);
-    setNewChatKind(chosen.chatKind);
-    setNewChatLabel(chosen.chatLabel);
-    setNewChatId(extractChatIdFromScopeKey(chosen.scopeKey));
-    setNewTopicLabel(chosen.topicLabel ?? "");
+    setPlatform(chosen.platform);
+    setBotId(chosen.botId);
+    setChatKind(chosen.chatKind);
+    setChatLabel(chosen.chatLabel);
+    setChatId(extractChatIdFromScopeKey(chosen.scopeKey));
+    setTopicLabel(chosen.topicLabel ?? "");
   };
 
   const handleAddBinding = async () => {
-    const label = newChatLabel.trim();
-    const botId = newBotId.trim() || "default";
+    const label = chatLabel.trim();
+    const resolvedBotId = botId.trim() || "default";
     if (!label) return;
-    const topic = newTopicLabel.trim();
+    const topic = topicLabel.trim();
     const scopeKey = resolveEditorScopeKey({
-      chosenExisting: pickableScopes.find((s) => s.scopeKey === selectedDiscoveredKey),
-      platform: newPlatform,
-      botId,
-      chatKind: newChatKind,
+      chosenExisting: pickableScopes.find((s) => s.scopeKey === selectedKey),
+      platform,
+      botId: resolvedBotId,
+      chatKind,
       label,
-      explicitChatId: newChatId.trim(),
+      explicitChatId: chatId.trim(),
       topic,
     });
-
     await onCreateBinding({
       scopeKey,
       sessionId,
-      botId,
-      platform: newPlatform,
-      chatKind: newChatKind,
+      botId: resolvedBotId,
+      platform,
+      chatKind,
       chatLabel: label,
       ...(topic ? { topicLabel: topic } : {}),
       on: "mention",
       observe: false,
-      back: newPlatform === "qq" ? "reply" : "send",
+      back: platform === "qq" ? "reply" : "send",
       emit: "final",
       split: false,
       markdown: true,
@@ -277,80 +376,59 @@ export function BindingEditorModal({
     onClose();
   };
 
+  if (binding && onPatchBinding) {
+    return (
+      <Modal
+        open={open}
+        title={`编辑规则 · ${binding.chatLabel}`}
+        onClose={onClose}
+        widthClass="sm:max-w-lg"
+        footer={<Button variant="primary" size="sm" onClick={onClose}>完成</Button>}
+      >
+        <EditBindingBody
+          binding={binding}
+          overview={overview}
+          busy={busy}
+          onPatchBinding={onPatchBinding}
+          onSplitIndependent={onSplitIndependent}
+        />
+      </Modal>
+    );
+  }
+
   return (
-    <div className="space-y-2.5 rounded-xl border border-line bg-surface-subtle/50 p-3">
-      <Notice tone="info">
-        <span className="font-medium">不用手动查群 ID / openid：</span>
-        先在手机里私聊机器人或在群里 @ 它发一句话，这个群就会自动出现在下方列表里供你点选（QQ 机器人还会自动尝试读取真实群名）。
-      </Notice>
-
-      {pickableScopes.length > 0 && (
-        <div className="space-y-1">
-          <FieldLabel>从已发现的群 / 私聊一键选择（推荐）</FieldLabel>
-          <select
-            aria-label="从已发现的群或私聊一键选择"
-            value={selectedDiscoveredKey}
-            onChange={(e) => handleSelectPickableScope(e.target.value)}
-            className="h-8 w-full rounded-control border border-line bg-surface px-2 text-xs text-fg"
-          >
-            <option value="">-- 选择一个已有或刚发现的聊天（自动填好真实 ID）--</option>
-            {pickableScopes.map((s) => {
-              const shortId = extractChatIdFromScopeKey(s.scopeKey);
-              const truncated =
-                shortId.length > 14 ? `${shortId.slice(0, 6)}…${shortId.slice(-4)}` : shortId;
-              return (
-                <option key={s.scopeKey} value={s.scopeKey}>
-                  {s.discovered ? "✨ 新发现 · " : ""}
-                  [{BINDING_PLATFORM_LABELS[s.platform]}] {s.chatLabel}
-                  {s.topicLabel ? ` / ${s.topicLabel}` : ""}
-                  {truncated ? ` (${truncated})` : ""}
-                </option>
-              );
-            })}
-          </select>
-        </div>
-      )}
-
-      <BindingManualFields
-        platform={newPlatform}
-        chatKind={newChatKind}
-        botId={newBotId}
-        chatLabel={newChatLabel}
-        chatId={newChatId}
-        topicLabel={newTopicLabel}
-        onChangePlatform={(val) => {
-          setNewPlatform(val);
-          setSelectedDiscoveredKey("");
-        }}
-        onChangeChatKind={(val) => {
-          setNewChatKind(val);
-          setSelectedDiscoveredKey("");
-        }}
-        onChangeBotId={(val) => {
-          setNewBotId(val);
-          setSelectedDiscoveredKey("");
-        }}
-        onChangeChatLabel={setNewChatLabel}
-        onChangeChatId={(val) => {
-          setNewChatId(val);
-          setSelectedDiscoveredKey("");
-        }}
-        onChangeTopicLabel={setNewTopicLabel}
+    <Modal
+      open={open}
+      title="添加空间绑定规则"
+      titleInfo="在群里 @ 机器人发一条消息后，该群会自动出现在已发现列表中供直接选择。"
+      onClose={onClose}
+      widthClass="sm:max-w-lg"
+      footer={
+        <>
+          <Button variant="secondary" size="sm" onClick={onClose}>取消</Button>
+          <Button variant="primary" size="sm" disabled={busy || chatLabel.trim() === ""} onClick={() => void handleAddBinding()}>
+            保存规则
+          </Button>
+        </>
+      }
+    >
+      <CreateBindingFormFields
+        pickableScopes={pickableScopes}
+        selectedKey={selectedKey}
+        platform={platform}
+        chatKind={chatKind}
+        botId={botId}
+        chatLabel={chatLabel}
+        chatId={chatId}
+        topicLabel={topicLabel}
+        onSelectPickable={handleSelectPickable}
+        onChangePlatform={(val) => { setPlatform(val); setSelectedKey(""); }}
+        onChangeChatKind={(val) => { setChatKind(val); setSelectedKey(""); }}
+        onChangeBotId={(val) => { setBotId(val); setSelectedKey(""); }}
+        onChangeChatLabel={setChatLabel}
+        onChangeChatId={(val) => { setChatId(val); setSelectedKey(""); }}
+        onChangeTopicLabel={setTopicLabel}
       />
-
-      <div className="flex justify-end gap-2">
-        <Button variant="secondary" size="sm" onClick={onClose}>
-          取消
-        </Button>
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={busy || newChatLabel.trim() === ""}
-          onClick={() => void handleAddBinding()}
-        >
-          保存规则
-        </Button>
-      </div>
-    </div>
+    </Modal>
   );
 }

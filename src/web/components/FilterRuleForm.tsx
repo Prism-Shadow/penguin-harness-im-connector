@@ -1,6 +1,6 @@
 /**
- * Collapsible form for creating or updating a dual-direction hook filter rule.
- * Supports one-click zero-code presets as well as custom debounce and command scripts.
+ * Drawer form for creating or updating a dual-direction hook filter rule.
+ * Supports one-click presets as well as custom debounce and command scripts.
  */
 import { useEffect, useState } from "react";
 import { Button, toastError, toastSuccess } from "@prismshadow/penguin-ui";
@@ -17,7 +17,7 @@ import {
   type UpsertWorldFilterInput,
   type WorldFilterPresetItem,
 } from "../api";
-import { copyWorldText, friendlyWorldError } from "../api-meta";
+import { friendlyWorldError } from "../api-meta";
 import { DEFAULT_WORLD_FILTER_PRESETS, resolveEffectiveFilterPresets } from "./filter-preset-meta";
 import {
   FilterCustomFields,
@@ -52,7 +52,7 @@ function buildFilterConfig(
   }
   const trimmedCommand = command.trim();
   if (!trimmedCommand) {
-    toastError("请先填写要执行的脚本命令。");
+    toastError("请先填写脚本命令。");
     return null;
   }
   const args = argsText.trim() ? argsText.trim().split(/\s+/) : [];
@@ -66,7 +66,7 @@ function buildFilterConfig(
   };
 }
 
-/** Manages preset template loading, one-click preset creation, and script path clipboard copy. */
+/** Manages preset template loading and one-click preset instantiation. */
 function useFilterPresets(
   effectiveScope: string,
   onPresetCreated?: (res: CreateWorldFilterFromPresetResponse) => Promise<void> | void,
@@ -103,30 +103,20 @@ function useFilterPresets(
       const filterName = res.filter?.name || preset.defaultName;
       const scriptPath = res.scriptPath || "";
       setPresetFeedback({ title: preset.title, filterName, scriptPath });
-      toastSuccess(
-        scriptPath
-          ? `已一键创建「${preset.title}」，可编辑脚本：${scriptPath}`
-          : `已一键创建「${preset.title}」（${filterName}）`,
-      );
+      toastSuccess(`已创建「${preset.title}」`);
       await onPresetCreated?.(res);
       await onRefresh?.();
     } catch (err) {
-      toastError(friendlyWorldError(err, "一键创建预设过滤规则失败，请稍后重试。"));
+      toastError(friendlyWorldError(err, "创建模板规则失败，请稍后重试。"));
     } finally {
       setCreatingPresetId(null);
     }
   };
 
-  const handleCopyScriptPath = async (scriptPath: string) => {
-    const ok = await copyWorldText(scriptPath);
-    if (ok) toastSuccess("已复制脚本路径");
-    else toastError("复制失败，请手动选中复制。");
-  };
-
-  return { presets, creatingPresetId, presetFeedback, handleCreatePreset, handleCopyScriptPath };
+  return { presets, creatingPresetId, presetFeedback, handleCreatePreset };
 }
 
-/** Renders the preset template picker and custom filter rule editor inside `WorldFiltersPanel`. */
+/** Renders the preset template picker and custom filter rule editor inside a Drawer. */
 export function FilterRuleForm({
   bindings,
   defaultScopeKey,
@@ -169,7 +159,7 @@ export function FilterRuleForm({
   const handleSave = async () => {
     const trimmedName = name.trim();
     if (!trimmedName) {
-      toastError("请先填写过滤规则名称。");
+      toastError("请先填写规则名称。");
       return;
     }
     const effectiveKind: WorldInboundFilterKind = direction === "outbound" ? "command" : kind;
@@ -192,7 +182,7 @@ export function FilterRuleForm({
     busy || !name.trim() || ((direction === "outbound" || kind === "command") && !command.trim());
 
   return (
-    <div className="space-y-2.5 rounded-lg border border-line bg-surface p-2.5">
+    <div className="space-y-6 p-4">
       <FilterPresetPicker
         presets={presetState.presets}
         effectiveScope={effectiveScope}
@@ -200,7 +190,6 @@ export function FilterRuleForm({
         creatingPresetId={presetState.creatingPresetId}
         presetFeedback={presetState.presetFeedback}
         onCreatePreset={(preset) => void presetState.handleCreatePreset(preset)}
-        onCopyScriptPath={(path) => void presetState.handleCopyScriptPath(path)}
       />
 
       <FilterCustomFields
@@ -227,18 +216,13 @@ export function FilterRuleForm({
         onArgsTextChange={setArgsText}
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-        <span className="text-[11px] text-fg-muted">
-          脚本在独立子进程执行，绝不传入任何平台密钥或 Token。
-        </span>
-        <div className="flex items-center gap-1.5">
-          <Button variant="secondary" size="sm" disabled={busy} onClick={onCancel}>
-            取消
-          </Button>
-          <Button variant="primary" size="sm" disabled={saveDisabled} onClick={() => void handleSave()}>
-            {busy ? "保存中…" : "保存过滤规则"}
-          </Button>
-        </div>
+      <div className="flex justify-end gap-2 border-t border-line-muted pt-4">
+        <Button variant="secondary" size="sm" disabled={busy} onClick={onCancel}>
+          取消
+        </Button>
+        <Button variant="primary" size="sm" disabled={saveDisabled} onClick={() => void handleSave()}>
+          {busy ? "保存中…" : "保存"}
+        </Button>
       </div>
     </div>
   );

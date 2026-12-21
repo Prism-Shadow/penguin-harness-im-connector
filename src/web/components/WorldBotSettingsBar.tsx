@@ -1,16 +1,29 @@
 /**
- * Bot Account Settings Bar & Fallback Inspector Card:
- * - Session granularity toggle (对话隔离粒度: per_channel vs per_account)
- * - Turn progress mode selector (任务过程反馈: reaction / live_edit / off)
- * - Connection transport strip & fallback bot inspector card
+ * Bot Account Settings Bar & Fallback Inspector:
+ * Uses Penguin native RuledSection + SettingsGroup + PrefRow + ChoiceGroup.
+ * Preserves exported helpers for test compatibility.
  */
 import { useState } from "react";
-import { Badge, Button, Notice, toastError, toastSuccess } from "@prismshadow/penguin-ui";
+import {
+  Button,
+  ChoiceGroup,
+  CollapsibleSection,
+  Dot,
+  EntityHeader,
+  Notice,
+  PrefRow,
+  RuledSection,
+  SettingsGroup,
+  TextAction,
+  toastError,
+  toastSuccess,
+} from "@prismshadow/penguin-ui";
 import {
   normalizeWorldTurnProgressMode,
   type WorldAccountRecord,
   type WorldBotInfo,
   type WorldDiagnosticResult,
+  type WorldGroupJoinPolicy,
   type WorldPlatform,
   type WorldSessionGranularity,
   type WorldTurnProgressMode,
@@ -19,7 +32,7 @@ import { updateAccountProgressMode, type CreateWorldAccountPayload } from "../ap
 import { friendlyWorldError, getTransportBadgeMeta, WORLD_PLATFORM_META } from "../api-meta";
 import { WorldDiagnosticCard } from "./WorldDiagnosticCard";
 
-/** Badge tone mapping for bot lifecycle state. */
+/** Tone mapping for bot lifecycle state. */
 export const BOT_TONE = {
   connected: "success",
   configured: "info",
@@ -94,122 +107,73 @@ export function resolveBotAccountName(
   );
 }
 
-const TURN_PROGRESS_MODE_OPTIONS: ReadonlyArray<{
-  value: WorldTurnProgressMode;
-  label: string;
-  shortLabel: string;
-  tone: "success" | "info" | "neutral";
-}> = [
-  {
-    value: "reaction",
-    label: "表情提示（👀 接单 → ✅ 完成）",
-    shortLabel: "表情提示",
-    tone: "success",
-  },
-  {
-    value: "live_edit",
-    label: "实时刷新进度与「停止」按钮（TG / Discord）",
-    shortLabel: "实时进度",
-    tone: "info",
-  },
-  {
-    value: "off",
-    label: "关闭过程提示（仅发最终回复）",
-    shortLabel: "已关闭",
-    tone: "neutral",
-  },
-];
-
-/** Selector strip for switching a bot account's turn progress indicator mode. */
-function BotTurnProgressRow({
-  mode,
-  disabled,
-  onChange,
-}: {
-  mode: WorldTurnProgressMode;
-  disabled: boolean;
-  onChange: (next: WorldTurnProgressMode) => void;
-}) {
-  const activeMeta =
-    TURN_PROGRESS_MODE_OPTIONS.find((o) => o.value === mode) ?? TURN_PROGRESS_MODE_OPTIONS[0]!;
-  return (
-    <div className="space-y-1.5 rounded-lg border border-line/70 bg-surface-subtle/40 px-2.5 py-2 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <span className="font-medium text-fg-subtle">任务过程反馈</span>
-        <Badge tone={activeMeta.tone} size="sm">
-          {activeMeta.shortLabel}
-        </Badge>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {TURN_PROGRESS_MODE_OPTIONS.map((opt) => {
-          const active = opt.value === mode;
-          return (
-            <Button
-              key={opt.value}
-              variant={active ? "primary" : "secondary"}
-              size="sm"
-              aria-pressed={active}
-              disabled={disabled}
-              onClick={() => onChange(opt.value)}
-            >
-              {opt.label}
-            </Button>
-          );
-        })}
-      </div>
-    </div>
+function resolveBotGroupJoinPolicy(
+  bot: WorldBotInfo,
+  accounts: readonly WorldAccountRecord[],
+): WorldGroupJoinPolicy {
+  const acc = accounts.find(
+    (a) =>
+      (bot.accountName && a.name === bot.accountName) ||
+      (a.platform === bot.platform && a.botId === bot.botId),
   );
+  const policy = acc?.groupJoinPolicy ?? bot.groupJoinPolicy;
+  if (policy === "auto_session" || policy === "discover_only") return policy;
+  return (acc?.autoSession ?? bot.autoSession) ? "auto_session" : "discover_only";
 }
 
-function BotGranularityRow({
-  granularity,
-  accountSessionId,
-  busy,
-  onChange,
-  onOpenSession,
-}: {
-  granularity: WorldSessionGranularity;
-  accountSessionId?: string;
-  busy: boolean;
-  onChange: (next: WorldSessionGranularity) => void;
-  onOpenSession?: (sessionId: string) => void;
-}) {
-  return (
-    <div className="space-y-1.5 rounded-lg border border-line/70 bg-surface-subtle/40 px-2.5 py-2 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-medium text-fg-subtle">对话隔离粒度</span>
-          <Badge tone={granularity === "per_account" ? "info" : "neutral"} size="sm">
-            {granularity === "per_account" ? "🧭 整号单会话 · 原路回发" : "🔒 按群独立会话"}
-          </Badge>
-        </div>
-        {granularity === "per_account" && accountSessionId && onOpenSession && (
-          <Button variant="secondary" size="sm" onClick={() => onOpenSession(accountSessionId)}>
-            打开整号共用对话 →
-          </Button>
-        )}
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Button
-          variant={granularity === "per_channel" ? "primary" : "secondary"}
-          size="sm"
-          disabled={busy || granularity === "per_channel"}
-          onClick={() => onChange("per_channel")}
-        >
-          🔒 按群独立会话
-        </Button>
-        <Button
-          variant={granularity === "per_account" ? "primary" : "secondary"}
-          size="sm"
-          disabled={busy || granularity === "per_account"}
-          onClick={() => onChange("per_account")}
-        >
-          🧭 整号单会话 · 原路回发
-        </Button>
-      </div>
-    </div>
+function buildAccountUpdatePayload(
+  bot: WorldBotInfo,
+  accounts: readonly WorldAccountRecord[],
+  patch: {
+    sessionGranularity?: WorldSessionGranularity;
+    groupJoinPolicy?: WorldGroupJoinPolicy;
+    autoSession?: boolean;
+  },
+): CreateWorldAccountPayload {
+  const acc = accounts.find(
+    (a) =>
+      (bot.accountName && a.name === bot.accountName) ||
+      (a.platform === bot.platform && a.botId === bot.botId),
   );
+  const granularity = patch.sessionGranularity ?? resolveBotGranularity(bot, accounts);
+  const joinPolicy = patch.groupJoinPolicy ?? resolveBotGroupJoinPolicy(bot, accounts);
+  const autoSession = patch.autoSession ?? joinPolicy === "auto_session";
+  return {
+    ...(acc?.name ? { name: acc.name } : bot.accountName ? { name: bot.accountName } : {}),
+    platform: bot.platform,
+    botId: bot.botId,
+    botLabel: acc?.botLabel ?? bot.label,
+    agentId: acc?.agentId ?? bot.agentId ?? "default_agent",
+    autoSession,
+    sessionGranularity: granularity,
+    groupJoinPolicy: joinPolicy,
+    defaultOn: acc?.defaultOn ?? "mention",
+    defaultBack: acc?.defaultBack ?? (bot.platform === "qq" ? "reply" : "send"),
+    retainHistory: acc?.retainHistory ?? false,
+    enabled: acc?.enabled ?? true,
+    config: {
+      ...(acc?.config ?? {}),
+      sessionGranularity: granularity,
+      groupJoinPolicy: joinPolicy,
+    },
+  };
 }
+
+const GRANULARITY_OPTIONS = [
+  { value: "per_channel", label: "按群独立" },
+  { value: "per_account", label: "整号共用" },
+] as const;
+
+const TURN_PROGRESS_OPTIONS = [
+  { value: "reaction", label: "表情" },
+  { value: "live_edit", label: "实时进度卡片（TG / Discord / 飞书）" },
+  { value: "off", label: "关闭" },
+] as const;
+
+const GROUP_JOIN_OPTIONS = [
+  { value: "discover_only", label: "静默发现" },
+  { value: "auto_session", label: "自动建会话" },
+] as const;
 
 export interface WorldBotSettingsBarProps {
   bot: WorldBotInfo;
@@ -236,95 +200,118 @@ export function WorldBotSettingsBar({
   const transport = getTransportBadgeMeta(bot);
   const granularity = resolveBotGranularity(bot, accounts);
   const turnProgress = resolveBotTurnProgressMode(bot, accounts);
+  const joinPolicy = resolveBotGroupJoinPolicy(bot, accounts);
   const accountName = resolveBotAccountName(bot, accounts);
 
-  const handleChangeBotGranularity = async (nextGranularity: WorldSessionGranularity) => {
-    if (!onUpdateAccount) return;
-    const acc = accounts.find(
-      (a) =>
-        (bot.accountName && a.name === bot.accountName) ||
-        (a.platform === bot.platform && a.botId === bot.botId),
-    );
-    const groupJoinPolicy = acc?.groupJoinPolicy ?? bot.groupJoinPolicy;
-    await onUpdateAccount({
-      ...(acc?.name ? { name: acc.name } : bot.accountName ? { name: bot.accountName } : {}),
-      platform: bot.platform,
-      botId: bot.botId,
-      botLabel: acc?.botLabel ?? bot.label,
-      agentId: acc?.agentId ?? bot.agentId ?? "default_agent",
-      autoSession: acc?.autoSession ?? bot.autoSession,
-      sessionGranularity: nextGranularity,
-      ...(groupJoinPolicy ? { groupJoinPolicy } : {}),
-      defaultOn: acc?.defaultOn ?? "mention",
-      defaultBack: acc?.defaultBack ?? (bot.platform === "qq" ? "reply" : "send"),
-      retainHistory: acc?.retainHistory ?? false,
-      enabled: acc?.enabled ?? true,
-      config: {
-        ...(acc?.config ?? {}),
-        sessionGranularity: nextGranularity,
-      },
-    });
+  const handleChangeGranularity = async (next: WorldSessionGranularity) => {
+    if (!onUpdateAccount || next === granularity) return;
+    await onUpdateAccount(buildAccountUpdatePayload(bot, accounts, { sessionGranularity: next }));
   };
 
-  const handleChangeTurnProgressMode = async (nextMode: WorldTurnProgressMode) => {
+  const handleChangeJoinPolicy = async (next: WorldGroupJoinPolicy) => {
+    if (!onUpdateAccount || next === joinPolicy) return;
+    await onUpdateAccount(
+      buildAccountUpdatePayload(bot, accounts, {
+        groupJoinPolicy: next,
+        autoSession: next === "auto_session",
+      }),
+    );
+  };
+
+  const handleChangeTurnProgress = async (nextMode: WorldTurnProgressMode) => {
     if (!accountName) {
-      toastError("请先在「添加机器人」保存该机器人账号，再调整任务过程反馈。");
+      toastError("请先保存该机器人账号，再调整过程反馈。");
       return;
     }
     if (nextMode === turnProgress) return;
     setSavingProgressBotKey(botKey);
     try {
       await updateAccountProgressMode(accountName, nextMode);
-      const chosen = TURN_PROGRESS_MODE_OPTIONS.find((o) => o.value === nextMode);
-      toastSuccess(`已切换任务过程反馈：${chosen?.label ?? nextMode}`);
+      const chosen = TURN_PROGRESS_OPTIONS.find((o) => o.value === nextMode);
+      toastSuccess(`已切换过程反馈：${chosen?.label ?? nextMode}`);
       await onRefresh();
     } catch (err) {
-      toastError(friendlyWorldError(err, "更新任务过程反馈失败，请稍后重试。"));
+      toastError(friendlyWorldError(err, "更新过程反馈失败，请稍后重试。"));
     } finally {
       setSavingProgressBotKey(null);
     }
   };
 
   return (
-    <div className="space-y-2">
-      {showTransportStrip && (
-        <div className="space-y-1 rounded-lg border border-line/70 bg-surface-subtle/40 px-2.5 py-2 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <span className="shrink-0 font-medium text-fg-subtle">连接通道</span>
-              <Badge tone={transport.tone} size="sm">
-                {transport.label}
-              </Badge>
-              {bot.transportState === "connected" && bot.identityLabel && (
-                <span className="truncate text-[11px] font-medium text-fg">
-                  {bot.identityLabel}
-                </span>
-              )}
-            </div>
-            <span className="shrink-0 text-[11px] text-fg-muted">{bot.label}</span>
-          </div>
-          {bot.transportState === "error" && bot.lastTransportError && (
-            <div className="break-words text-[11px] leading-relaxed text-red-700 dark:text-red-300">
-              {bot.lastTransportError}
-            </div>
-          )}
-        </div>
-      )}
-      {onUpdateAccount && (
-        <BotGranularityRow
-          granularity={granularity}
-          accountSessionId={bot.accountSessionId}
-          busy={busy}
-          onChange={(next) => void handleChangeBotGranularity(next)}
-          onOpenSession={onOpenSession}
-        />
-      )}
-      <BotTurnProgressRow
-        mode={turnProgress}
-        disabled={!accountName || busy || savingProgressBotKey === botKey}
-        onChange={(next) => void handleChangeTurnProgressMode(next)}
-      />
-    </div>
+    <RuledSection
+      title="机器人默认设置"
+      level={3}
+      info="作用于该机器人账号下的全部群聊与私聊。"
+      actions={
+        showTransportStrip ? (
+          <span className="flex items-center gap-1.5 text-xs text-fg-subtle">
+            <Dot tone={transport.tone} />
+            <span>{transport.label}</span>
+          </span>
+        ) : undefined
+      }
+    >
+      <SettingsGroup>
+        {onUpdateAccount && (
+          <PrefRow
+            label="对话隔离"
+            info="按群独立时每个群使用独立 AI 记忆；整号共用时所有群共用一个对话，回复自动原路回发到对应群。"
+            hint={
+              granularity === "per_account" && bot.accountSessionId && onOpenSession ? (
+                <TextAction onClick={() => onOpenSession(bot.accountSessionId!)}>
+                  打开共用对话
+                </TextAction>
+              ) : undefined
+            }
+            wrapControl
+          >
+            <ChoiceGroup
+              shape="chip"
+              size="sm"
+              aria-label="对话隔离"
+              value={granularity}
+              disabled={busy}
+              options={GRANULARITY_OPTIONS}
+              onChange={(v) => void handleChangeGranularity(v as WorldSessionGranularity)}
+            />
+          </PrefRow>
+        )}
+
+        <PrefRow
+          label="过程反馈"
+          info="任务运行期间的反馈形式：表情（👀 接单 → ✅ 完成）、实时进度卡片（Telegram / Discord / 飞书支持刷新与停止按钮）或关闭。"
+          wrapControl
+        >
+          <ChoiceGroup
+            shape="chip"
+            size="sm"
+            aria-label="过程反馈"
+            value={turnProgress}
+            disabled={!accountName || busy || savingProgressBotKey === botKey}
+            options={TURN_PROGRESS_OPTIONS}
+            onChange={(v) => void handleChangeTurnProgress(v as WorldTurnProgressMode)}
+          />
+        </PrefRow>
+
+        {onUpdateAccount && (
+          <PrefRow
+            label="进群默认"
+            info="机器人首次进入新群时的默认动作：静默发现仅记录列表等待绑定，自动建会话则直接创建独立对话。"
+            wrapControl
+          >
+            <ChoiceGroup
+              shape="chip"
+              size="sm"
+              aria-label="进群默认"
+              value={joinPolicy}
+              disabled={busy}
+              options={GROUP_JOIN_OPTIONS}
+              onChange={(v) => void handleChangeJoinPolicy(v as WorldGroupJoinPolicy)}
+            />
+          </PrefRow>
+        )}
+      </SettingsGroup>
+    </RuledSection>
   );
 }
 
@@ -351,30 +338,41 @@ export function WorldBotFallbackCard({
   onRefresh,
   onTestBot,
 }: WorldBotFallbackCardProps) {
-  const activeTransport = getTransportBadgeMeta(bot);
-  const activePlatformBadge = getPlatformBadgeMeta(bot.platform, bot.platformLabel);
+  const transport = getTransportBadgeMeta(bot);
+  const platform = getPlatformBadgeMeta(bot.platform, bot.platformLabel);
 
   return (
-    <div className="space-y-2.5 rounded-xl border border-line bg-surface p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <Badge tone={activePlatformBadge.tone} size="sm">
-            {activePlatformBadge.label}
-          </Badge>
-          <span className="truncate text-sm font-medium text-fg">{bot.label}</span>
-          {bot.transportState === "connected" && bot.identityLabel && (
-            <span className="truncate text-xs text-fg-muted">{bot.identityLabel}</span>
-          )}
-        </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-1">
-          <Badge tone={activeTransport.tone} size="sm">
-            {activeTransport.label}
-          </Badge>
-          <Badge tone={BOT_TONE[bot.state]} size="sm">
-            {bot.statusLabel}
-          </Badge>
-        </div>
-      </div>
+    <div className="space-y-5">
+      <EntityHeader
+        name={bot.label}
+        level={2}
+        meta={
+          <>
+            <Dot tone={transport.tone} pulse={bot.transportState === "reconnecting"} />
+            <span>
+              {platform.label} · {transport.label}
+              {bot.transportState === "connected" && bot.identityLabel
+                ? ` · ${bot.identityLabel}`
+                : ""}
+            </span>
+          </>
+        }
+        actions={
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={testing}
+            onClick={() => void onTestBot(bot)}
+          >
+            {testing ? "检测中…" : "测试连接"}
+          </Button>
+        }
+      />
+
+      {bot.transportState === "error" && bot.lastTransportError && (
+        <Notice tone="danger">{bot.lastTransportError}</Notice>
+      )}
+
       <WorldBotSettingsBar
         bot={bot}
         accounts={accounts}
@@ -384,19 +382,22 @@ export function WorldBotFallbackCard({
         onOpenSession={onOpenSession}
         onRefresh={onRefresh}
       />
-      {bot.transportState === "error" && bot.lastTransportError && (
-        <Notice tone="danger">{bot.lastTransportError}</Notice>
-      )}
-      <Notice tone="info">
-        把机器人拉进任意群聊发一句话，那个群就会自动出现在上方列表里，不用手填复杂的群 ID。
-      </Notice>
-      <WorldDiagnosticCard
-        botLabel={bot.label}
-        botStatusLabel={bot.statusLabel}
-        diagnostic={diagnostic}
-        testing={testing}
-        onRunTest={() => void onTestBot(bot)}
-      />
+
+      <CollapsibleSection
+        title="连接体检"
+        meta={diagnostic ? diagnostic.statusLabel : bot.statusLabel}
+        defaultOpen={Boolean(diagnostic)}
+      >
+        <div className="p-3">
+          <WorldDiagnosticCard
+            botLabel={bot.label}
+            botStatusLabel={bot.statusLabel}
+            diagnostic={diagnostic}
+            testing={testing}
+            onRunTest={() => void onTestBot(bot)}
+          />
+        </div>
+      </CollapsibleSection>
     </div>
   );
 }

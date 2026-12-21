@@ -1,15 +1,17 @@
 /**
  * Unified World Workspace Panel ("World 远程控制") — clean thin layout shell:
  * Delegates state, polling, and API handlers to `useWorldWorkspace` and composes
- * `WorldWorkspaceHeader`, `WorldTreeView`, `WorldBindingsView`, `WorldExplainPanel`,
- * `WorldSetupWizard`, and `WorldApprovalModal`.
+ * `WorldWorkspaceHeader`, `WorldOnboardingEmpty`, `WorldTreeView`, `WorldFiltersPanel`,
+ * `WorldExplainPanel`, `WorldBindingsView`, `WorldSetupWizard`, and `WorldApprovalModal`.
  */
-import { Badge, Button, Notice, Segmented, Skeleton } from "@prismshadow/penguin-ui";
+import { Button, Notice, Skeleton } from "@prismshadow/penguin-ui";
 import type { WorldApprovalRecord } from "../../shared/vocabulary.js";
 import { useWorldWorkspace, type WorldSubView } from "../hooks/use-world-workspace";
 import { WorldApprovalModal } from "./WorldApprovalModal";
 import { WorldBindingsView } from "./bindings/WorldBindingsView";
 import { WorldExplainPanel } from "./WorldExplainPanel";
+import { WorldFiltersPanel } from "./WorldFiltersPanel";
+import { WorldOnboardingEmpty } from "./WorldOnboardingEmpty";
 import { WorldSetupWizard } from "./wizard/WorldSetupWizard";
 import { WorldTreeView } from "./WorldTreeView";
 import { WorldWorkspaceHeader } from "./WorldWorkspaceHeader";
@@ -23,7 +25,7 @@ export interface WorldWorkspacePanelProps {
   onPendingApprovalsChange?: (count: number) => void;
 }
 
-/** Renders pending approval, first-owner claim, and interactive question alert banners. */
+/** Renders concise factual notices for pending approvals, owner claims, and open questions. */
 function WorkspaceAlertsStrip({
   subView,
   pendingApprovals,
@@ -44,18 +46,9 @@ function WorkspaceAlertsStrip({
       {pendingApprovals.length > 0 && (
         <Notice tone="attention">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span>
-                有 {pendingApprovals.length} 项敏感操作（跨群共享 / 重开对话 / 发送文件 / 合并 GitHub PR）正等待你点确认。
-              </span>
-              {pendingApprovals.some((a) => a.kind === "github_pr_merge") && (
-                <Badge tone="danger" size="sm">
-                  合并 GitHub PR
-                </Badge>
-              )}
-            </div>
+            <span>{pendingApprovals.length} 项待本机审批</span>
             <Button variant="primary" size="sm" onClick={onOpenApprovalModal}>
-              立即审核
+              查看审批
             </Button>
           </div>
         </Notice>
@@ -64,11 +57,9 @@ function WorkspaceAlertsStrip({
       {subView !== "tree" && pendingOwnersCount > 0 && (
         <Notice tone="attention">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              👋 收到 {pendingOwnersCount} 位用户的首次打招呼，正等待你确认设为本机可信主人并开启私聊。
-            </span>
-            <Button variant="primary" size="sm" onClick={onSwitchToTree}>
-              前往认主
+            <span>{pendingOwnersCount} 条待确认认主请求</span>
+            <Button variant="secondary" size="sm" onClick={onSwitchToTree}>
+              去处理
             </Button>
           </div>
         </Notice>
@@ -77,9 +68,9 @@ function WorkspaceAlertsStrip({
       {subView !== "tree" && pendingQuestionsCount > 0 && (
         <Notice tone="attention">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>❓ 有 {pendingQuestionsCount} 个待确认提问正等待你点选回答。</span>
-            <Button variant="primary" size="sm" onClick={onSwitchToTree}>
-              前往回答
+            <span>{pendingQuestionsCount} 个待回答提问</span>
+            <Button variant="secondary" size="sm" onClick={onSwitchToTree}>
+              去回答
             </Button>
           </div>
         </Notice>
@@ -88,7 +79,7 @@ function WorkspaceAlertsStrip({
   );
 }
 
-/** Renders the active World sub-view (Tree, Bindings, Explain, or Setup Wizard). */
+/** Renders the active World sub-view (Onboarding, Space Tree, Scripts, Explain, or Bindings). */
 function WorkspaceActiveSubView({
   ws,
   sessionId,
@@ -97,6 +88,20 @@ function WorkspaceActiveSubView({
   sessionId: string;
 }) {
   if (!ws.overview) return null;
+
+  if (
+    ws.subView === "tree" &&
+    ws.overview.bots.length === 0 &&
+    ws.overview.accounts.length === 0
+  ) {
+    return (
+      <WorldOnboardingEmpty
+        overview={ws.overview}
+        onStartScenario={(preset) => ws.openWizard(preset)}
+      />
+    );
+  }
+
   if (ws.subView === "tree") {
     return (
       <WorldTreeView
@@ -118,47 +123,56 @@ function WorkspaceActiveSubView({
         onSelectScopeKey={ws.setSelectedScopeKey}
         onOpenSession={ws.openSession}
         onRefresh={ws.refresh}
-        onOpenWizard={() => ws.setSubView("wizard")}
+        onOpenWizard={ws.openWizard}
+        onOpenFilterDrawer={ws.openFilterDrawer}
       />
     );
   }
-  if (ws.subView === "bindings") {
+
+  if (ws.subView === "scripts") {
     return (
-      <WorldBindingsView
+      <WorldFiltersPanel
         overview={ws.overview}
-        sessionId={sessionId}
-        availableSessions={ws.availableSessions}
-        agents={ws.agents}
-        defaultAgentId={ws.defaultAgentId}
+        filters={ws.overview.filters ?? []}
         busy={ws.busy}
-        onCreateBinding={ws.handleCreateBinding}
-        onPatchBinding={ws.handlePatchBinding}
-        onDeleteBinding={ws.handleDeleteBinding}
-        onCreateAccount={ws.handleCreateAccount}
-        onDeleteAccount={ws.handleDeleteAccount}
-        onSplitIndependent={ws.handleSplitIndependent}
-        onOpenSession={ws.openSession}
+        initialEditRuleName={ws.activeFilterName}
+        onConsumeInitialEdit={ws.clearActiveFilterName}
+        onUpsertFilter={ws.handleUpsertFilter}
+        onDeleteFilter={ws.handleDeleteFilter}
+        onRefresh={ws.refresh}
       />
     );
   }
+
   if (ws.subView === "explain") {
-    return <WorldExplainPanel overview={ws.overview} />;
+    return (
+      <WorldExplainPanel
+        overview={ws.overview}
+        onOpenFilterDrawer={ws.openFilterDrawer}
+      />
+    );
   }
+
   return (
-    <WorldSetupWizard
+    <WorldBindingsView
       overview={ws.overview}
       sessionId={sessionId}
+      availableSessions={ws.availableSessions}
       agents={ws.agents}
       defaultAgentId={ws.defaultAgentId}
       busy={ws.busy}
+      onCreateBinding={ws.handleCreateBinding}
+      onPatchBinding={ws.handlePatchBinding}
+      onDeleteBinding={ws.handleDeleteBinding}
       onCreateAccount={ws.handleCreateAccount}
-      onCreateInitialBinding={ws.handleCreateBinding}
-      onDone={() => ws.setSubView("tree")}
+      onDeleteAccount={ws.handleDeleteAccount}
+      onSplitIndependent={ws.handleSplitIndependent}
+      onOpenSession={ws.openSession}
     />
   );
 }
 
-/** Root dock panel shell for managing World bots, chat bindings, routing dry-runs, and approvals. */
+/** Root dock panel shell for managing World platforms, scripts, routing traces, and approvals. */
 export function WorldWorkspacePanel({
   sessionId,
   active,
@@ -179,77 +193,66 @@ export function WorldWorkspacePanel({
   const pendingQuestions = (ws.overview?.questions ?? []).filter((q) => q.status === "pending");
 
   return (
-    <div className="h-full min-h-0 flex-1 overflow-y-auto p-2.5">
-      <div className="space-y-2.5 pb-6">
-      <WorldWorkspaceHeader
-        overview={ws.overview}
-        selectedScopeKey={ws.selectedScopeKey}
-        guideDismissed={ws.guideDismissed}
-        onDismissGuide={ws.dismissGuide}
-        onToggleGuide={ws.toggleGuide}
-      />
+    <div className="h-full min-h-0 flex-1 overflow-y-auto p-3">
+      <div className="space-y-4 pb-6">
+        <WorldWorkspaceHeader
+          overview={ws.overview}
+          selectedScopeKey={ws.selectedScopeKey}
+          subView={ws.subView}
+          pendingApprovalCount={pendingApprovals.length}
+          onChangeSubView={ws.setSubView}
+          onOpenApprovals={() => ws.setApprovalOpen(true)}
+          onOpenWizard={() => ws.openWizard()}
+        />
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-[260px] flex-1 overflow-x-auto">
-          <Segmented<WorldSubView>
-            cols={4}
-            value={ws.subView}
-            onChange={ws.setSubView}
-            options={[
-              { value: "tree", label: "我的机器人与群", shortLabel: "机器人与群" },
-              { value: "bindings", label: "回复规则", shortLabel: "规则" },
-              { value: "explain", label: "模拟试跑", shortLabel: "试跑" },
-              { value: "wizard", label: "添加机器人", shortLabel: "添加" },
-            ]}
-          />
-        </div>
-        <Button
-          variant={pendingApprovals.length > 0 ? "primary" : "secondary"}
-          size="sm"
-          onClick={() => ws.setApprovalOpen(true)}
-        >
-          <span>本机审批</span>
-          {pendingApprovals.length > 0 && (
-            <Badge tone="attention" variant="solid" size="sm">
-              {pendingApprovals.length}
-            </Badge>
-          )}
-        </Button>
-      </div>
+        <WorkspaceAlertsStrip
+          subView={ws.subView}
+          pendingApprovals={pendingApprovals}
+          pendingOwnersCount={pendingOwners.length}
+          pendingQuestionsCount={pendingQuestions.length}
+          onOpenApprovalModal={() => ws.setApprovalOpen(true)}
+          onSwitchToTree={() => ws.setSubView("tree")}
+        />
 
-      <WorkspaceAlertsStrip
-        subView={ws.subView}
-        pendingApprovals={pendingApprovals}
-        pendingOwnersCount={pendingOwners.length}
-        pendingQuestionsCount={pendingQuestions.length}
-        onOpenApprovalModal={() => ws.setApprovalOpen(true)}
-        onSwitchToTree={() => ws.setSubView("tree")}
-      />
+        {ws.loadError && <Notice tone="danger">{ws.loadError}</Notice>}
 
-      {ws.loadError && <Notice tone="danger">{ws.loadError}</Notice>}
+        {ws.loading && ws.overview === null ? (
+          <div className="space-y-2">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-24 w-full" />
+          </div>
+        ) : (
+          <WorkspaceActiveSubView ws={ws} sessionId={sessionId} />
+        )}
 
-      {ws.loading && ws.overview === null ? (
-        <div className="space-y-2">
-          <Skeleton className="h-12 w-full" />
-          <Skeleton className="h-24 w-full" />
-        </div>
-      ) : (
-        <WorkspaceActiveSubView ws={ws} sessionId={sessionId} />
-      )}
+        <WorldSetupWizard
+          open={ws.wizardOpen}
+          onClose={ws.closeWizard}
+          overview={ws.overview ?? undefined}
+          sessionId={sessionId}
+          agents={ws.agents}
+          defaultAgentId={ws.defaultAgentId}
+          busy={ws.busy}
+          initialPlatform={ws.wizardPreset?.platform}
+          initialGranularity={ws.wizardPreset?.granularity}
+          onCreateAccount={ws.handleCreateAccount}
+          onCreateInitialBinding={ws.handleCreateBinding}
+          onDone={ws.closeWizard}
+        />
 
-      <WorldApprovalModal
-        open={ws.approvalOpen}
-        approvals={ws.overview?.approvals ?? []}
-        busyId={ws.resolvingApprovalId}
-        conflictBanner={ws.approvalConflict}
-        lastApprovedResult={ws.lastApprovedResult}
-        onDismissApprovedResult={() => ws.setLastApprovedResult(null)}
-        onOpenSession={ws.openSession}
-        onClearConflict={() => ws.setApprovalConflict(null)}
-        onRefresh={ws.refresh}
-        onClose={() => ws.setApprovalOpen(false)}
-        onResolve={ws.handleResolveApproval}
-      />
+        <WorldApprovalModal
+          open={ws.approvalOpen}
+          approvals={ws.overview?.approvals ?? []}
+          busyId={ws.resolvingApprovalId}
+          conflictBanner={ws.approvalConflict}
+          lastApprovedResult={ws.lastApprovedResult}
+          onDismissApprovedResult={() => ws.setLastApprovedResult(null)}
+          onOpenSession={ws.openSession}
+          onClearConflict={() => ws.setApprovalConflict(null)}
+          onRefresh={ws.refresh}
+          onClose={() => ws.setApprovalOpen(false)}
+          onResolve={ws.handleResolveApproval}
+        />
       </div>
     </div>
   );

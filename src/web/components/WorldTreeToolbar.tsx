@@ -1,17 +1,18 @@
 /**
- * Pure tree-derivation helpers and collapsible toolbar component for `WorldTreeView`.
+ * Pure tree-derivation helpers and minimal left-pane search toolbar for `WorldTreeView`.
  */
-import { Button } from "@prismshadow/penguin-ui";
+import { Button, SearchInput } from "@prismshadow/penguin-ui";
 import type {
   WorldBotInfo,
   WorldDeliveryRecord,
   WorldOverviewResponse,
+  WorldPlatform,
   WorldScopeNode,
+  WorldSessionGranularity,
 } from "../../shared/vocabulary.js";
-import { getGitHubResourceBadgeMeta, WORLD_PLATFORM_META } from "../api-meta";
+import { WORLD_PLATFORM_META } from "../api-meta";
 import type { BotTreeChatGroup } from "./BotTreeSection";
-import { getPlatformBadgeMeta } from "./WorldBotSettingsBar";
-import { formatGitHubScopeDisplay, formatScopeHeaderTitle } from "./scope-detail/scope-helpers";
+import { formatGitHubScopeDisplay } from "./scope-detail/scope-helpers";
 
 /** Groups delivery records by their canonical `scopeKey`. */
 export function buildDeliveriesByScope(
@@ -76,6 +77,41 @@ export function buildBotTree(
   });
 }
 
+/** Filters the bot tree by a case-insensitive search term across bot, chat, topic, or scopeKey. */
+export function filterBotTree(
+  tree: ReadonlyArray<{ bot: WorldBotInfo; chats: BotTreeChatGroup[] }>,
+  rawQuery: string,
+): Array<{ bot: WorldBotInfo; chats: BotTreeChatGroup[] }> {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return [...tree];
+  const matched: Array<{ bot: WorldBotInfo; chats: BotTreeChatGroup[] }> = [];
+  for (const entry of tree) {
+    const botMatches =
+      entry.bot.label.toLowerCase().includes(q) ||
+      entry.bot.platformLabel.toLowerCase().includes(q);
+    if (botMatches) {
+      matched.push(entry);
+      continue;
+    }
+    const filteredChats: BotTreeChatGroup[] = [];
+    for (const chat of entry.chats) {
+      const scopes = chat.scopes.filter(
+        (s) =>
+          s.chatLabel.toLowerCase().includes(q) ||
+          (s.topicLabel?.toLowerCase().includes(q) ?? false) ||
+          s.scopeKey.toLowerCase().includes(q),
+      );
+      if (scopes.length > 0) {
+        filteredChats.push({ ...chat, scopes });
+      }
+    }
+    if (filteredChats.length > 0) {
+      matched.push({ bot: entry.bot, chats: filteredChats });
+    }
+  }
+  return matched;
+}
+
 /** Resolves the currently active bot from the selected scope, selected bot key, or first bot. */
 export function resolveActiveBot(
   bots: readonly WorldBotInfo[],
@@ -94,83 +130,36 @@ export function resolveActiveBot(
   return bots[0] ?? null;
 }
 
-/** Props for `WorldTreeToolbar`. */
 export interface WorldTreeToolbarProps {
-  overview: WorldOverviewResponse;
-  treeCollapsed: boolean;
-  selectedScope: WorldScopeNode | null;
-  activeBotKey: string | null;
-  onSelectScopeKey: (scopeKey: string) => void;
-  onSelectBotKey: (botKey: string) => void;
-  onToggleCollapse: () => void;
-  onOpenWizard: () => void;
+  query?: string;
+  onQueryChange?: (next: string) => void;
+  onOpenWizard: (preset?: {
+    platform?: WorldPlatform;
+    granularity?: WorldSessionGranularity;
+  }) => void;
 }
 
-/** Top toolbar for toggling tree list collapse, quick scope/bot switching, and opening the wizard. */
+/** Minimal search & add-bot header bar for the left space tree column. */
 export function WorldTreeToolbar({
-  overview,
-  treeCollapsed,
-  selectedScope,
-  activeBotKey,
-  onSelectScopeKey,
-  onSelectBotKey,
-  onToggleCollapse,
+  query = "",
+  onQueryChange,
   onOpenWizard,
 }: WorldTreeToolbarProps) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line/80 bg-surface-subtle/40 px-2.5 py-1.5">
-      {treeCollapsed ? (
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <span className="shrink-0 text-[11px] font-medium text-fg-subtle">当前查看：</span>
-          {overview.scopes.length > 0 ? (
-            <select
-              aria-label="当前查看的群聊或私聊"
-              value={selectedScope?.scopeKey ?? ""}
-              onChange={(e) => onSelectScopeKey(e.target.value)}
-              className="h-7 min-w-[10rem] flex-1 rounded-control border border-line bg-surface px-2 text-xs text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-            >
-              {overview.scopes.map((s) => {
-                const ghBadge =
-                  s.platform === "github" ? getGitHubResourceBadgeMeta(s.scopeKey) : null;
-                return (
-                  <option key={s.scopeKey} value={s.scopeKey}>
-                    [{getPlatformBadgeMeta(s.platform, s.platformLabel).label}]{" "}
-                    {ghBadge ? `[${ghBadge.label}] ` : ""}
-                    {formatScopeHeaderTitle(s)}
-                    {s.discovered ? "（刚发现 · 待绑定）" : ""}
-                  </option>
-                );
-              })}
-            </select>
-          ) : (
-            <select
-              aria-label="当前查看的机器人"
-              value={activeBotKey ?? ""}
-              onChange={(e) => onSelectBotKey(e.target.value)}
-              className="h-7 min-w-[10rem] flex-1 rounded-control border border-line bg-surface px-2 text-xs text-fg"
-            >
-              {overview.bots.map((b) => (
-                <option key={`${b.platform}:${b.botId}`} value={`${b.platform}:${b.botId}`}>
-                  [{b.platformLabel}] {b.label}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-      ) : (
-        <span className="text-xs font-medium text-fg-subtle">
-          全部机器人与群（{overview.bots.length} 个机器人 · {overview.scopes.length} 个对话空间）
-        </span>
-      )}
-
-      <div className="flex items-center gap-1.5">
-        <Button variant="secondary" size="sm" onClick={onToggleCollapse}>
-          {treeCollapsed ? "展开全部机器人与群" : "收起列表，专心看详情"}
-        </Button>
-        <Button variant="secondary" size="sm" onClick={onOpenWizard}>
-          + 添加机器人
-        </Button>
-      </div>
+    <div className="flex items-center gap-1.5 border-b border-line p-2">
+      <SearchInput
+        variant="panel"
+        size="sm"
+        icon
+        value={query}
+        onChange={(next) => onQueryChange?.(next)}
+        placeholder="搜索群聊、私聊或仓库…"
+        aria-label="搜索空间"
+        className="min-w-0 flex-1"
+      />
+      <Button variant="secondary" size="sm" onClick={() => onOpenWizard()}>
+        + 添加
+      </Button>
     </div>
   );
 }

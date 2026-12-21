@@ -1,263 +1,105 @@
 /**
- * Dual-Direction Hook Filters Panel ("双向过滤脚本（被动收 / 发）"):
- * Renders "被动接收脚本（进 AI 前）" & "被动发送脚本（发出前）" subsections,
- * one-click "开启防连发合批 (4秒)", inline dry-run / revisions drawers, and `FilterRuleForm`.
+ * Scripts Workbench (`WorldFiltersPanel`):
+ * - Penguin native `RuledSection` + `Table` (`名称` | `方向` | `作用范围` | `状态` | `操作`)
+ * - Right-side `Drawer` for creating rules (`FilterRuleForm`) and inspecting/editing/diffing/dry-running (`FilterRevisionsDrawer`)
+ * - One-click preset strip (30% 抽样 / 3 秒连发合批 / 密钥脱敏 / 草稿拦截)
  */
-import { useMemo, useState } from "react";
-import { Badge, Button, toastError, toastSuccess } from "@prismshadow/penguin-ui";
+import { useEffect, useMemo, useState } from "react";
+import {
+  Button,
+  ConfirmModal,
+  Dot,
+  Drawer,
+  EmptyState,
+  ListRow,
+  RuledSection,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeaderCell,
+  TableRow,
+  TextAction,
+  toastError,
+  toastSuccess,
+} from "@prismshadow/penguin-ui";
 import {
   normalizeWorldHookFilterDirection,
+  type WorldActivityEntry,
   type WorldBindingRecord,
   type WorldHookFilterRule,
+  type WorldOverviewResponse,
+  type WorldScopeNode,
 } from "../../shared/vocabulary.js";
 import {
+  createWorldFilterFromPreset,
   deleteWorldFilter,
+  listWorldFilterPresets,
   upsertWorldFilter,
   type UpsertWorldFilterInput,
+  type WorldFilterPresetItem,
 } from "../api";
 import { friendlyWorldError } from "../api-meta";
-import { FilterDryRunPanel, FilterRevisionsDrawer } from "./FilterRevisionsDrawer";
+import {
+  DEFAULT_WORLD_FILTER_PRESETS,
+  isRuleTripped,
+  resolveEffectiveFilterPresets,
+  resolveRuleStatus,
+} from "./filter-preset-meta";
+import { FilterRevisionsDrawer, type FilterDrawerTab } from "./FilterRevisionsDrawer";
 import { FilterRuleForm } from "./FilterRuleForm";
-
-/** Formats a debounce rule's `windowMs` config into a compact Chinese badge label. */
-function formatDebounceWindowLabel(config?: Record<string, unknown>): string | null {
-  const ms = typeof config?.windowMs === "number" ? config.windowMs : undefined;
-  if (!ms || ms <= 0) return null;
-  if (ms >= 1000 && ms % 1000 === 0) return `${ms / 1000}秒合批`;
-  return `${ms}ms`;
-}
-
-/** Formats command and optional args preview for a command filter rule. */
-function formatCommandPreview(rule: WorldHookFilterRule): string | null {
-  if (rule.kind !== "command" || typeof rule.config?.command !== "string") return null;
-  const args = Array.isArray(rule.config.args) ? rule.config.args.map(String) : [];
-  return [rule.config.command, ...args].join(" ").trim() || null;
-}
-
-/** Renders metadata badges and script/scope details for a single filter rule. */
-function FilterRuleMeta({ rule }: { rule: WorldHookFilterRule }) {
-  const direction = normalizeWorldHookFilterDirection(rule.direction);
-  const windowLabel = rule.kind === "debounce" ? formatDebounceWindowLabel(rule.config) : null;
-  const isFailClosed = rule.onError !== "dispatch" && rule.onError !== "send";
-  const commandPreview = formatCommandPreview(rule);
-  const timeoutMs =
-    rule.kind === "command" && typeof rule.config?.timeoutMs === "number"
-      ? rule.config.timeoutMs
-      : null;
-
-  return (
-    <div className="min-w-0 flex-1 space-y-1">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Badge tone={direction === "outbound" ? "attention" : "info"} size="sm">
-          {direction === "outbound" ? "被动发送" : "被动接收"}
-        </Badge>
-        <span className="font-medium text-fg">{rule.name}</span>
-        <Badge tone={rule.kind === "debounce" ? "info" : "neutral"} size="sm">
-          {rule.kind === "debounce" ? "连发防抖" : "自定义脚本"}
-        </Badge>
-        {windowLabel && (
-          <Badge tone="neutral" size="sm">
-            {windowLabel}
-          </Badge>
-        )}
-        <Badge tone={rule.bindingName ? "info" : "neutral"} size="sm">
-          {rule.bindingName ? `绑定专属：${rule.bindingName}` : `空间/通配：${rule.scopeKey}`}
-        </Badge>
-        {isFailClosed ? (
-          <Badge tone="success" size="sm">
-            异常默认拦截
-          </Badge>
-        ) : (
-          <Badge tone="attention" size="sm">
-            {rule.onError === "send" ? "异常仍发出" : "异常仍放行"}
-          </Badge>
-        )}
-        <Badge tone={rule.enabled ? "success" : "neutral"} size="sm">
-          {rule.enabled ? "已启用" : "已暂停"}
-        </Badge>
-      </div>
-      {(commandPreview || rule.bindingName) && (
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-fg-muted">
-          {commandPreview && (
-            <span className="truncate font-mono">
-              脚本：{commandPreview}
-              {timeoutMs ? ` (${timeoutMs}ms)` : ""}
-            </span>
-          )}
-          {rule.bindingName && <span className="truncate font-mono">作用范围：{rule.scopeKey}</span>}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Renders a single passive inbound or outbound filter rule row with actions and drawers. */
-function FilterRuleRow({
-  rule,
-  defaultScopeKey,
-  disabled,
-  dryRunOpen,
-  revisionsOpen,
-  onToggleDryRun,
-  onToggleRevisions,
-  onDelete,
-  onRefresh,
-}: {
-  rule: WorldHookFilterRule;
-  defaultScopeKey?: string;
-  disabled: boolean;
-  dryRunOpen: boolean;
-  revisionsOpen: boolean;
-  onToggleDryRun: (name: string) => void;
-  onToggleRevisions: (name: string) => void;
-  onDelete: (name: string) => void;
-  onRefresh: () => Promise<void>;
-}) {
-  const isCommand = rule.kind === "command";
-  return (
-    <div className="rounded-lg border border-line/70 bg-surface px-2.5 py-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <FilterRuleMeta rule={rule} />
-        <div className="flex flex-wrap items-center gap-1.5">
-          {isCommand && (
-            <>
-              <Button
-                variant={dryRunOpen ? "primary" : "secondary"}
-                size="sm"
-                disabled={disabled}
-                onClick={() => onToggleDryRun(rule.name)}
-              >
-                试跑
-              </Button>
-              <Button
-                variant={revisionsOpen ? "primary" : "secondary"}
-                size="sm"
-                disabled={disabled}
-                onClick={() => onToggleRevisions(rule.name)}
-              >
-                版本/回滚
-              </Button>
-            </>
-          )}
-          <Button variant="secondary" size="sm" disabled={disabled} onClick={() => onDelete(rule.name)}>
-            移除
-          </Button>
-        </div>
-      </div>
-
-      {isCommand && dryRunOpen && (
-        <FilterDryRunPanel
-          rule={rule}
-          defaultScopeKey={defaultScopeKey}
-          onClose={() => onToggleDryRun(rule.name)}
-        />
-      )}
-
-      {isCommand && revisionsOpen && (
-        <FilterRevisionsDrawer
-          ruleName={rule.name}
-          onRestored={onRefresh}
-          onClose={() => onToggleRevisions(rule.name)}
-        />
-      )}
-    </div>
-  );
-}
-
-/** Renders one directional subsection (inbound or outbound) with empty-state guidance. */
-function FilterDirectionSubsection({
-  title,
-  description,
-  emptyHint,
-  badgeTone,
-  rules,
-  defaultScopeKey,
-  disabled,
-  dryRunRuleName,
-  revisionsRuleName,
-  onToggleDryRun,
-  onToggleRevisions,
-  onDelete,
-  onRefresh,
-}: {
-  title: string;
-  description: string;
-  emptyHint: string;
-  badgeTone: "info" | "attention";
-  rules: readonly WorldHookFilterRule[];
-  defaultScopeKey?: string;
-  disabled: boolean;
-  dryRunRuleName: string | null;
-  revisionsRuleName: string | null;
-  onToggleDryRun: (name: string) => void;
-  onToggleRevisions: (name: string) => void;
-  onDelete: (name: string) => void;
-  onRefresh: () => Promise<void>;
-}) {
-  return (
-    <div className="space-y-1.5 rounded-lg border border-line/70 bg-surface/60 p-2">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="font-semibold text-fg">{title}</span>
-        {rules.length > 0 && (
-          <Badge tone={badgeTone} size="sm">
-            {rules.length} 条
-          </Badge>
-        )}
-      </div>
-      <div className="text-[11px] leading-relaxed text-fg-muted">{description}</div>
-      {rules.length > 0 ? (
-        <div className="space-y-1.5">
-          {rules.map((rule) => (
-            <FilterRuleRow
-              key={rule.name}
-              rule={rule}
-              defaultScopeKey={defaultScopeKey}
-              disabled={disabled}
-              dryRunOpen={dryRunRuleName === rule.name}
-              revisionsOpen={revisionsRuleName === rule.name}
-              onToggleDryRun={onToggleDryRun}
-              onToggleRevisions={onToggleRevisions}
-              onDelete={onDelete}
-              onRefresh={onRefresh}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="rounded-md border border-dashed border-line/70 px-2 py-1.5 text-[11px] text-fg-muted">
-          {emptyHint}
-        </div>
-      )}
-    </div>
-  );
-}
 
 /** Props for `WorldFiltersPanel`. */
 export interface WorldFiltersPanelProps {
   filters: readonly WorldHookFilterRule[];
-  bindings: readonly WorldBindingRecord[];
-  selectedScopeKey: string | null;
+  bindings?: readonly WorldBindingRecord[];
+  scopes?: readonly WorldScopeNode[];
+  selectedScopeKey?: string | null;
   busy: boolean;
   onUpsertFilter?: (input: UpsertWorldFilterInput) => Promise<void>;
   onDeleteFilter?: (name: string) => Promise<void>;
   onRefresh: () => Promise<void>;
+  initialEditRuleName?: string | null;
+  onConsumeInitialEdit?: () => void;
+  overview?: WorldOverviewResponse | null;
 }
 
-/** Manages filter save/delete mutations and inline dry-run / revisions drawer toggles. */
-function useWorldFiltersState(props: WorldFiltersPanelProps) {
-  const { onUpsertFilter, onDeleteFilter, onRefresh } = props;
+/** Manages mutations, preset loading, drawer state, and delete confirmation for `WorldFiltersPanel`. */
+function useWorldFiltersState(props: WorldFiltersPanelProps, effectiveScope: string) {
+  const { filters, onUpsertFilter, onDeleteFilter, onRefresh, initialEditRuleName, onConsumeInitialEdit } = props;
   const [filterBusy, setFilterBusy] = useState(false);
-  const [filterFormOpen, setFilterFormOpen] = useState(false);
-  const [dryRunRuleName, setDryRunRuleName] = useState<string | null>(null);
-  const [revisionsRuleName, setRevisionsRuleName] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [activeRuleName, setActiveRuleName] = useState<string | null>(null);
+  const [drawerTab, setDrawerTab] = useState<FilterDrawerTab>("source");
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [trippedMap, setTrippedMap] = useState<Record<string, boolean>>({});
+  const [presets, setPresets] = useState<readonly WorldFilterPresetItem[]>(DEFAULT_WORLD_FILTER_PRESETS);
+  const [creatingPresetId, setCreatingPresetId] = useState<string | null>(null);
 
-  const toggleDryRun = (name: string) => {
-    setDryRunRuleName((cur) => (cur === name ? null : name));
-    setRevisionsRuleName((cur) => (cur === name ? null : cur));
-  };
+  useEffect(() => {
+    let cancelled = false;
+    void listWorldFilterPresets()
+      .then((res) => {
+        if (!cancelled) setPresets(resolveEffectiveFilterPresets(res?.presets));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
-  const toggleRevisions = (name: string) => {
-    setRevisionsRuleName((cur) => (cur === name ? null : name));
-    setDryRunRuleName((cur) => (cur === name ? null : cur));
+  useEffect(() => {
+    if (!initialEditRuleName) return;
+    const match = filters.find((rule) => rule.name === initialEditRuleName);
+    if (!match) return;
+    setActiveRuleName(match.name);
+    setDrawerTab(match.kind === "command" ? "source" : "dryrun");
+    onConsumeInitialEdit?.();
+  }, [initialEditRuleName, filters, onConsumeInitialEdit]);
+
+  const openDrawer = (rule: WorldHookFilterRule, tab: FilterDrawerTab) => {
+    setActiveRuleName(rule.name);
+    setDrawerTab(tab);
   };
 
   const handleSaveRule = async (input: UpsertWorldFilterInput) => {
@@ -267,20 +109,12 @@ function useWorldFiltersState(props: WorldFiltersPanelProps) {
         await onUpsertFilter(input);
       } else {
         await upsertWorldFilter(input);
-        const msg =
-          input.kind === "debounce"
-            ? "已开启防连发合批 (4秒)"
-            : input.direction === "outbound"
-              ? `已保存被动发送脚本「${input.name}」`
-              : `已保存被动接收脚本「${input.name}」`;
-        toastSuccess(msg);
+        toastSuccess(`已保存「${input.name}」`);
         await onRefresh();
       }
-      setFilterFormOpen(false);
+      setCreateOpen(false);
     } catch (err) {
-      if (!onUpsertFilter) {
-        toastError(friendlyWorldError(err, "保存过滤规则失败，请稍后重试。"));
-      }
+      if (!onUpsertFilter) toastError(friendlyWorldError(err, "保存过滤脚本失败，请稍后重试。"));
     } finally {
       setFilterBusy(false);
     }
@@ -293,134 +127,291 @@ function useWorldFiltersState(props: WorldFiltersPanelProps) {
         await onDeleteFilter(name);
       } else {
         await deleteWorldFilter(name);
-        toastSuccess(`已移除过滤规则「${name}」`);
+        toastSuccess(`已删除「${name}」`);
         await onRefresh();
       }
+      if (activeRuleName === name) setActiveRuleName(null);
+      setDeleteTarget(null);
     } catch (err) {
-      if (!onDeleteFilter) {
-        toastError(friendlyWorldError(err, "移除过滤规则失败，请稍后重试。"));
-      }
+      if (!onDeleteFilter) toastError(friendlyWorldError(err, "删除过滤脚本失败，请稍后重试。"));
     } finally {
       setFilterBusy(false);
     }
   };
 
+  const handleCreatePreset = async (preset: WorldFilterPresetItem) => {
+    setCreatingPresetId(preset.id);
+    try {
+      const res = await createWorldFilterFromPreset({
+        presetId: preset.id,
+        scopeKey: effectiveScope,
+        enabled: true,
+      });
+      toastSuccess(`已创建「${preset.title}」`);
+      await onRefresh();
+      if (res.filter?.name) {
+        setActiveRuleName(res.filter.name);
+        setDrawerTab(res.filter.kind === "command" ? "source" : "dryrun");
+      }
+    } catch (err) {
+      toastError(friendlyWorldError(err, "创建模板失败，请稍后重试。"));
+    } finally {
+      setCreatingPresetId(null);
+    }
+  };
+
   return {
-    filterBusy,
-    filterFormOpen,
-    setFilterFormOpen,
-    dryRunRuleName,
-    revisionsRuleName,
-    toggleDryRun,
-    toggleRevisions,
-    handleSaveRule,
-    handleDeleteFilter,
+    filterBusy, createOpen, setCreateOpen, activeRuleName, setActiveRuleName, drawerTab,
+    deleteTarget, setDeleteTarget, trippedMap, setTrippedMap, presets, creatingPresetId,
+    openDrawer, handleSaveRule, handleDeleteFilter, handleCreatePreset,
   };
 }
 
-/** Panel listing passive inbound/outbound filter scripts with quick debounce enable and creation form. */
-export function WorldFiltersPanel(props: WorldFiltersPanelProps) {
-  const { filters, bindings, selectedScopeKey, busy, onRefresh } = props;
-  const st = useWorldFiltersState(props);
+/** Empty-state view with one-click preset `ListRow`s. */
+function EmptyFiltersBody({
+  presets,
+  disabled,
+  creatingPresetId,
+  onOpenCreate,
+  onCreatePreset,
+}: {
+  presets: readonly WorldFilterPresetItem[];
+  disabled: boolean;
+  creatingPresetId: string | null;
+  onOpenCreate: () => void;
+  onCreatePreset: (preset: WorldFilterPresetItem) => void;
+}) {
+  return (
+    <div className="space-y-6">
+      <EmptyState
+        title="还没有过滤脚本"
+        action={
+          <Button variant="primary" size="sm" disabled={disabled} onClick={onOpenCreate}>
+            + 新建
+          </Button>
+        }
+      />
 
-  const inboundHookFilters = useMemo(
-    () => filters.filter((rule) => normalizeWorldHookFilterDirection(rule.direction) === "inbound"),
-    [filters],
+      <RuledSection
+        title="常用模板"
+        level={3}
+        info="一键创建常用脚本或合批规则，创建后可在右侧抽屉直接编辑与试跑。"
+      >
+        <div className="divide-y divide-line-muted">
+          {presets.map((preset) => (
+            <ListRow
+              key={preset.id}
+              title={preset.title}
+              meta={preset.direction === "outbound" ? "出站" : "入站"}
+              onClick={() => {
+                if (!disabled && creatingPresetId === null) onCreatePreset(preset);
+              }}
+              trailing={
+                <TextAction
+                  busy={creatingPresetId === preset.id}
+                  disabled={disabled || creatingPresetId !== null}
+                  onClick={() => onCreatePreset(preset)}
+                >
+                  创建
+                </TextAction>
+              }
+            />
+          ))}
+        </div>
+      </RuledSection>
+    </div>
   );
-  const outboundHookFilters = useMemo(
-    () => filters.filter((rule) => normalizeWorldHookFilterDirection(rule.direction) === "outbound"),
-    [filters],
+}
+
+/** Penguin native `Table` of persisted filter scripts plus quiet quick-preset strip. */
+function FiltersTableBody({
+  filters,
+  presets,
+  trippedMap,
+  recentActivity,
+  disabled,
+  creatingPresetId,
+  onOpenDrawer,
+  onRequestDelete,
+  onCreatePreset,
+}: {
+  filters: readonly WorldHookFilterRule[];
+  presets: readonly WorldFilterPresetItem[];
+  trippedMap: Readonly<Record<string, boolean>>;
+  recentActivity: readonly WorldActivityEntry[];
+  disabled: boolean;
+  creatingPresetId: string | null;
+  onOpenDrawer: (rule: WorldHookFilterRule, tab: FilterDrawerTab) => void;
+  onRequestDelete: (name: string) => void;
+  onCreatePreset: (preset: WorldFilterPresetItem) => void;
+}) {
+  return (
+    <>
+      <Table size="sm" caption="过滤脚本列表">
+        <TableHead>
+          <TableHeaderCell>名称</TableHeaderCell>
+          <TableHeaderCell>方向</TableHeaderCell>
+          <TableHeaderCell>作用范围</TableHeaderCell>
+          <TableHeaderCell>状态</TableHeaderCell>
+          <TableHeaderCell align="right">操作</TableHeaderCell>
+        </TableHead>
+        <TableBody>
+          {filters.map((rule) => {
+            const direction = normalizeWorldHookFilterDirection(rule.direction);
+            const status = resolveRuleStatus(rule, isRuleTripped(rule, trippedMap, recentActivity));
+            return (
+              <TableRow key={rule.name}>
+                <TableCell nowrap>
+                  <span className="font-medium text-fg">{rule.name}</span>
+                </TableCell>
+                <TableCell nowrap>{direction === "outbound" ? "出站" : "入站"}</TableCell>
+                <TableCell>
+                  <span className="font-mono text-fg-subtle">{rule.bindingName || rule.scopeKey}</span>
+                </TableCell>
+                <TableCell nowrap>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Dot tone={status.tone} />
+                    <span>{status.label}</span>
+                  </span>
+                </TableCell>
+                <TableCell align="right" nowrap>
+                  <span className="inline-flex items-center gap-2">
+                    <TextAction
+                      disabled={disabled}
+                      onClick={() => onOpenDrawer(rule, rule.kind === "command" ? "source" : "dryrun")}
+                    >
+                      编辑
+                    </TextAction>
+                    <TextAction disabled={disabled} onClick={() => onOpenDrawer(rule, "dryrun")}>
+                      试跑
+                    </TextAction>
+                    <TextAction tone="danger" disabled={disabled} onClick={() => onRequestDelete(rule.name)}>
+                      删除
+                    </TextAction>
+                  </span>
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+
+      <RuledSection
+        title="快速模板"
+        level={3}
+        info="点击即可按当前作用范围一键创建对应脚本或合批规则。"
+        className="mt-5"
+      >
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          {presets.map((preset) => (
+            <TextAction
+              key={preset.id}
+              busy={creatingPresetId === preset.id}
+              disabled={disabled || creatingPresetId !== null}
+              onClick={() => onCreatePreset(preset)}
+            >
+              {preset.title}
+            </TextAction>
+          ))}
+        </div>
+      </RuledSection>
+    </>
   );
+}
+
+/** Scripts Workbench: Table + Right-Side Source/Diff/Dry-Run Drawer + Quick Presets. */
+export function WorldFiltersPanel(props: WorldFiltersPanelProps) {
+  const { filters, bindings, scopes, selectedScopeKey, busy, onRefresh, overview } = props;
+  const effectiveBindings = bindings ?? overview?.bindings ?? [];
+  const effectiveScope = selectedScopeKey || scopes?.[0]?.scopeKey || "*";
+  const recentActivity = overview?.recentActivity ?? [];
+  const st = useWorldFiltersState(props, effectiveScope);
   const controlsDisabled = busy || st.filterBusy;
 
-  return (
-    <div className="space-y-2.5 rounded-xl border border-line/80 bg-surface-subtle/40 p-2.5 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-semibold text-fg">双向过滤脚本（被动收 / 发）</span>
-          {filters.length > 0 && (
-            <Badge tone="info" size="sm">
-              {filters.length} 条规则
-            </Badge>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={controlsDisabled}
-            onClick={() =>
-              void st.handleSaveRule({
-                name: "default-debounce",
-                scopeKey: selectedScopeKey || "*",
-                kind: "debounce",
-                config: { windowMs: 4000 },
-              })
-            }
-          >
-            开启防连发合批 (4秒)
-          </Button>
-          <Button
-            variant={st.filterFormOpen ? "primary" : "secondary"}
-            size="sm"
-            aria-expanded={st.filterFormOpen}
-            disabled={controlsDisabled}
-            onClick={() => st.setFilterFormOpen((v) => !v)}
-          >
-            {st.filterFormOpen ? "收起表单" : "+ 新增过滤规则"}
-          </Button>
-        </div>
-      </div>
+  const activeRule = useMemo(
+    () => (st.activeRuleName ? (filters.find((r) => r.name === st.activeRuleName) ?? null) : null),
+    [filters, st.activeRuleName],
+  );
 
-      {st.filterFormOpen && (
+  return (
+    <div className="space-y-4">
+      <RuledSection
+        title="过滤脚本"
+        count={filters.length}
+        info="入站脚本在唤醒 AI 前决定放行/暂缓/丢弃；出站脚本在发回平台前脱敏或拦截。"
+        actions={
+          <Button variant="primary" size="sm" disabled={controlsDisabled} onClick={() => st.setCreateOpen(true)}>
+            + 新建
+          </Button>
+        }
+      >
+        {filters.length === 0 ? (
+          <EmptyFiltersBody
+            presets={st.presets}
+            disabled={controlsDisabled}
+            creatingPresetId={st.creatingPresetId}
+            onOpenCreate={() => st.setCreateOpen(true)}
+            onCreatePreset={(preset) => void st.handleCreatePreset(preset)}
+          />
+        ) : (
+          <FiltersTableBody
+            filters={filters}
+            presets={st.presets}
+            trippedMap={st.trippedMap}
+            recentActivity={recentActivity}
+            disabled={controlsDisabled}
+            creatingPresetId={st.creatingPresetId}
+            onOpenDrawer={st.openDrawer}
+            onRequestDelete={st.setDeleteTarget}
+            onCreatePreset={(preset) => void st.handleCreatePreset(preset)}
+          />
+        )}
+      </RuledSection>
+
+      <Drawer
+        open={st.createOpen}
+        side="right"
+        title="新建过滤脚本"
+        onClose={() => st.setCreateOpen(false)}
+        widthClass="max-w-lg"
+      >
         <FilterRuleForm
-          bindings={bindings}
-          defaultScopeKey={selectedScopeKey || "*"}
+          bindings={effectiveBindings}
+          defaultScopeKey={effectiveScope}
           busy={controlsDisabled}
           onSubmit={st.handleSaveRule}
-          onCancel={() => st.setFilterFormOpen(false)}
+          onCancel={() => st.setCreateOpen(false)}
           onRefresh={onRefresh}
         />
-      )}
+      </Drawer>
 
-      <FilterDirectionSubsection
-        title="被动接收脚本（进 AI 前）"
-        description="决定群消息是否唤醒 AI，可配防抖合批或自定义脚本（如 30% 概率触发）"
-        emptyHint="暂未配置被动接收脚本；需要把连发消息自动合并后再唤醒 AI，点上方「开启防连发合批 (4秒)」或「+ 新增过滤规则」。"
-        badgeTone="info"
-        rules={inboundHookFilters}
-        defaultScopeKey={selectedScopeKey ?? undefined}
-        disabled={controlsDisabled}
-        dryRunRuleName={st.dryRunRuleName}
-        revisionsRuleName={st.revisionsRuleName}
-        onToggleDryRun={st.toggleDryRun}
-        onToggleRevisions={st.toggleRevisions}
-        onDelete={(name) => void st.handleDeleteFilter(name)}
-        onRefresh={onRefresh}
+      <FilterRevisionsDrawer
+        open={Boolean(activeRule)}
+        rule={activeRule}
+        initialTab={st.drawerTab}
+        defaultScopeKey={effectiveScope}
+        overview={overview}
+        onRestored={onRefresh}
+        onClose={() => st.setActiveRuleName(null)}
+        onTrippedChange={(name, tripped) =>
+          st.setTrippedMap((prev) => (prev[name] === tripped ? prev : { ...prev, [name]: tripped }))
+        }
       />
 
-      <FilterDirectionSubsection
-        title="被动发送脚本（发出前）"
-        description="在自动回复发出前拦截或改写内容（如内网 IP 打码、屏蔽内部草稿；脚本异常默认安全拦截不发）"
-        emptyHint="暂未配置被动发送脚本；如需发出前脱敏或拦截草稿，点上方「+ 新增过滤规则」并选择「被动发送（发出前）」。"
-        badgeTone="attention"
-        rules={outboundHookFilters}
-        defaultScopeKey={selectedScopeKey ?? undefined}
-        disabled={controlsDisabled}
-        dryRunRuleName={st.dryRunRuleName}
-        revisionsRuleName={st.revisionsRuleName}
-        onToggleDryRun={st.toggleDryRun}
-        onToggleRevisions={st.toggleRevisions}
-        onDelete={(name) => void st.handleDeleteFilter(name)}
-        onRefresh={onRefresh}
-      />
-
-      <div className="text-[11px] leading-relaxed text-fg-muted">
-        提示：也可在终端执行{" "}
-        <code className="rounded bg-surface px-1 font-mono text-fg">penguin world filter set</code>
-        （支持 <code className="font-mono text-fg">--direction inbound|outbound</code> 与{" "}
-        <code className="font-mono text-fg">--binding</code>）挂载自定义过滤脚本。
-      </div>
+      <ConfirmModal
+        open={st.deleteTarget !== null}
+        title="删除过滤脚本"
+        onClose={() => st.setDeleteTarget(null)}
+        onConfirm={() => {
+          if (st.deleteTarget) void st.handleDeleteFilter(st.deleteTarget);
+        }}
+        confirmLabel="删除"
+        cancelLabel="取消"
+        tone="danger"
+        busy={controlsDisabled}
+      >
+        <p className="text-sm text-fg">确定删除过滤脚本「{st.deleteTarget}」？</p>
+      </ConfirmModal>
     </div>
   );
 }

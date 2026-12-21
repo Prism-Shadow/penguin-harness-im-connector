@@ -1,78 +1,111 @@
 /**
- * Inline dry-run tester (`FilterDryRunPanel`) and revision history / rollback drawer
- * (`FilterRevisionsDrawer`) for persisted `command` hook filter rules.
+ * Right-side `Drawer` workbench for a persisted World hook filter rule with 3 `Tabs`:
+ * 1. `源码编辑`: reads & saves `.mjs` script source with `node --check` syntax validation.
+ * 2. `版本对比`: compares any two local snapshots via `DiffViewer` + one-click rollback.
+ * 3. `真实消息试跑`: dry-runs against a recent real event or custom sample message.
  */
-import { useEffect, useState } from "react";
-import { Badge, Button, Input, Notice, toastError, toastSuccess } from "@prismshadow/penguin-ui";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Button, CopyButton, DiffViewer, Dot, Drawer, Input, KeyValue, KeyValueRow,
+  ListRow, Notice, PrefRow, RuledSection, Select, Switch, Tabs, TextAction,
+  Textarea, toastError, toastSuccess,
+} from "@prismshadow/penguin-ui";
 import {
   normalizeWorldHookFilterDirection,
-  type WorldFilterRevisionRecord,
-  type WorldFilterRevisionStatus,
-  type WorldFilterTestResult,
-  type WorldHookFilterRule,
+  type WorldActivityEntry, type WorldFilterRevisionRecord, type WorldFilterSourceRecord,
+  type WorldFilterTestResult, type WorldHookFilterRule, type WorldOverviewResponse,
 } from "../../shared/vocabulary.js";
 import {
-  listWorldFilterRevisions,
-  rollbackWorldFilterRevision,
-  testWorldFilter,
+  fetchWorldFilterSource, listWorldFilterRevisions, rollbackWorldFilterRevision,
+  saveWorldFilterSource, testWorldFilter,
 } from "../api-filters";
 import { friendlyWorldError } from "../api-meta";
+import {
+  decisionMeta, defaultSampleText, extractExactFilterError,
+  formatRevisionOption, REVISION_STATUS_META,
+} from "./filter-preset-meta";
 
-const REVISION_STATUS_META: Readonly<
-  Record<WorldFilterRevisionStatus, { label: string; tone: "success" | "neutral" | "danger" }>
-> = {
-  active: { label: "当前", tone: "success" },
-  history: { label: "历史", tone: "neutral" },
-  tripped: { label: "已熔断", tone: "danger" },
-};
-
-function defaultSampleText(direction: "inbound" | "outbound"): string {
-  return direction === "outbound"
-    ? "测试自动回复：内网节点 10.0.0.8 构建已完成，请查收。"
-    : "@机器人 帮我看一下今天群里的发布进度";
-}
-
-function decisionMeta(action: string): { label: string; tone: "success" | "attention" | "danger" } {
-  if (action === "dispatch") return { label: "放行进 AI (dispatch)", tone: "success" };
-  if (action === "send") return { label: "允许发出 (send)", tone: "success" };
-  if (action === "defer") return { label: "延迟合批 (defer)", tone: "attention" };
-  return { label: "拦截丢弃 (drop)", tone: "danger" };
-}
+export type FilterDrawerTab = "source" | "revisions" | "dryrun";
 
 /** Props for `FilterDryRunPanel`. */
 export interface FilterDryRunPanelProps {
   rule: WorldHookFilterRule;
   defaultScopeKey?: string;
+  recentActivity?: readonly WorldActivityEntry[];
   initialResult?: WorldFilterTestResult | null;
-  onClose: () => void;
+  onClose?: () => void;
 }
 
-/** Dry-runs a command filter rule with an editable sample message and renders inline diagnostics. */
+function DryRunResultView({ result }: { result: WorldFilterTestResult }) {
+  const dec = result.decision;
+  const meta = decisionMeta(dec.action);
+  const textOverride = "textOverride" in dec && typeof dec.textOverride === "string" ? dec.textOverride : null;
+  return (
+    <RuledSection title="试跑结果" level={3}>
+      <KeyValue size="xs">
+        <KeyValueRow label="结果">
+          <span className="inline-flex items-center gap-1.5">
+            <Dot tone={meta.tone} />
+            <span>{meta.label}</span>
+          </span>
+        </KeyValueRow>
+        <KeyValueRow label="耗时">{result.durationMs}ms</KeyValueRow>
+        {!result.ok && (
+          <KeyValueRow label="状态">
+            <span className="text-tone-danger-fg">执行异常</span>
+          </KeyValueRow>
+        )}
+        {textOverride !== null && <KeyValueRow label="改写正文" mono>{textOverride}</KeyValueRow>}
+        {dec.reason && <KeyValueRow label="原因">{dec.reason}</KeyValueRow>}
+        {result.detail && <KeyValueRow label="详情">{result.detail}</KeyValueRow>}
+        {result.stderr && (
+          <KeyValueRow label="stderr" mono>
+            <pre className="overflow-x-auto whitespace-pre-wrap text-tone-danger-fg">{result.stderr}</pre>
+          </KeyValueRow>
+        )}
+      </KeyValue>
+    </RuledSection>
+  );
+}
+
+/** Dry-runs a filter rule against a recent real event or custom sample message. */
 export function FilterDryRunPanel({
-  rule,
-  defaultScopeKey,
-  initialResult = null,
-  onClose,
+  rule, defaultScopeKey, recentActivity = [], initialResult = null,
 }: FilterDryRunPanelProps) {
   const direction = normalizeWorldHookFilterDirection(rule.direction);
+  const [selectedActivityId, setSelectedActivityId] = useState("");
+  const [eventId, setEventId] = useState("");
   const [sampleText, setSampleText] = useState(() => defaultSampleText(direction));
+  const [mentioned, setMentioned] = useState(true);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<WorldFilterTestResult | null>(initialResult);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const recentCandidates = useMemo(() => recentActivity.slice(0, 15), [recentActivity]);
+
+  const handleSelectActivity = (id: string) => {
+    setSelectedActivityId(id);
+    const found = id ? recentCandidates.find((entry) => entry.id === id) : undefined;
+    setEventId(found ? found.id : "");
+    if (found) setSampleText(found.detail?.trim() || found.summary);
+  };
 
   const handleRunTest = async () => {
     setRunning(true);
     setErrorText(null);
     try {
-      const scopeKey =
-        rule.scopeKey && rule.scopeKey !== "*" ? rule.scopeKey : defaultScopeKey || undefined;
+      const scopeKey = rule.scopeKey && rule.scopeKey !== "*" ? rule.scopeKey : defaultScopeKey || undefined;
+      const trimmedEventId = eventId.trim();
       const res = await testWorldFilter(rule.name, {
+        ...(trimmedEventId ? { eventId: trimmedEventId } : {}),
         ...(scopeKey ? { scopeKey } : {}),
-        sample: { text: sampleText.trim() || defaultSampleText(direction), mentioned: true },
+        sample: {
+          text: sampleText.trim() || defaultSampleText(direction),
+          ...(direction === "inbound" ? { mentioned } : {}),
+        },
       });
       setResult(res.result);
     } catch (err) {
-      const msg = friendlyWorldError(err, "脚本试跑失败，请检查脚本配置后重试。");
+      const msg = extractExactFilterError(err, "试跑失败，请检查脚本后重试。");
       setErrorText(msg);
       toastError(msg);
     } finally {
@@ -80,207 +113,333 @@ export function FilterDryRunPanel({
     }
   };
 
-  const dec = result?.decision;
-  const meta = dec ? decisionMeta(dec.action) : null;
-  const textOverride =
-    dec && "textOverride" in dec && typeof dec.textOverride === "string" ? dec.textOverride : null;
-
   return (
-    <div
-      data-testid={`filter-dry-run-${rule.name}`}
-      className="mt-1.5 space-y-2 rounded-lg border border-line/80 bg-surface-subtle/50 p-2.5 text-xs"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-semibold text-fg">试跑脚本：{rule.name}</span>
-          <Badge tone="neutral" size="sm">
-            仅本机模拟 · 不发真实群消息
-          </Badge>
-        </div>
-        <Button variant="ghost" size="sm" onClick={onClose}>
-          关闭
-        </Button>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="min-w-[200px] flex-1">
-          <Input
-            aria-label={`${rule.name} 试跑样例消息`}
-            value={sampleText}
-            disabled={running}
-            placeholder="输入一条模拟消息文本…"
-            onChange={(e) => setSampleText(e.target.value)}
-          />
-        </div>
-        <Button variant="primary" size="sm" disabled={running} onClick={() => void handleRunTest()}>
-          {running ? "试跑中…" : "立即试跑"}
-        </Button>
-      </div>
-
-      {errorText && <Notice tone="danger">{errorText}</Notice>}
-
-      {result && dec && meta && (
-        <div className="space-y-1.5 rounded-md border border-line/70 bg-surface p-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone={meta.tone} size="sm">
-              {meta.label}
-            </Badge>
-            <Badge tone="neutral" size="sm">
-              耗时 {result.durationMs}ms
-            </Badge>
-            {!result.ok && (
-              <Badge tone="danger" size="sm">
-                执行异常
-              </Badge>
-            )}
-          </div>
-          {textOverride !== null && (
-            <div className="text-fg">
-              <span className="font-medium text-fg-subtle">改写后内容：</span>
-              <span className="font-mono">{textOverride}</span>
-            </div>
-          )}
-          {dec.reason && (
-            <div className="text-fg-subtle">
-              <span className="font-medium">原因：</span>
-              {dec.reason}
-            </div>
-          )}
-          {result.detail && <div className="text-fg-muted">详情：{result.detail}</div>}
-          {result.stderr && (
-            <pre className="overflow-x-auto rounded bg-surface-subtle p-1.5 font-mono text-[10px] text-danger">
-              {result.stderr}
-            </pre>
-          )}
-        </div>
+    <div data-testid={`filter-dry-run-${rule.name}`} className="space-y-4">
+      {recentCandidates.length > 0 && (
+        <Select
+          label="最近事件" size="sm" value={selectedActivityId} disabled={running}
+          onChange={(e) => handleSelectActivity(e.target.value)}
+        >
+          <option value="">手动输入模拟消息</option>
+          {recentCandidates.map((entry) => (
+            <option key={entry.id} value={entry.id}>[{entry.kind}] {entry.summary}</option>
+          ))}
+        </Select>
       )}
+      <Input
+        label="事件 ID" size="sm" value={eventId} disabled={running} className="font-mono"
+        placeholder="可选，留空则按样例消息试跑"
+        onChange={(e) => { setEventId(e.target.value); setSelectedActivityId(""); }}
+      />
+      <Textarea
+        label="样例消息" rows={3} value={sampleText} disabled={running}
+        placeholder="输入模拟消息正文" onChange={(e) => setSampleText(e.target.value)}
+      />
+      {direction === "inbound" && (
+        <PrefRow label="被 @ 提及">
+          <Switch aria-label="被 @ 提及" checked={mentioned} disabled={running} onChange={setMentioned} />
+        </PrefRow>
+      )}
+      <div className="flex justify-end">
+        <Button variant="primary" size="sm" disabled={running} onClick={() => void handleRunTest()}>
+          {running ? "试跑中…" : "运行试跑"}
+        </Button>
+      </div>
+      {errorText && <Notice tone="danger">{errorText}</Notice>}
+      {result && <DryRunResultView result={result} />}
     </div>
   );
 }
 
-/** Props for `FilterRevisionsDrawer`. */
-export interface FilterRevisionsDrawerProps {
-  ruleName: string;
-  initialRevisions?: readonly WorldFilterRevisionRecord[];
-  onRestored: () => Promise<void>;
-  onClose: () => void;
-}
+/** Tab 1: local `.mjs` script source editor with `node --check` validation and snapshot save. */
+function FilterSourceTab({ rule, onSaved }: { rule: WorldHookFilterRule; onSaved: () => Promise<void> }) {
+  const [source, setSource] = useState<WorldFilterSourceRecord | null>(null);
+  const [code, setCode] = useState("");
+  const [note, setNote] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
-/** Inline revision history viewer with one-click rollback for a persisted command filter rule. */
-export function FilterRevisionsDrawer({
-  ruleName,
-  initialRevisions,
-  onRestored,
-  onClose,
-}: FilterRevisionsDrawerProps) {
-  const [revisions, setRevisions] = useState<WorldFilterRevisionRecord[]>(
-    initialRevisions ? [...initialRevisions] : [],
-  );
-  const [loading, setLoading] = useState(!initialRevisions);
-  const [rollingBackRev, setRollingBackRev] = useState<number | null>(null);
-  const [errorText, setErrorText] = useState<string | null>(null);
-
-  const loadRevisions = async () => {
+  useEffect(() => {
+    if (rule.kind !== "command") return;
+    let alive = true;
     setLoading(true);
-    setErrorText(null);
+    setLoadError(null);
+    void fetchWorldFilterSource(rule.name)
+      .then((res) => {
+        if (!alive) return;
+        setSource(res.source);
+        setCode(res.source.content);
+      })
+      .catch((err) => {
+        if (alive) setLoadError(extractExactFilterError(err, "读取脚本源码失败。"));
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => { alive = false; };
+  }, [rule.name, rule.kind]);
+
+  if (rule.kind !== "command") {
+    return <Notice tone="info">防抖合批为内置规则，无本地脚本文件。</Notice>;
+  }
+
+  const handleSave = async () => {
+    setSaving(true);
+    setSaveError(null);
     try {
-      const res = await listWorldFilterRevisions(ruleName, 20);
-      setRevisions(Array.isArray(res.revisions) ? res.revisions : []);
+      const res = await saveWorldFilterSource(rule.name, code, note.trim() || undefined);
+      setSource(res.source);
+      setNote("");
+      toastSuccess(`已保存并生成快照 v${res.source.revision.revision}`);
+      await onSaved();
     } catch (err) {
-      setErrorText(friendlyWorldError(err, "加载脚本历史版本失败，请稍后重试。"));
+      setSaveError(extractExactFilterError(err, "保存脚本失败。"));
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
   };
 
+  return (
+    <div className="space-y-4">
+      {loadError && <Notice tone="danger">{loadError}</Notice>}
+      {source && (
+        <KeyValue size="xs">
+          <KeyValueRow label="路径" mono>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="break-all">{source.scriptPath}</span>
+              <CopyButton text={source.scriptPath} label="复制路径" size="sm" />
+            </span>
+          </KeyValueRow>
+          <KeyValueRow label="版本" mono>
+            v{source.currentRevision} · sha256:{source.sha256.slice(0, 10)}
+          </KeyValueRow>
+        </KeyValue>
+      )}
+      <Textarea
+        label="脚本源码" mono rows={14} spellCheck={false} value={code} disabled={loading || saving}
+        info="保存前自动运行 node --check 语法校验，通过后原子写入并生成本地快照。"
+        onChange={(e) => setCode(e.target.value)}
+      />
+      {saveError && (
+        <Notice tone="danger">
+          <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-xs">{saveError}</pre>
+        </Notice>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-44 flex-1">
+          <Input
+            aria-label="变更说明" size="sm" value={note} disabled={loading || saving}
+            placeholder="变更说明（可选）" onChange={(e) => setNote(e.target.value)}
+          />
+        </div>
+        <Button variant="primary" size="sm" disabled={loading || saving || !source} onClick={() => void handleSave()}>
+          {saving ? "保存中…" : "保存并生成快照"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Tab 2: snapshot diff comparison via `DiffViewer` and one-click revision rollback. */
+function FilterRevisionsTab({
+  rule, revisions, loading, errorText, onReload, onRestored,
+}: {
+  rule: WorldHookFilterRule;
+  revisions: readonly WorldFilterRevisionRecord[];
+  loading: boolean;
+  errorText: string | null;
+  onReload: () => Promise<void>;
+  onRestored: () => Promise<void>;
+}) {
+  const [revANum, setRevANum] = useState("");
+  const [revBNum, setRevBNum] = useState("");
+  const [rollingBackRev, setRollingBackRev] = useState<number | null>(null);
+
   useEffect(() => {
-    if (initialRevisions) return;
-    void loadRevisions();
-  }, [ruleName]);
+    const latest = revisions[0];
+    const prev = revisions[1] ?? latest;
+    setRevANum(prev ? String(prev.revision) : "");
+    setRevBNum(latest ? String(latest.revision) : "");
+  }, [revisions]);
+
+  if (rule.kind !== "command") {
+    return <Notice tone="info">防抖合批为内置规则，无版本快照。</Notice>;
+  }
+
+  const revA = revisions.find((r) => String(r.revision) === revANum) ?? revisions[1] ?? revisions[0];
+  const revB = revisions.find((r) => String(r.revision) === revBNum) ?? revisions[0];
 
   const handleRollback = async (revision: number) => {
     setRollingBackRev(revision);
     try {
-      const res = await rollbackWorldFilterRevision(ruleName, revision);
+      const res = await rollbackWorldFilterRevision(rule.name, revision);
       if (!res.ok) {
-        toastError(res.detail || `回滚「${ruleName}」到 v${revision} 失败。`);
+        toastError(res.detail || `回滚到 v${revision} 失败。`);
         return;
       }
-      toastSuccess(`已将「${ruleName}」回滚到 v${res.restoredRevision ?? revision}`);
+      toastSuccess(`已回滚到 v${res.restoredRevision ?? revision}`);
       await onRestored();
-      await loadRevisions();
+      await onReload();
     } catch (err) {
-      toastError(friendlyWorldError(err, `回滚「${ruleName}」到 v${revision} 失败。`));
+      toastError(friendlyWorldError(err, `回滚到 v${revision} 失败。`));
     } finally {
       setRollingBackRev(null);
     }
   };
 
   return (
-    <div
-      data-testid={`filter-revisions-${ruleName}`}
-      className="mt-1.5 space-y-2 rounded-lg border border-line/80 bg-surface-subtle/50 p-2.5 text-xs"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-semibold text-fg">版本历史与回滚：{ruleName}</span>
-          <Badge tone="neutral" size="sm">
-            {revisions.length} 个版本
-          </Badge>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <Button variant="ghost" size="sm" disabled={loading} onClick={() => void loadRevisions()}>
-            {loading ? "加载中…" : "刷新"}
-          </Button>
-          <Button variant="ghost" size="sm" onClick={onClose}>
-            关闭
-          </Button>
-        </div>
-      </div>
-
+    <div data-testid={`filter-revisions-${rule.name}`} className="space-y-4">
       {errorText && <Notice tone="danger">{errorText}</Notice>}
-
-      {!loading && revisions.length === 0 ? (
-        <div className="rounded-md border border-dashed border-line/70 px-2.5 py-2 text-[11px] text-fg-muted">
-          暂无可回滚的历史快照。后续更新或保存脚本时会自动记录历史版本。
-        </div>
-      ) : (
-        <div className="space-y-1.5">
-          {revisions.map((rev) => {
-            const st = REVISION_STATUS_META[rev.status] ?? REVISION_STATUS_META.history;
-            const isCurrent = rev.status === "active";
-            const busyThis = rollingBackRev === rev.revision;
-            return (
-              <div
-                key={`${rev.ruleName}-v${rev.revision}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line/70 bg-surface px-2.5 py-1.5"
+      {revisions.length > 0 && revB && (
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 gap-3">
+            {[
+              { label: "对比版本 A", key: "a", value: revANum, onChange: setRevANum },
+              { label: "对比版本 B", key: "b", value: revBNum, onChange: setRevBNum },
+            ].map((picker) => (
+              <Select
+                key={picker.key} label={picker.label} size="sm" value={picker.value}
+                onChange={(e) => picker.onChange(e.target.value)}
               >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono font-semibold text-fg">v{rev.revision}</span>
-                    <Badge tone={st.tone} size="sm">
-                      {st.label}
-                    </Badge>
-                    <span className="font-mono text-[10px] text-fg-muted">
-                      sha256:{rev.contentSha256.slice(0, 10)}
-                    </span>
-                    <span className="text-[10px] text-fg-muted">{rev.createdAt}</span>
-                  </div>
-                  {rev.note && <div className="text-[11px] text-fg-subtle">{rev.note}</div>}
-                </div>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={isCurrent || rollingBackRev !== null}
-                  onClick={() => void handleRollback(rev.revision)}
-                >
-                  {busyThis ? "回滚中…" : "回滚到此版"}
-                </Button>
-              </div>
-            );
-          })}
+                {revisions.map((r) => (
+                  <option key={`${picker.key}-${r.revision}`} value={String(r.revision)}>
+                    {formatRevisionOption(r)}
+                  </option>
+                ))}
+              </Select>
+            ))}
+          </div>
+          <DiffViewer
+            before={revisions.length === 1 ? "" : (revA?.sourceCode ?? "")}
+            after={revB.sourceCode} language="javascript" mode="unified" label="脚本版本差异"
+          />
         </div>
       )}
+      <RuledSection
+        title="快照历史" count={revisions.length} level={3}
+        info="纯本地 SQLite 快照，无需 Git；脚本连续报错 3 次将自动熔断并回滚。"
+        actions={<TextAction busy={loading} onClick={() => void onReload()}>刷新</TextAction>}
+      >
+        {!loading && revisions.length === 0 ? (
+          <Notice tone="info">暂无历史快照，保存源码后将自动记录。</Notice>
+        ) : (
+          <div className="divide-y divide-line-muted">
+            {revisions.map((rev) => {
+              const st = REVISION_STATUS_META[rev.status] ?? REVISION_STATUS_META.history;
+              return (
+                <ListRow
+                  key={`${rev.ruleName}-v${rev.revision}`}
+                  leading={<Dot tone={st.tone} />}
+                  title={`v${rev.revision} · ${st.label}`}
+                  description={rev.note || undefined}
+                  meta={<span className="font-mono">sha256:{rev.contentSha256.slice(0, 10)}</span>}
+                  trailing={
+                    <TextAction
+                      busy={rollingBackRev === rev.revision}
+                      disabled={rev.status === "active" || rollingBackRev !== null}
+                      onClick={() => void handleRollback(rev.revision)}
+                    >
+                      回滚到此版本
+                    </TextAction>
+                  }
+                />
+              );
+            })}
+          </div>
+        )}
+      </RuledSection>
     </div>
+  );
+}
+
+/** Props for `FilterRevisionsDrawer`. */
+export interface FilterRevisionsDrawerProps {
+  open?: boolean;
+  rule?: WorldHookFilterRule | null;
+  ruleName?: string;
+  initialTab?: FilterDrawerTab;
+  initialRevisions?: readonly WorldFilterRevisionRecord[];
+  defaultScopeKey?: string;
+  overview?: WorldOverviewResponse | null;
+  onRestored: () => Promise<void>;
+  onClose: () => void;
+  onTrippedChange?: (ruleName: string, tripped: boolean) => void;
+}
+
+/** Right-side Drawer combining Source Editor, DiffViewer Revisions, and Real-Message Dry-Run. */
+export function FilterRevisionsDrawer({
+  open = true, rule, ruleName, initialTab, initialRevisions,
+  defaultScopeKey, overview, onRestored, onClose, onTrippedChange,
+}: FilterRevisionsDrawerProps) {
+  const effectiveRule = useMemo<WorldHookFilterRule | null>(() => {
+    if (rule) return rule;
+    if (!ruleName) return null;
+    return {
+      name: ruleName, scopeKey: defaultScopeKey || "*", direction: "inbound",
+      kind: "command", config: {}, enabled: true, createdAt: "", updatedAt: "",
+    };
+  }, [rule, ruleName, defaultScopeKey]);
+
+  const defaultTab: FilterDrawerTab =
+    initialTab ?? (effectiveRule?.kind === "debounce" ? "dryrun" : initialRevisions ? "revisions" : "source");
+  const [tab, setTab] = useState<FilterDrawerTab>(defaultTab);
+  const [revisions, setRevisions] = useState<WorldFilterRevisionRecord[]>(initialRevisions ? [...initialRevisions] : []);
+  const [loadingRevs, setLoadingRevs] = useState(!initialRevisions);
+  const [revsError, setRevsError] = useState<string | null>(null);
+  useEffect(() => { setTab(defaultTab); }, [open, effectiveRule?.name, defaultTab]);
+
+  const loadRevisions = useCallback(async () => {
+    if (!effectiveRule || effectiveRule.kind !== "command") {
+      setRevisions([]); setLoadingRevs(false); return;
+    }
+    setLoadingRevs(true); setRevsError(null);
+    try {
+      const res = await listWorldFilterRevisions(effectiveRule.name, 20);
+      const list = Array.isArray(res.revisions) ? res.revisions : [];
+      setRevisions(list);
+      onTrippedChange?.(effectiveRule.name, list[0]?.status === "tripped");
+    } catch (err) {
+      setRevsError(friendlyWorldError(err, "加载快照历史失败。"));
+    } finally {
+      setLoadingRevs(false);
+    }
+  }, [effectiveRule, onTrippedChange]);
+
+  useEffect(() => {
+    if (open && effectiveRule && !initialRevisions) void loadRevisions();
+  }, [open, effectiveRule, initialRevisions, loadRevisions]);
+  if (!effectiveRule) return null;
+
+  return (
+    <Drawer open={open} side="right" title={effectiveRule.name} onClose={onClose} widthClass="max-w-2xl">
+      <div className="px-4 pt-2">
+        <Tabs
+          items={[
+            { key: "source", label: "源码编辑" },
+            { key: "revisions", label: "版本对比" },
+            { key: "dryrun", label: "真实消息试跑" },
+          ]}
+          active={tab} onChange={setTab}
+        />
+      </div>
+      <div className="p-4">
+        {tab === "source" && (
+          <FilterSourceTab rule={effectiveRule} onSaved={async () => { await loadRevisions(); await onRestored(); }} />
+        )}
+        {tab === "revisions" && (
+          <FilterRevisionsTab
+            rule={effectiveRule} revisions={revisions} loading={loadingRevs}
+            errorText={revsError} onReload={loadRevisions} onRestored={onRestored}
+          />
+        )}
+        {tab === "dryrun" && (
+          <FilterDryRunPanel
+            rule={effectiveRule} defaultScopeKey={defaultScopeKey} recentActivity={overview?.recentActivity ?? []}
+          />
+        )}
+      </div>
+    </Drawer>
   );
 }

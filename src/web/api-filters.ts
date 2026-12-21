@@ -6,10 +6,16 @@ import { apiFetch } from "@prismshadow/penguin-web-plugin";
 import type {
   WorldFilterRevisionRecord,
   WorldFilterRevisionStatus,
+  WorldFilterSourceRecord,
   WorldFilterTestResult,
 } from "../shared/vocabulary.js";
 
-export type { WorldFilterRevisionRecord, WorldFilterRevisionStatus, WorldFilterTestResult };
+export type {
+  WorldFilterRevisionRecord,
+  WorldFilterRevisionStatus,
+  WorldFilterSourceRecord,
+  WorldFilterTestResult,
+};
 
 /** Request body for dry-running a persisted filter rule without side effects. */
 export interface TestWorldFilterPayload {
@@ -36,6 +42,18 @@ export interface RollbackWorldFilterResponse {
   ruleName: string;
   restoredRevision?: number;
   detail?: string;
+}
+
+/** Response envelope returned by `GET /api/world/filters/:name/source`. */
+export interface WorldFilterSourceResponse {
+  ok: boolean;
+  source: WorldFilterSourceRecord;
+}
+
+/** Response envelope returned by `PUT /api/world/filters/:name/source`. */
+export interface SaveWorldFilterSourceResponse {
+  ok: boolean;
+  source: WorldFilterSourceRecord & { revision: WorldFilterRevisionRecord };
 }
 
 /** Dry-runs a persisted filter rule against a sample payload without sending to any chat. */
@@ -81,6 +99,33 @@ export function rollbackWorldFilterRevision(
     {
       method: "POST",
       body: { revision },
+      server: null,
+    },
+  );
+}
+
+/** Reads the local UTF-8 script source of a persisted `command` hook filter rule. */
+export function fetchWorldFilterSource(name: string): Promise<WorldFilterSourceResponse> {
+  return apiFetch<WorldFilterSourceResponse>(
+    `/api/world/filters/${encodeURIComponent(name)}/source`,
+    { server: null },
+  );
+}
+
+/** Syntax-checks and atomically saves edited script source for a persisted `command` filter rule. */
+export function saveWorldFilterSource(
+  name: string,
+  content: string,
+  note?: string,
+): Promise<SaveWorldFilterSourceResponse> {
+  return apiFetch<SaveWorldFilterSourceResponse>(
+    `/api/world/filters/${encodeURIComponent(name)}/source`,
+    {
+      method: "PUT",
+      body: {
+        content,
+        ...(note ? { note } : {}),
+      },
       server: null,
     },
   );

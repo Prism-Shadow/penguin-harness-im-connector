@@ -1,11 +1,15 @@
 /**
  * Primary workspace state hook for `WorldWorkspacePanel`.
  * Coordinates periodic overview polling, host project/agent/session discovery,
- * guide banner persistence, approval state, and CRUD mutation handlers.
+ * setup wizard modal state, filter drawer deep-linking, approval state, and CRUD handlers.
  */
 import { useCallback, useEffect, useState } from "react";
 import { navigate } from "@prismshadow/penguin-web-plugin";
-import type { WorldOverviewResponse } from "../../shared/vocabulary.js";
+import type {
+  WorldOverviewResponse,
+  WorldPlatform,
+  WorldSessionGranularity,
+} from "../../shared/vocabulary.js";
 import {
   getWorldOverview,
   listHostAgents,
@@ -24,7 +28,13 @@ import {
 export { extractMergedSha, resolveGitHubMergePermissionHint };
 
 /** Top-level tab views supported by `WorldWorkspacePanel`. */
-export type WorldSubView = "tree" | "bindings" | "explain" | "wizard";
+export type WorldSubView = "tree" | "scripts" | "explain" | "bindings";
+
+/** Optional scenario preset passed when opening the setup wizard modal. */
+export interface WorldWizardPreset {
+  platform?: WorldPlatform;
+  granularity?: WorldSessionGranularity;
+}
 
 /** Input options for `useWorldWorkspace`. */
 export interface UseWorldWorkspaceOptions {
@@ -40,32 +50,43 @@ export interface UseWorldWorkspaceOptions {
   onPendingApprovalsChange?: (count: number) => void;
 }
 
-/**
- * Loads and polls `/api/world/overview`, resolves available host agents/sessions,
- * and returns state + mutation callbacks for the World workspace UI.
- */
-export function useWorldWorkspace({
-  sessionId,
-  active,
-  projectId: scopedProjectId,
-  agentId: scopedAgentId,
-  onPendingApprovalsChange,
-}: UseWorldWorkspaceOptions) {
-  const [subView, setSubView] = useState<WorldSubView>("tree");
+function useWorldWorkspaceNav() {
+  const [subView, setSubViewState] = useState<WorldSubView>("tree");
   const [selectedScopeKey, setSelectedScopeKey] = useState<string | null>(null);
-  const [overview, setOverview] = useState<WorldOverviewResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [guideDismissed, setGuideDismissed] = useState<boolean>(() => readGuideDismissed());
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardPreset, setWizardPreset] = useState<WorldWizardPreset | null>(null);
+  const [activeFilterName, setActiveFilterName] = useState<string | null>(null);
 
-  const [resolvedProjectId, setResolvedProjectId] = useState<string | undefined>(scopedProjectId);
-  const [agents, setAgents] = useState<Array<{ agentId: string; name?: string | null }>>([]);
-  const [availableSessions, setAvailableSessions] = useState<
-    Array<{ sessionId: string; title?: string | null }>
-  >([]);
+  const openWizard = useCallback((preset?: WorldWizardPreset) => {
+    setWizardPreset(preset ?? null);
+    setWizardOpen(true);
+  }, []);
 
-  const defaultAgentId = scopedAgentId || agents[0]?.agentId || "default_agent";
+  const closeWizard = useCallback(() => {
+    setWizardOpen(false);
+    setWizardPreset(null);
+  }, []);
+
+  const setSubView = useCallback(
+    (next: WorldSubView | "wizard") => {
+      if (next === "wizard") {
+        openWizard();
+        return;
+      }
+      setSubViewState(next);
+    },
+    [openWizard],
+  );
+
+  const openFilterDrawer = useCallback((name?: string) => {
+    setActiveFilterName(name ?? null);
+    setSubViewState("scripts");
+  }, []);
+
+  const clearActiveFilterName = useCallback(() => {
+    setActiveFilterName(null);
+  }, []);
 
   const openSession = useCallback((targetSessionId: string) => {
     if (!targetSessionId) return;
@@ -88,6 +109,51 @@ export function useWorldWorkspace({
       return next;
     });
   }, []);
+
+  return {
+    subView,
+    setSubView,
+    selectedScopeKey,
+    setSelectedScopeKey,
+    guideDismissed,
+    dismissGuide,
+    toggleGuide,
+    wizardOpen,
+    setWizardOpen,
+    wizardPreset,
+    openWizard,
+    closeWizard,
+    activeFilterName,
+    openFilterDrawer,
+    clearActiveFilterName,
+    openSession,
+  };
+}
+
+/**
+ * Loads and polls `/api/world/overview`, resolves available host agents/sessions,
+ * and returns state + mutation callbacks for the World workspace UI.
+ */
+export function useWorldWorkspace({
+  sessionId,
+  active,
+  projectId: scopedProjectId,
+  agentId: scopedAgentId,
+  onPendingApprovalsChange,
+}: UseWorldWorkspaceOptions) {
+  const nav = useWorldWorkspaceNav();
+  const [overview, setOverview] = useState<WorldOverviewResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const [resolvedProjectId, setResolvedProjectId] = useState<string | undefined>(scopedProjectId);
+  const [agents, setAgents] = useState<Array<{ agentId: string; name?: string | null }>>([]);
+  const [availableSessions, setAvailableSessions] = useState<
+    Array<{ sessionId: string; title?: string | null }>
+  >([]);
+
+  const defaultAgentId = scopedAgentId || agents[0]?.agentId || "default_agent";
 
   const refresh = useCallback(async () => {
     try {
@@ -156,21 +222,14 @@ export function useWorldWorkspace({
   });
 
   return {
-    subView,
-    setSubView,
-    selectedScopeKey,
-    setSelectedScopeKey,
+    ...nav,
     overview,
     loading,
     loadError,
     busy,
-    guideDismissed,
-    dismissGuide,
-    toggleGuide,
     agents,
     defaultAgentId,
     availableSessions,
-    openSession,
     refresh,
     ...approvals,
     ...mutations,
