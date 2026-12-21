@@ -20,6 +20,7 @@ import {
   listHostSessions,
   stopWorldScopeTurn,
 } from "../api";
+import { sendMessageToAiChat } from "../api-chat";
 import { friendlyWorldError } from "../api-meta";
 import { useWorldApprovals, useWorldMutations } from "./use-world-mutations";
 import {
@@ -30,6 +31,9 @@ import {
 } from "./workspace-helpers";
 
 export { extractMergedSha, resolveGitHubMergePermissionHint };
+
+/** Top-level workspace presentation mode (`simple` default vs `advanced` workbench). */
+export type WorldViewMode = "simple" | "advanced";
 
 /** Top-level tab views supported by `WorldWorkspacePanel`. */
 export type WorldSubView = "tree" | "scripts" | "explain" | "bindings";
@@ -55,12 +59,37 @@ export interface UseWorldWorkspaceOptions {
 }
 
 function useWorldWorkspaceNav() {
+  const [viewMode, setViewMode] = useState<WorldViewMode>("simple");
   const [subView, setSubViewState] = useState<WorldSubView>("tree");
   const [selectedScopeKey, setSelectedScopeKey] = useState<string | null>(null);
+  const [pendingDraft, setPendingDraft] = useState<{ text: string; seq: number } | null>(null);
   const [guideDismissed, setGuideDismissed] = useState<boolean>(() => readGuideDismissed());
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardPreset, setWizardPreset] = useState<WorldWizardPreset | null>(null);
   const [pendingDrawerFilterName, setPendingDrawerFilterName] = useState<string | null>(null);
+
+  const prefillChatDraft = useCallback((text: string) => {
+    setPendingDraft((prev) => ({ text, seq: prev ? prev.seq + 1 : 1 }));
+  }, []);
+
+  const clearPendingDraft = useCallback(() => {
+    setPendingDraft(null);
+  }, []);
+
+  const enterAdvancedView = useCallback(
+    (targetSubView?: WorldSubView, scopeKey?: string | null) => {
+      setPendingDraft(null);
+      setViewMode("advanced");
+      if (targetSubView) setSubViewState(targetSubView);
+      if (scopeKey !== undefined) setSelectedScopeKey(scopeKey);
+    },
+    [],
+  );
+
+  const exitAdvancedView = useCallback(() => {
+    setPendingDraft(null);
+    setViewMode("simple");
+  }, []);
 
   const openWizard = useCallback((preset?: WorldWizardPreset) => {
     setWizardPreset(preset ?? null);
@@ -86,6 +115,7 @@ function useWorldWorkspaceNav() {
   const openFilterDrawer = useCallback((filterName?: string) => {
     const normalized = filterName?.trim() || null;
     setPendingDrawerFilterName(normalized);
+    setViewMode("advanced");
     setSubViewState("scripts");
   }, []);
 
@@ -116,6 +146,12 @@ function useWorldWorkspaceNav() {
   }, []);
 
   return {
+    viewMode,
+    enterAdvancedView,
+    exitAdvancedView,
+    pendingDraft,
+    prefillChatDraft,
+    clearPendingDraft,
     subView,
     setSubView,
     selectedScopeKey,
@@ -134,6 +170,63 @@ function useWorldWorkspaceNav() {
     clearActiveFilterName,
     openSession,
   };
+}
+
+function useWorldChatActions({
+  sessionId,
+  resolvedProjectId,
+  defaultAgentId,
+  onNavigateSession,
+  onClearPendingDraft,
+}: {
+  sessionId: string;
+  resolvedProjectId?: string;
+  defaultAgentId: string;
+  onNavigateSession: (sessionId: string) => void;
+  onClearPendingDraft: () => void;
+}) {
+  const [chatSending, setChatSending] = useState(false);
+  const [lastChatSent, setLastChatSent] = useState<{ note: string; sessionId: string } | null>(
+    null,
+  );
+
+  const handleSendChatPrompt = useCallback(
+    async (rawText: string): Promise<boolean> => {
+      const text = rawText.trim();
+      if (!text) return false;
+      setChatSending(true);
+      try {
+        const res = await sendMessageToAiChat({
+          sessionId: sessionId || undefined,
+          text,
+          projectId: resolvedProjectId,
+          agentId: defaultAgentId,
+          onNavigateSession,
+        });
+        onClearPendingDraft();
+        setLastChatSent({
+          note: res.queued ? "已排队发给 AI" : "已发给当前对话",
+          sessionId: res.sessionId,
+        });
+        toastSuccess(
+          res.createdNewSession
+            ? "已新建对话并发送给 AI"
+            : res.queued
+              ? "已排队发送给 AI"
+              : "已发送给 AI",
+        );
+        return true;
+      } catch (err) {
+        toastError(friendlyWorldError(err, "发送给 AI 失败，请稍后重试。"));
+        return false;
+      } finally {
+        setChatSending(false);
+      }
+    },
+    [defaultAgentId, onClearPendingDraft, onNavigateSession, resolvedProjectId, sessionId],
+  );
+
+  return { chatSending, lastChatSent, handleSendChatPrompt };
 }
 
 function useWorldRuntimeActions(
@@ -271,6 +364,13 @@ export function useWorldWorkspace({
     refreshHostContext,
   });
   const runtimeActions = useWorldRuntimeActions(refresh, setBusy);
+  const chatActions = useWorldChatActions({
+    sessionId,
+    resolvedProjectId,
+    defaultAgentId,
+    onNavigateSession: nav.openSession,
+    onClearPendingDraft: nav.clearPendingDraft,
+  });
 
   const inboxOpen = approvals.approvalOpen;
   const openInbox = useCallback(() => {
@@ -295,6 +395,7 @@ export function useWorldWorkspace({
     closeInbox,
     approvalModalOpen: inboxOpen,
     ...runtimeActions,
+    ...chatActions,
     ...approvals,
     ...mutations,
   };

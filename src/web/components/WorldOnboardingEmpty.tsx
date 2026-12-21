@@ -1,13 +1,16 @@
 /**
- * First-run empty state for `WorldWorkspacePanel` when no bots or accounts exist.
- * Uses Penguin's ruled typography: `EmptyState`, `RuledSection`, `StepLine`, and borderless `ListRow`s.
+ * Chat-first onboarding empty state for `WorldWorkspacePanel` when no bots or accounts exist.
+ * Uses Penguin's ruled typography: `EmptyState`, `RuledSection`, `ListRow`, and `TextAction`.
  */
-import { Button, EmptyState, ListRow, RuledSection, StepLine, type StepLineStep } from "@prismshadow/penguin-ui";
+import { useEffect, useState } from "react";
+import { EmptyState, ListRow, RuledSection, TextAction } from "@prismshadow/penguin-ui";
 import type {
   WorldOverviewResponse,
   WorldPlatform,
   WorldSessionGranularity,
 } from "../../shared/vocabulary.js";
+import { WorldChatComposer } from "./WorldChatComposer";
+import { buildOnboardDraft, type OnboardScenarioKey } from "./WorldSimpleIntents";
 
 /** Preset passed when the user selects one of the onboarding scenarios. */
 export interface OnboardingScenarioPreset {
@@ -16,35 +19,30 @@ export interface OnboardingScenarioPreset {
 }
 
 interface ScenarioItem {
-  key: string;
+  scenarioKey: OnboardScenarioKey;
   title: string;
-  meta: string;
   preset: OnboardingScenarioPreset;
 }
 
 const ONBOARDING_SCENARIOS: readonly ScenarioItem[] = [
   {
-    key: "mobile-dm",
+    scenarioKey: "mobile-dm",
     title: "手机私聊随身助手",
-    meta: "Telegram · 飞书 · QQ",
     preset: { platform: "telegram" },
   },
   {
-    key: "work-group",
+    scenarioKey: "work-group",
     title: "工作群与话题协同",
-    meta: "飞书 · Discord · Telegram",
     preset: { platform: "feishu" },
   },
   {
-    key: "github-repo",
+    scenarioKey: "github-repo",
     title: "GitHub 仓库维护与 PR 审查",
-    meta: "Issue · PR · Worktree",
     preset: { platform: "github" },
   },
   {
-    key: "multi-group-digest",
+    scenarioKey: "multi-group-digest",
     title: "多群只读汇总播报",
-    meta: "游标拉取 · 定时播报",
     preset: { platform: "feishu", granularity: "per_account" },
   },
 ];
@@ -52,75 +50,87 @@ const ONBOARDING_SCENARIOS: readonly ScenarioItem[] = [
 /** Props for `WorldOnboardingEmpty`. */
 export interface WorldOnboardingEmptyProps {
   overview: WorldOverviewResponse;
+  chatSending?: boolean;
+  externalDraft?: { text: string; seq: number } | null;
+  lastSentNote?: string | null;
+  lastSentSessionId?: string | null;
+  onSendChat?: (text: string) => Promise<boolean>;
+  onOpenSession?: (sessionId: string) => void;
   onStartScenario: (preset?: OnboardingScenarioPreset) => void;
 }
 
-/** Derives factual onboarding step states from the current overview snapshot. */
-function buildOnboardingSteps(overview: WorldOverviewResponse): StepLineStep[] {
-  const hasPlatform = overview.bots.length > 0 || overview.accounts.length > 0;
-  const hasOwner = overview.bots.some((b) => (b.controllers?.length ?? 0) > 0);
-  const hasScope = overview.scopes.length > 0;
-
-  return [
-    {
-      key: "connect",
-      name: "接入一个平台",
-      state: hasPlatform ? "done" : "current",
-    },
-    {
-      key: "claim-owner",
-      name: "给机器人发第一句话认主",
-      state: hasOwner ? "done" : hasPlatform ? "current" : "pending",
-    },
-    {
-      key: "try-chat",
-      name: "在群或仓库里试聊",
-      state: hasScope ? "done" : hasOwner ? "current" : "pending",
-    },
-  ];
-}
-
-/** Empty workspace onboarding page guiding the user into the setup wizard. */
+/** Chat-first empty onboarding view guiding users to tell AI which platform to connect. */
 export function WorldOnboardingEmpty({
-  overview,
+  chatSending,
+  externalDraft,
+  lastSentNote,
+  lastSentSessionId,
+  onSendChat,
+  onOpenSession,
   onStartScenario,
 }: WorldOnboardingEmptyProps) {
-  const steps = buildOnboardingSteps(overview);
+  const [draft, setDraft] = useState("");
+  const [focusToken, setFocusToken] = useState(0);
+
+  useEffect(() => {
+    if (!externalDraft) return;
+    setDraft(externalDraft.text);
+    setFocusToken((prev) => prev + 1);
+  }, [externalDraft]);
+
+  const handlePickScenario = (item: ScenarioItem) => {
+    if (!onSendChat) {
+      onStartScenario(item.preset);
+      return;
+    }
+    setDraft(buildOnboardDraft(item.scenarioKey));
+    setFocusToken((prev) => prev + 1);
+  };
+
+  const handleSend = async (submittedText?: string): Promise<void> => {
+    const text = (submittedText ?? draft).trim();
+    if (!text || !onSendChat) return;
+    const ok = await onSendChat(text);
+    if (ok) setDraft("");
+  };
 
   return (
     <div className="space-y-6">
       <EmptyState
-        title="尚未接入平台"
-        action={
-          <Button variant="primary" size="sm" onClick={() => onStartScenario()}>
-            + 接入平台
-          </Button>
-        }
+        title="还没有接入任何平台"
+        description="选择下面的场景或直接告诉 AI 你想接哪个平台，AI 会在对话里一步步带你完成。"
       />
 
-      <RuledSection
-        title="开始使用"
-        info="接入外部账号后，首次私聊可在本机确认为可信主人，再按群聊或仓库开启对话。"
-      >
-        <StepLine variant="checklist" label="开始使用" steps={steps} />
+      <RuledSection title="跟 AI 说一声" level={2}>
+        <WorldChatComposer
+          draft={draft}
+          onDraftChange={setDraft}
+          focusToken={focusToken}
+          sending={chatSending}
+          placeholder="例如：帮我接入飞书机器人，我平时主要在手机私聊和项目群里用"
+          lastSentNote={lastSentNote}
+          lastSentSessionId={lastSentSessionId}
+          onOpenSession={onOpenSession}
+          onSend={handleSend}
+        />
       </RuledSection>
 
-      <RuledSection
-        title="选择使用场景"
-        count={ONBOARDING_SCENARIOS.length}
-        info="点击任一场景将按推荐平台与会话粒度预填接入向导。"
-      >
+      <RuledSection title="常见场景" count={ONBOARDING_SCENARIOS.length} level={2}>
         <div>
           {ONBOARDING_SCENARIOS.map((item) => (
             <ListRow
-              key={item.key}
+              key={item.scenarioKey}
               title={item.title}
-              meta={item.meta}
-              onClick={() => onStartScenario(item.preset)}
+              meta="填入"
+              onClick={() => handlePickScenario(item)}
             />
           ))}
         </div>
       </RuledSection>
+
+      <div className="pt-1 text-xs">
+        <TextAction onClick={() => onStartScenario()}>手动填写接入表单 →</TextAction>
+      </div>
     </div>
   );
 }

@@ -1,8 +1,9 @@
 /**
  * Unified World Workspace Panel ("World 远程控制") — full-height flex shell:
  * Delegates state, polling, and API handlers to `useWorldWorkspace` and composes
- * `WorldWorkspaceHeader`, `WorldOnboardingEmpty`, `WorldTreeView`, `WorldFiltersPanel`,
- * `WorldExplainPanel`, `WorldBindingsView`, `WorldSetupWizard`, and `WorldInboxDrawer`.
+ * `WorldWorkspaceHeader`, `WorldOnboardingEmpty`, `WorldSimpleView`, `WorldTreeView`,
+ * `WorldFiltersPanel`, `WorldExplainPanel`, `WorldBindingsView`, `WorldSetupWizard`,
+ * and `WorldInboxDrawer`.
  */
 import { Notice, Skeleton } from "@prismshadow/penguin-ui";
 import { useWorldWorkspace } from "../hooks/use-world-workspace";
@@ -12,6 +13,8 @@ import { WorldExplainPanel } from "./WorldExplainPanel";
 import { WorldFiltersPanel } from "./WorldFiltersPanel";
 import { WorldInboxDrawer } from "./WorldInboxDrawer";
 import { WorldOnboardingEmpty } from "./WorldOnboardingEmpty";
+import { buildOnboardDraft } from "./WorldSimpleIntents";
+import { WorldSimpleView } from "./WorldSimpleView";
 import { WorldSetupWizard } from "./wizard/WorldSetupWizard";
 import { WorldTreeView, type WorldTreeViewProps } from "./WorldTreeView";
 import { WorldWorkspaceHeader } from "./WorldWorkspaceHeader";
@@ -43,6 +46,12 @@ function WorkspaceActiveSubView({
     return (
       <WorldOnboardingEmpty
         overview={ws.overview}
+        chatSending={ws.chatSending}
+        externalDraft={ws.pendingDraft}
+        lastSentNote={ws.lastChatSent?.note ?? null}
+        lastSentSessionId={ws.lastChatSent?.sessionId ?? null}
+        onSendChat={ws.handleSendChatPrompt}
+        onOpenSession={ws.openSession}
         onStartScenario={(preset) => ws.openWizard(preset)}
       />
     );
@@ -56,6 +65,7 @@ function WorkspaceActiveSubView({
       currentSessionId: sessionId,
       availableSessions: ws.availableSessions,
       busy: ws.busy,
+      initialSelectedScopeKey: ws.selectedScopeKey,
       onBindSession: ws.handleCreateBinding,
       onPatchBinding: ws.handlePatchBinding,
       onCreateSessionAndBind: ws.handleCreateSessionAndBind,
@@ -119,6 +129,82 @@ function WorkspaceActiveSubView({
   );
 }
 
+/** Renders the main scrollable or full-height panel body for simple and advanced modes. */
+function WorkspaceBody({
+  ws,
+  sessionId,
+}: {
+  ws: ReturnType<typeof useWorldWorkspace>;
+  sessionId: string;
+}) {
+  if (ws.loading && ws.overview === null) {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="space-y-2">
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+      </div>
+    );
+  }
+
+  if (ws.overview === null) return null;
+
+  const isEmptyWorkspace = ws.overview.bots.length === 0 && ws.overview.accounts.length === 0;
+
+  if (ws.viewMode === "simple") {
+    if (isEmptyWorkspace) {
+      return (
+        <div className="min-h-0 flex-1 overflow-y-auto pb-6">
+          <WorldOnboardingEmpty
+            overview={ws.overview}
+            chatSending={ws.chatSending}
+            externalDraft={ws.pendingDraft}
+            lastSentNote={ws.lastChatSent?.note ?? null}
+            lastSentSessionId={ws.lastChatSent?.sessionId ?? null}
+            onSendChat={ws.handleSendChatPrompt}
+            onOpenSession={ws.openSession}
+            onStartScenario={(preset) => ws.openWizard(preset)}
+          />
+        </div>
+      );
+    }
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <WorldSimpleView
+          overview={ws.overview}
+          initialSelectedScopeKey={ws.selectedScopeKey}
+          busy={ws.busy}
+          chatSending={ws.chatSending}
+          externalDraft={ws.pendingDraft}
+          lastSentNote={ws.lastChatSent?.note ?? null}
+          lastSentSessionId={ws.lastChatSent?.sessionId ?? null}
+          onSendChat={ws.handleSendChatPrompt}
+          onPatchBinding={ws.handlePatchBinding}
+          onSelectScopeKey={ws.setSelectedScopeKey}
+          onOpenSession={ws.openSession}
+          onOpenAdvanced={ws.enterAdvancedView}
+          onRefresh={ws.refresh}
+        />
+      </div>
+    );
+  }
+
+  if (ws.subView === "tree" && !isEmptyWorkspace) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <WorkspaceActiveSubView ws={ws} sessionId={sessionId} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto pb-6">
+      <WorkspaceActiveSubView ws={ws} sessionId={sessionId} />
+    </div>
+  );
+}
+
 /** Root dock panel shell for managing World platforms, scripts, routing traces, and unified inbox. */
 export function WorldWorkspacePanel({
   sessionId,
@@ -136,10 +222,6 @@ export function WorldWorkspacePanel({
   });
 
   const { pendingCount: inboxPendingCount } = partitionInboxItems(ws.overview);
-  const isFullHeightTree =
-    ws.subView === "tree" &&
-    ws.overview !== null &&
-    (ws.overview.bots.length > 0 || ws.overview.accounts.length > 0);
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3 p-3">
@@ -147,10 +229,14 @@ export function WorldWorkspacePanel({
         overview={ws.overview}
         selectedScopeKey={ws.selectedScopeKey}
         subView={ws.subView}
+        viewMode={ws.viewMode}
         inboxPendingCount={inboxPendingCount}
         onChangeSubView={ws.setSubView}
         onOpenInbox={ws.openInbox}
         onOpenWizard={() => ws.openWizard()}
+        onEnterAdvanced={() => ws.enterAdvancedView()}
+        onExitAdvanced={ws.exitAdvancedView}
+        onStartChatOnboard={() => ws.prefillChatDraft(buildOnboardDraft("general"))}
       />
 
       {ws.loadError && (
@@ -159,22 +245,7 @@ export function WorldWorkspacePanel({
         </div>
       )}
 
-      {ws.loading && ws.overview === null ? (
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="space-y-2">
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-24 w-full" />
-          </div>
-        </div>
-      ) : isFullHeightTree ? (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <WorkspaceActiveSubView ws={ws} sessionId={sessionId} />
-        </div>
-      ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto pb-6">
-          <WorkspaceActiveSubView ws={ws} sessionId={sessionId} />
-        </div>
-      )}
+      <WorkspaceBody ws={ws} sessionId={sessionId} />
 
       <WorldSetupWizard
         open={ws.wizardOpen}

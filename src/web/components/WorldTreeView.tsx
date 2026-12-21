@@ -68,6 +68,7 @@ export interface WorldTreeViewProps {
   onDeleteFilter?: (name: string) => Promise<void>;
   onOpenFilterDrawer?: (filterName?: string) => void;
   onPrefillComposer?: (prompt: string) => void;
+  initialSelectedScopeKey?: string | null;
   onSelectScopeKey?: (scopeKey: string | null) => void;
   onOpenSession?: (sessionId: string) => void;
   onDeleteDiscoveredScope?: (scopeKey: string) => Promise<void>;
@@ -99,25 +100,10 @@ function useContainerNarrow(ref: React.RefObject<HTMLDivElement | null>): boolea
   return narrow;
 }
 
-function useWorldTreeState(
-  overview: WorldOverviewResponse,
-  onSelectScopeKey: ((scopeKey: string | null) => void) | undefined,
+function useWorldTreeActions(
   onDeleteDiscoveredScope: ((scopeKey: string) => Promise<void>) | undefined,
   onRefresh: () => Promise<void>,
 ) {
-  const [paneWidth, setPaneWidth] = useState(DEFAULT_PANE_WIDTH_PX);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [scopeFilter, setScopeFilter] = useState<WorldScopeFilter>("all");
-  const [mobileShowDetail, setMobileShowDetail] = useState(false);
-  const [expandedBots, setExpandedBots] = useState<Record<string, boolean>>({});
-  const [expandedChats, setExpandedChats] = useState<Record<string, boolean>>({});
-  const [inspectBotMode, setInspectBotMode] = useState(false);
-  const [selectedScopeKey, setSelectedScopeKey] = useState<string | null>(
-    overview.scopes[0]?.scopeKey ?? null,
-  );
-  const [selectedBotKey, setSelectedBotKey] = useState<string | null>(
-    overview.bots[0] ? `${overview.bots[0].platform}:${overview.bots[0].botId}` : null,
-  );
   const [testingBotKey, setTestingBotKey] = useState<string | null>(null);
   const [deletingScopeKey, setDeletingScopeKey] = useState<string | null>(null);
   const [localDiagnostics, setLocalDiagnostics] = useState<Record<string, WorldDiagnosticResult>>(
@@ -127,49 +113,6 @@ function useWorldTreeState(
   const [stopFeedback, setStopFeedback] = useState<{ scopeKey: string; summary: string } | null>(
     null,
   );
-
-  const selectedScope = useMemo(() => {
-    if (inspectBotMode) return null;
-    return overview.scopes.find((s) => s.scopeKey === selectedScopeKey) ?? overview.scopes[0] ?? null;
-  }, [inspectBotMode, overview.scopes, selectedScopeKey]);
-
-  useEffect(() => {
-    onSelectScopeKey?.(selectedScope?.scopeKey ?? null);
-  }, [onSelectScopeKey, selectedScope?.scopeKey]);
-
-  const activeBot = useMemo(
-    () => resolveActiveBot(overview.bots, selectedScope, selectedBotKey),
-    [overview.bots, selectedBotKey, selectedScope],
-  );
-  const activeBotKey = activeBot ? `${activeBot.platform}:${activeBot.botId}` : null;
-  const activeDiagnostic: WorldDiagnosticResult | null = activeBotKey
-    ? (localDiagnostics[activeBotKey] ??
-      overview.diagnosticsByBot?.[activeBotKey] ??
-      activeBot?.lastDiagnostic ??
-      null)
-    : null;
-
-  const deliveriesByScope = useMemo(
-    () => buildDeliveriesByScope(overview.deliveries ?? []),
-    [overview.deliveries],
-  );
-  const fullTree = useMemo(() => buildBotTree(overview), [overview]);
-  const filteredTree = useMemo(
-    () => filterBotTree(fullTree, searchQuery, scopeFilter),
-    [fullTree, searchQuery, scopeFilter],
-  );
-
-  const handleSelectScope = (scopeKey: string) => {
-    setInspectBotMode(false);
-    setSelectedScopeKey(scopeKey);
-    setMobileShowDetail(true);
-  };
-
-  const handleSelectBot = (botKey: string) => {
-    setSelectedBotKey(botKey);
-    setInspectBotMode(true);
-    setMobileShowDetail(true);
-  };
 
   const handleDeleteDiscoveredScope = async (scopeKey: string) => {
     setDeletingScopeKey(scopeKey);
@@ -227,6 +170,91 @@ function useWorldTreeState(
   };
 
   return {
+    testingBotKey,
+    deletingScopeKey,
+    localDiagnostics,
+    stoppingKey,
+    stopFeedback,
+    setStopFeedback,
+    handleDeleteDiscoveredScope,
+    handleTestBot,
+    handleStopTurn,
+  };
+}
+
+function useWorldTreeState(
+  overview: WorldOverviewResponse,
+  initialSelectedScopeKey: string | null | undefined,
+  onSelectScopeKey: ((scopeKey: string | null) => void) | undefined,
+  onDeleteDiscoveredScope: ((scopeKey: string) => Promise<void>) | undefined,
+  onRefresh: () => Promise<void>,
+) {
+  const [paneWidth, setPaneWidth] = useState(DEFAULT_PANE_WIDTH_PX);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [scopeFilter, setScopeFilter] = useState<WorldScopeFilter>("all");
+  const [mobileShowDetail, setMobileShowDetail] = useState(false);
+  const [expandedBots, setExpandedBots] = useState<Record<string, boolean>>({});
+  const [expandedChats, setExpandedChats] = useState<Record<string, boolean>>({});
+  const [inspectBotMode, setInspectBotMode] = useState(false);
+  const [selectedScopeKey, setSelectedScopeKey] = useState<string | null>(
+    initialSelectedScopeKey ?? overview.scopes[0]?.scopeKey ?? null,
+  );
+  const [selectedBotKey, setSelectedBotKey] = useState<string | null>(
+    overview.bots[0] ? `${overview.bots[0].platform}:${overview.bots[0].botId}` : null,
+  );
+  const actions = useWorldTreeActions(onDeleteDiscoveredScope, onRefresh);
+
+  useEffect(() => {
+    if (initialSelectedScopeKey) {
+      setSelectedScopeKey(initialSelectedScopeKey);
+      setInspectBotMode(false);
+    }
+  }, [initialSelectedScopeKey]);
+
+  const selectedScope = useMemo(() => {
+    if (inspectBotMode) return null;
+    return overview.scopes.find((s) => s.scopeKey === selectedScopeKey) ?? overview.scopes[0] ?? null;
+  }, [inspectBotMode, overview.scopes, selectedScopeKey]);
+
+  useEffect(() => {
+    onSelectScopeKey?.(selectedScope?.scopeKey ?? null);
+  }, [onSelectScopeKey, selectedScope?.scopeKey]);
+
+  const activeBot = useMemo(
+    () => resolveActiveBot(overview.bots, selectedScope, selectedBotKey),
+    [overview.bots, selectedBotKey, selectedScope],
+  );
+  const activeBotKey = activeBot ? `${activeBot.platform}:${activeBot.botId}` : null;
+  const activeDiagnostic: WorldDiagnosticResult | null = activeBotKey
+    ? (actions.localDiagnostics[activeBotKey] ??
+      overview.diagnosticsByBot?.[activeBotKey] ??
+      activeBot?.lastDiagnostic ??
+      null)
+    : null;
+
+  const deliveriesByScope = useMemo(
+    () => buildDeliveriesByScope(overview.deliveries ?? []),
+    [overview.deliveries],
+  );
+  const fullTree = useMemo(() => buildBotTree(overview), [overview]);
+  const filteredTree = useMemo(
+    () => filterBotTree(fullTree, searchQuery, scopeFilter),
+    [fullTree, searchQuery, scopeFilter],
+  );
+
+  const handleSelectScope = (scopeKey: string) => {
+    setInspectBotMode(false);
+    setSelectedScopeKey(scopeKey);
+    setMobileShowDetail(true);
+  };
+
+  const handleSelectBot = (botKey: string) => {
+    setSelectedBotKey(botKey);
+    setInspectBotMode(true);
+    setMobileShowDetail(true);
+  };
+
+  return {
     paneWidth,
     setPaneWidth,
     searchQuery,
@@ -243,19 +271,11 @@ function useWorldTreeState(
     activeBot,
     activeBotKey,
     activeDiagnostic,
-    testingBotKey,
-    deletingScopeKey,
-    localDiagnostics,
-    stoppingKey,
-    stopFeedback,
-    setStopFeedback,
     deliveriesByScope,
     filteredTree,
     handleSelectScope,
     handleSelectBot,
-    handleDeleteDiscoveredScope,
-    handleTestBot,
-    handleStopTurn,
+    ...actions,
   };
 }
 
@@ -265,6 +285,7 @@ export function WorldTreeView(props: WorldTreeViewProps) {
   const isNarrow = useContainerNarrow(containerRef);
   const st = useWorldTreeState(
     overview,
+    props.initialSelectedScopeKey,
     props.onSelectScopeKey,
     props.onDeleteDiscoveredScope,
     onRefresh,

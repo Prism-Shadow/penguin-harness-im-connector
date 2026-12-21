@@ -156,6 +156,18 @@ const mocks = vi.hoisted(() => {
         rotatedAt: "2026-12-20T14:00:00Z",
       };
     }
+    if (reqPath === "/api/projects") {
+      return { projects: [{ projectId: "proj-default", name: "默认项目" }] };
+    }
+    if (/^\/api\/projects\/[^/]+\/agents$/.test(reqPath)) {
+      return { agents: [{ agentId: "agent-default", name: "默认助手" }] };
+    }
+    if (/^\/api\/projects\/[^/]+\/agents\/[^/]+\/sessions$/.test(reqPath) && options?.method === "POST") {
+      return { session: { sessionId: "sess-auto-created" } };
+    }
+    if (/^\/api\/sessions\/[^/]+\/tasks$/.test(reqPath) && options?.method === "POST") {
+      return { taskId: "task-r28-1", queued: false };
+    }
     if (reqPath === "/api/world/overview") {
       return { bots: [], scopes: [], bindings: [], accounts: [], approvals: [], recentActivity: [] };
     }
@@ -743,12 +755,12 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(mocks.currentDockScope).toHaveBeenCalled();
     expect(dockHtml).toContain("min-h-0");
     expect(dockHtml).toContain("h-full");
-    expect(dockHtml).toContain("空间");
-    expect(dockHtml).toContain("脚本");
-    expect(dockHtml).toContain("链路");
-    expect(dockHtml).toContain("规则");
     expect(dockHtml).toContain("待处理");
     expect(dockHtml).toContain("+ 接入");
+    expect(dockHtml).toContain("高级视图");
+    expect(dockHtml).not.toContain(">脚本<");
+    expect(dockHtml).not.toContain(">链路<");
+    expect(dockHtml).not.toContain(">规则<");
 
     // Verify setup() registers `world_onboard` inline card & cleans up via ctx.effect()
     const mod = new moduleExports.WorldWebModule();
@@ -1240,12 +1252,15 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     const emptyHtml = renderToStaticMarkup(
       h(WorldOnboardingEmpty as never, {
         overview: { ...overview, bots: [], accounts: [], scopes: [], bindings: [] },
+        onSendChat: vi.fn(async () => true),
         onStartScenario: vi.fn(),
       }),
     );
-    expect(emptyHtml).toContain('data-ui="step-line"');
+    expect(emptyHtml).toContain("跟 AI 说一声");
+    expect(emptyHtml).toContain("发送给 AI");
     expect(emptyHtml).toContain("手机私聊随身助手");
     expect(emptyHtml).toContain("GitHub 仓库维护与 PR 审查");
+    expect(emptyHtml).toContain("手动填写接入表单 →");
 
     const explainHtml = renderToStaticMarkup(
       h(WorldExplainPanel as never, {
@@ -1300,6 +1315,157 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(sendDrawerHtml).toContain("发消息");
     expect(sendDrawerHtml).not.toContain("C:/path/to/screenshot.png");
     expect(sendDrawerHtml).not.toContain("C:/path/to/report.pdf");
+  });
+
+  it("Round 28: renders chat-first WorldSimpleView, dual-mode WorldWorkspaceHeader, and sends editable prompts via api-chat", async () => {
+    const overview = makeSampleOverview();
+    const { WorldSimpleView } = await importWeb<{
+      WorldSimpleView: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/WorldSimpleView.tsx");
+    const { WorldWorkspaceHeader } = await importWeb<{
+      WorldWorkspaceHeader: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/WorldWorkspaceHeader.tsx");
+    const intentsMod = await importWeb<{
+      buildOnboardDraft: (scenario?: string) => string;
+      buildScopeIntents: (scope: WorldScopeNode) => Array<{ id: string; title: string; prompt: string }>;
+      buildBotIntents: (bot: WorldBotInfo) => Array<{ id: string; title: string; prompt: string }>;
+      formatPlainScopeStatus: (
+        scope: WorldScopeNode,
+        binding?: WorldBindingRecord,
+      ) => { label: string; tone: string };
+    }>("../src/web/components/WorldSimpleIntents.ts");
+    const chatApi = await importWeb<{
+      sendMessageToAiChat: (opts: {
+        sessionId?: string;
+        text: string;
+        projectId?: string;
+        agentId?: string;
+        onNavigateSession?: (sessionId: string) => void;
+      }) => Promise<{ sessionId: string; createdNewSession: boolean; queued?: boolean }>;
+    }>("../src/web/api-chat.ts");
+
+    // 1. Default Simple View header hides 4 engineering tabs; Advanced header exposes them + back button
+    const simpleHeaderHtml = renderToStaticMarkup(
+      h(WorldWorkspaceHeader as never, {
+        overview,
+        selectedScopeKey: overview.scopes[0]?.scopeKey ?? null,
+        subView: "tree",
+        viewMode: "simple",
+        inboxPendingCount: 2,
+        onChangeSubView: vi.fn(),
+        onOpenInbox: vi.fn(),
+        onOpenWizard: vi.fn(),
+        onStartChatOnboard: vi.fn(),
+        onEnterAdvanced: vi.fn(),
+        onExitAdvanced: vi.fn(),
+      }),
+    );
+    expect(simpleHeaderHtml).toContain("待处理");
+    expect(simpleHeaderHtml).toContain("+ 接入");
+    expect(simpleHeaderHtml).toContain("高级视图");
+    expect(simpleHeaderHtml).not.toContain("← 返回简洁视图");
+    expect(simpleHeaderHtml).not.toContain('data-ui="tabs"');
+
+    const advancedHeaderHtml = renderToStaticMarkup(
+      h(WorldWorkspaceHeader as never, {
+        overview,
+        selectedScopeKey: overview.scopes[0]?.scopeKey ?? null,
+        subView: "tree",
+        viewMode: "advanced",
+        inboxPendingCount: 0,
+        onChangeSubView: vi.fn(),
+        onOpenInbox: vi.fn(),
+        onOpenWizard: vi.fn(),
+        onEnterAdvanced: vi.fn(),
+        onExitAdvanced: vi.fn(),
+      }),
+    );
+    expect(advancedHeaderHtml).toContain("← 返回简洁视图");
+    expect(advancedHeaderHtml).toContain("空间");
+    expect(advancedHeaderHtml).toContain("规则");
+    expect(advancedHeaderHtml).toContain("脚本");
+    expect(advancedHeaderHtml).toContain("链路");
+
+    // 2. Simple View renders everyday-Chinese status, compact actions, editable composer, and on-demand advanced link
+    const withDiscoveredOverview: WorldOverviewResponse = {
+      ...overview,
+      scopes: [
+        ...overview.scopes,
+        {
+          ...overview.scopes[0]!,
+          scopeKey: "feishu/bot-1/group/unbound-chat",
+          chatLabel: "未启用发现群",
+          discovered: true,
+          boundSessionIds: [],
+        },
+      ],
+    };
+    const simpleHtml = renderToStaticMarkup(
+      h(WorldSimpleView as never, {
+        overview: withDiscoveredOverview,
+        busy: false,
+        chatSending: false,
+        onSendChat: vi.fn(async () => true),
+        onPatchBinding: vi.fn(async () => undefined),
+        onOpenSession: vi.fn(),
+        onOpenAdvanced: vi.fn(),
+        onRefresh: vi.fn(async () => undefined),
+      }),
+    );
+    expect(simpleHtml).toContain("核心研发群");
+    expect(simpleHtml).toContain("自动回复");
+    expect(simpleHtml).toContain("未启用的群聊");
+    expect(simpleHtml).not.toContain("未启用发现群");
+    expect(simpleHtml).toContain("打开对话");
+    expect(simpleHtml).toContain("暂停回复");
+    expect(simpleHtml).toContain("发消息 / 传图");
+    expect(simpleHtml).toContain("跟 AI 说一声");
+    expect(simpleHtml).toContain("发送给 AI");
+    expect(simpleHtml).toContain("调整回复方式");
+    expect(simpleHtml).toContain("查为什么刚才没回复");
+    expect(simpleHtml).toContain("查看底层配置与链路排查 →");
+    expect(simpleHtml).not.toContain("Router-Worker");
+    expect(simpleHtml).not.toContain("Pass-Through");
+
+    // 3. Intent & plain status helpers
+    expect(intentsMod.buildOnboardDraft("general")).toContain("接入");
+    expect(intentsMod.buildScopeIntents(overview.scopes[0]!).length).toBeGreaterThanOrEqual(4);
+    expect(intentsMod.buildBotIntents(overview.bots[0]!).length).toBeGreaterThanOrEqual(4);
+    expect(intentsMod.formatPlainScopeStatus(overview.scopes[0]!, overview.bindings[0]).label).toBe("自动回复");
+    expect(
+      intentsMod.formatPlainScopeStatus(overview.scopes[0]!, {
+        ...overview.bindings[0]!,
+        on: "mention",
+      }).label,
+    ).toBe("仅 @ 回复");
+    expect(
+      intentsMod.formatPlainScopeStatus(overview.scopes[0]!, {
+        ...overview.bindings[0]!,
+        enabled: false,
+      }).label,
+    ).toBe("已暂停");
+
+    // 4. sendMessageToAiChat sends to existing session and auto-creates when absent
+    mocks.apiFetchCalls.length = 0;
+    const directRes = await chatApi.sendMessageToAiChat({
+      sessionId: "sess-live-1",
+      text: "  帮我把这个群改成仅 @ 回复  ",
+    });
+    expect(directRes.sessionId).toBe("sess-live-1");
+    expect(directRes.createdNewSession).toBe(false);
+    expect(mocks.apiFetchCalls.at(-1)?.path).toBe("/api/sessions/sess-live-1/tasks");
+    expect(mocks.apiFetchCalls.at(-1)?.options?.body).toEqual({
+      input: [{ type: "text", text: "帮我把这个群改成仅 @ 回复" }],
+      queueIfBusy: true,
+    });
+
+    const autoRes = await chatApi.sendMessageToAiChat({ text: "帮我接入飞书机器人" });
+    expect(autoRes.sessionId).toBe("sess-auto-created");
+    expect(autoRes.createdNewSession).toBe(true);
+    expect(mocks.navigatedTo).toContain("/chat/sess-auto-created");
+    expect(mocks.apiFetchCalls.at(-1)?.path).toBe("/api/sessions/sess-auto-created/tasks");
+
+    await expect(chatApi.sendMessageToAiChat({ sessionId: "sess-live-1", text: "   " })).rejects.toThrow();
   });
 
   it("enforces strict plugin import boundaries, zero circular imports, aesthetic gates, and modular line-count gates across src/web/**", () => {
@@ -1367,6 +1533,10 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       "components/FilterRuleForm.tsx",
       "components/WorldSettingsPage.tsx",
       "components/WorldOfflineCatchUpSection.tsx",
+      "api-chat.ts",
+      "components/WorldChatComposer.tsx",
+      "components/WorldSimpleIntents.ts",
+      "components/WorldSimpleView.tsx",
     ]) {
       const full = path.join(WEB_ROOT, gated);
       const count = fs.readFileSync(full, "utf8").split(/\r?\n/).length;

@@ -1,8 +1,9 @@
 /**
  * Minimal top header strip for `WorldWorkspacePanel`:
- * Left: 4 Penguin `Tabs` (`空间`, `规则`, `脚本`, `链路`).
- * Right: factual runtime status `Dot`, unified `待处理` inbox trigger, primary `+ 接入`,
- * and a quiet `···` menu holding the developer `CLI 命令` right-side Drawer.
+ * - Simple mode: factual runtime status `Dot` on the left; `待处理`, chat-first `+ 接入`,
+ *   and quiet `高级视图` switch on the right.
+ * - Advanced mode: quiet `← 返回简洁视图` + 4 Penguin `Tabs` (`空间`, `规则`, `脚本`, `链路`)
+ *   on the left; status `Dot`, `待处理`, manual `+ 接入`, and `···` CLI drawer on the right.
  */
 import { useEffect, useRef, useState } from "react";
 import {
@@ -20,7 +21,7 @@ import type {
   WorldRuntimeStatus,
   WorldScopeNode,
 } from "../../shared/vocabulary.js";
-import type { WorldSubView } from "../hooks/use-world-workspace";
+import type { WorldSubView, WorldViewMode } from "../hooks/use-world-workspace";
 
 const SUB_VIEW_TABS: ReadonlyArray<{ key: WorldSubView; label: string }> = [
   { key: "tree", label: "空间" },
@@ -212,10 +213,14 @@ export interface WorldWorkspaceHeaderProps {
   overview: WorldOverviewResponse | null;
   selectedScopeKey: string | null;
   subView: WorldSubView;
+  viewMode?: WorldViewMode;
   inboxPendingCount: number;
   onChangeSubView: (next: WorldSubView) => void;
   onOpenInbox: () => void;
   onOpenWizard: () => void;
+  onEnterAdvanced?: () => void;
+  onExitAdvanced?: () => void;
+  onStartChatOnboard?: () => void;
 }
 
 /**
@@ -226,10 +231,14 @@ export function WorldWorkspaceHeader({
   overview,
   selectedScopeKey,
   subView,
+  viewMode = "simple",
   inboxPendingCount,
   onChangeSubView,
   onOpenInbox,
   onOpenWizard,
+  onEnterAdvanced,
+  onExitAdvanced,
+  onStartChatOnboard,
 }: WorldWorkspaceHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [cliOpen, setCliOpen] = useState(false);
@@ -254,13 +263,55 @@ export function WorldWorkspaceHeader({
   }, [menuOpen]);
 
   const status = resolveRuntimeSummary(overview);
+
+  if (viewMode === "simple") {
+    return (
+      <header className="shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-line pb-2">
+          <span className="inline-flex items-center gap-1.5 text-xs text-fg-muted">
+            <Dot tone={status.tone} size="xs" pulse={status.pulse} />
+            <span>{status.label}</span>
+          </span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={onOpenInbox}>
+              待处理
+              {inboxPendingCount > 0 && <Count n={inboxPendingCount} />}
+            </Button>
+
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => (onStartChatOnboard ? onStartChatOnboard() : onOpenWizard())}
+            >
+              + 接入
+            </Button>
+
+            <Button variant="ghost" size="sm" onClick={() => onEnterAdvanced?.()}>
+              高级视图
+            </Button>
+          </div>
+        </div>
+      </header>
+    );
+  }
+
   const cliCommands = buildWorkspaceCliCommands(overview, selectedScopeKey);
 
   return (
     <header className="shrink-0">
       <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-2 border-b border-line">
-        <div className="-mb-px min-w-0">
-          <Tabs<WorldSubView> items={SUB_VIEW_TABS} active={subView} onChange={onChangeSubView} />
+        <div className="flex min-w-0 items-end gap-2">
+          {onExitAdvanced && (
+            <div className="pb-1.5">
+              <Button variant="ghost" size="sm" onClick={onExitAdvanced}>
+                ← 返回简洁视图
+              </Button>
+            </div>
+          )}
+          <div className="-mb-px min-w-0">
+            <Tabs<WorldSubView> items={SUB_VIEW_TABS} active={subView} onChange={onChangeSubView} />
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 pb-1.5">
