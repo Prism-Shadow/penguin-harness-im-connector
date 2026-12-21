@@ -43,7 +43,7 @@ function buildFallbackOnboardChallenge(
   oneTimeUrl: string | undefined,
 ): WorldAuthChallenge {
   const qrSupported = platform === "wechat" || platform === "qq";
-  const qrEndpoint = qrSupported ? `/api/sessions/:sessionId/messaging/${platform}/scan` : undefined;
+  const qrEndpoint = qrSupported ? `/api/world/auth/qr/${platform}` : undefined;
   const kind: WorldAuthChallenge["kind"] = qrSupported
     ? "qr_scan"
     : platform === "github"

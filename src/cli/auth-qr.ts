@@ -164,7 +164,7 @@ async function resolveQrScanEndpoint(
   sessionFlag: string | undefined,
   config: WorldServerRequestConfig,
 ): Promise<string> {
-  let scanEndpoint = challenge.qrEndpoint || `/api/sessions/:sessionId/messaging/${platform}/scan`;
+  let scanEndpoint = challenge.qrEndpoint || `/api/world/auth/qr/${platform}`;
   if (scanEndpoint.startsWith("http://") || scanEndpoint.startsWith("https://")) {
     try {
       scanEndpoint = new URL(scanEndpoint).pathname;

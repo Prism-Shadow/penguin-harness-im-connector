@@ -30,10 +30,10 @@ import type {
   AppEnv,
   Channels,
   Log,
-  MessagingTaskRunner,
   Paths,
   Projects,
   SessionIndex,
+  Sessions,
   SessionServiceIface,
 } from "@prismshadow/penguin-server/plugin";
 import {
@@ -66,7 +66,7 @@ export abstract class WorldProjectDefaultModel {
   ): Promise<{ provider: string; model_id: string } | undefined>;
 }
 
-type RunnerWithOptionalControl = MessagingTaskRunner & {
+type RunnerWithOptionalControl = Sessions & {
   abortTask?(sessionId: string): Promise<boolean> | boolean;
   clearQueue?(sessionId: string): Promise<number> | number;
 };
@@ -93,7 +93,7 @@ export class WorldPluginModule {
   @Use() private readonly paths!: Paths;
   @Use() private readonly log!: Log;
   @Use() private readonly channels!: Channels;
-  @Use() private readonly runner!: MessagingTaskRunner;
+  @Use() private readonly runner!: Sessions;
   @Use() private readonly sessionsRepo!: SessionIndex;
   @Use() private readonly sessionService!: SessionServiceIface;
   @Use() private readonly projects!: Projects;
@@ -114,8 +114,8 @@ export class WorldPluginModule {
       ) =>
         hostRunner.startTask(
           sessionId,
-          input as Parameters<MessagingTaskRunner["startTask"]>[1],
-          opts as Parameters<MessagingTaskRunner["startTask"]>[2],
+          input as Parameters<Sessions["startTask"]>[1],
+          opts as Parameters<Sessions["startTask"]>[2],
         ),
       keepLoaded: (sessionId: string, on: boolean) => hostRunner.keepLoaded(sessionId, on),
       ensureLoaded: (sessionId: string) => hostRunner.preload(sessionId),

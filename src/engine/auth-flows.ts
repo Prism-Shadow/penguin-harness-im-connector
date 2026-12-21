@@ -140,7 +140,7 @@ export function buildWorldAuthChallenge(
   opts?: { serverUrl?: string },
 ): WorldAuthChallenge {
   const serverBase = (opts?.serverUrl?.trim() || "http://127.0.0.1:4096").replace(/\/+$/, "");
-  const webUrl = `${serverBase}/session-tools/messaging`;
+  const webUrl = serverBase;
   const guide = PLATFORM_SETUP_GUIDES[platform];
   const platformLabel = PLATFORM_LABELS[platform];
   const fields = (guide?.fields ?? []).map((f) => ({
@@ -159,14 +159,14 @@ export function buildWorldAuthChallenge(
       title: "接入 QQ 机器人（支持扫码或开放平台凭证）",
       summary: "桌面端/WebUI 支持扫码登录，也支持通过本机 CLI 提交 QQ 开放平台 App ID 与 App Secret。",
       steps: [
-        `方式 A（扫码）：在桌面端或浏览器打开 ${webUrl}，启动 QQ 扫码绑定（接口 /api/sessions/:sessionId/messaging/qq/scan）。`,
-        "方式 B（正式开放平台 Bot）：在终端执行下方 CLI 命令安全提交 App ID 与 App Secret。",
+        `方式 A（本机安全录入 / 扫码）：打开 Penguin 桌面端（${webUrl}）左侧「World 远程控制」面板、直接在聊天内安全接入卡（WorldOnboardCard）或 5 分钟一次性安全链接（/api/world/auth/onetime/:token）提交凭证，也可通过扫码接口（/api/world/auth/qr/qq）绑定。`,
+        "方式 B（正式开放平台 Bot）：在终端执行下方 `penguin world` CLI 命令安全提交 App ID 与 App Secret。",
         "接入上线后，向机器人发一句「你好」，随后即可通过首消息一键认主，无需手抄 OpenID。",
       ],
       cliCommand: "penguin world --server auth set qq --bot-id <appId> --app-secret <secret>",
       webUrl,
       qrSupported: true,
-      qrEndpoint: "/api/sessions/:sessionId/messaging/qq/scan",
+      qrEndpoint: "/api/world/auth/qr/qq",
       fields,
       securityNotice:
         "安全提示：严禁将 App Secret、Bot Token 或私钥直接粘贴进第三方聊天记录或大模型对话中；请始终通过本机终端 CLI 或本机 WebUI 保险库提交。",
@@ -181,14 +181,14 @@ export function buildWorldAuthChallenge(
       title: "接入微信机器人（支持扫码登录或本机凭证）",
       summary: "支持通过本机扫码流程连接微信，或通过本机 CLI 提交 Bot Token，凭证仅存本机 0o600 保险库。",
       steps: [
-        `方式 A（扫码）：在桌面端或浏览器打开 ${webUrl}，发起微信扫码登录（接口 /api/sessions/:sessionId/messaging/wechat/scan）。`,
-        "方式 B（CLI 提交）：在终端运行下方命令写入本机凭证保险库并自动探活。",
+        `方式 A（本机安全录入 / 扫码）：打开 Penguin 桌面端（${webUrl}）左侧「World 远程控制」面板、在聊天内安全接入卡（WorldOnboardCard）或 5 分钟一次性安全链接（/api/world/auth/onetime/:token）提交凭证，也可通过扫码接口（/api/world/auth/qr/wechat）发起扫码登录。`,
+        "方式 B（CLI 提交）：在终端运行下方 `penguin world` 命令写入本机凭证保险库并自动探活。",
         "连上后在手机端发一句「你好」，即可通过首消息自动捕捉并一键设为可信主人。",
       ],
       cliCommand: "penguin world --server auth set wechat --bot-id <botId> --token <token>",
       webUrl,
       qrSupported: true,
-      qrEndpoint: "/api/sessions/:sessionId/messaging/wechat/scan",
+      qrEndpoint: "/api/world/auth/qr/wechat",
       fields,
       securityNotice:
         "安全提示：严禁将微信 Token 或扫码凭证发到第三方群聊或大模型上下文中；请在终端或本机 WebUI 完成授权。",
@@ -226,7 +226,7 @@ export function buildWorldAuthChallenge(
       summary: "2 步完成接入：获取 BotFather Token 后通过本机 CLI 或本机 WebUI 安全提交，自动识别 Bot ID 与身份。",
       steps: [
         "在 Telegram 中找到 @BotFather，发送 /newbot 创建机器人并复制 Bot Token（如需群内全量旁听，再执行 /setprivacy → Disable）。",
-        `在本机终端运行下方 CLI 命令，或打开本机页面 ${webUrl} 提交 Token。`,
+        `在本机终端运行下方 \`penguin world\` CLI 命令，或打开桌面端（${webUrl}）「World 远程控制」面板、聊天内安全接入卡（WorldOnboardCard）及 5 分钟一次性安全链接（/api/world/auth/onetime/:token）提交 Token。`,
         "上线后给机器人私聊发一句「你好」，即可通过首消息自动认主并绑定私聊。",
       ],
       cliCommand: "penguin world --server auth set telegram",
@@ -247,7 +247,7 @@ export function buildWorldAuthChallenge(
       summary: "开启 Message Content Intent 后通过本机 CLI 或 WebUI 提交 Bot Token，自动解析 Bot ID 并检测权限。",
       steps: [
         "在 Discord Developer Portal 创建应用，打开 Bot → Privileged Gateway Intents → 启用 Message Content Intent，复制 Bot Token。",
-        `在本机终端运行下方 CLI 命令，或打开本机页面 ${webUrl} 安全保存 Token。`,
+        `在本机终端运行下方 \`penguin world\` CLI 命令，或打开桌面端（${webUrl}）「World 远程控制」面板、聊天内安全接入卡（WorldOnboardCard）及 5 分钟一次性安全链接（/api/world/auth/onetime/:token）安全保存 Token。`,
         "邀请机器人进服务器并在频道或私聊发一句「你好」，随后可一键认主。",
       ],
       cliCommand: "penguin world --server auth set discord",
@@ -267,7 +267,7 @@ export function buildWorldAuthChallenge(
     summary: "开启飞书长连接订阅后，通过本机 CLI 或本机 WebUI 提交 App ID 与 App Secret，自动换令牌探活。",
     steps: [
       "在飞书开放平台创建企业自建应用，开启「机器人」能力与「长连接接收事件（im.message.receive_v1）」，发布版本并复制 App ID 与 App Secret。",
-      `在本机终端运行下方 CLI 命令，或打开本机页面 ${webUrl} 安全提交凭证。`,
+      `在本机终端运行下方 \`penguin world\` CLI 命令，或打开桌面端（${webUrl}）「World 远程控制」面板、聊天内安全接入卡（WorldOnboardCard）及 5 分钟一次性安全链接（/api/world/auth/onetime/:token）安全提交凭证。`,
       "上线后给飞书机器人私聊发一句「你好」，即可通过首消息自动捕捉并一键设为可信主人。",
     ],
     cliCommand: "penguin world --server auth set feishu",

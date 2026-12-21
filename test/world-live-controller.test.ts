@@ -5234,18 +5234,18 @@ describe("Round 7: WorldLiveController real 5-platform transport integration (Mo
     const qqStart = controller.startAuthFlow("qq", { serverUrl: "http://127.0.0.1:4096" });
     expect(qqStart.challenge.kind).toBe("qr_scan");
     expect(qqStart.challenge.qrSupported).toBe(true);
-    expect(qqStart.challenge.qrEndpoint).toContain("/messaging/qq/scan");
+    expect(qqStart.challenge.qrEndpoint).toBe("/api/world/auth/qr/qq");
     expect(qqStart.challenge.securityNotice).toContain("严禁");
 
     const wxStart = controller.startAuthFlow("wechat");
     expect(wxStart.challenge.kind).toBe("qr_scan");
     expect(wxStart.challenge.qrSupported).toBe(true);
-    expect(wxStart.challenge.qrEndpoint).toContain("/messaging/wechat/scan");
+    expect(wxStart.challenge.qrEndpoint).toBe("/api/world/auth/qr/wechat");
 
     const tgStart = controller.startAuthFlow("telegram", { serverUrl: "http://127.0.0.1:4096" });
     expect(tgStart.challenge.kind).toBe("credential_input");
     expect(tgStart.challenge.qrSupported).toBe(false);
-    expect(tgStart.challenge.webUrl).toBe("http://127.0.0.1:4096/session-tools/messaging");
+    expect(tgStart.challenge.webUrl).toBe("http://127.0.0.1:4096");
     expect(tgStart.challenge.cliCommand).toContain("auth set telegram");
     expect(tgStart.existingAccounts).toHaveLength(1);
 

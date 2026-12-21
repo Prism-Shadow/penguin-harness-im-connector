@@ -1239,7 +1239,7 @@ describe("penguin world — live Penguin Server sync mode", () => {
           cliCommand: `penguin world --server ${baseUrl} auth set ${platform} --prompt`,
           oneTimeUrl: `${baseUrl}/world/auth/onetime/ot_start_${platform}`,
           qrSupported,
-          ...(qrSupported ? { qrEndpoint: `/api/sessions/:sessionId/messaging/${platform}/scan` } : {}),
+          ...(qrSupported ? { qrEndpoint: `/api/world/auth/qr/${platform}` } : {}),
           securityNotice: "严禁在聊天框或第三方 IM 中发送明文 Token。",
         });
         return;
@@ -1259,9 +1259,9 @@ describe("penguin world — live Penguin Server sync mode", () => {
         return;
       }
 
-      const scanStartMatch = /^\/api\/sessions\/([^/]+)\/messaging\/(qq|wechat)\/scan$/.exec(pathname);
+      const scanStartMatch = /^\/api\/world\/auth\/qr\/(qq|wechat)$/.exec(pathname);
       if (method === "POST" && scanStartMatch) {
-        const channel = scanStartMatch[2]!;
+        const channel = scanStartMatch[1]!;
         const taskId = `scan_${channel}_1`;
         scanPollCounts.set(taskId, 0);
         sendJson(200, {
@@ -1272,9 +1272,9 @@ describe("penguin world — live Penguin Server sync mode", () => {
         return;
       }
 
-      const scanPollMatch = /^\/api\/sessions\/([^/]+)\/messaging\/(qq|wechat)\/scan\/poll$/.exec(pathname);
+      const scanPollMatch = /^\/api\/world\/auth\/qr\/(qq|wechat)\/poll$/.exec(pathname);
       if (method === "POST" && scanPollMatch) {
-        const channel = scanPollMatch[2]!;
+        const channel = scanPollMatch[1]!;
         const body = (parsedBody ?? {}) as { taskId?: string };
         const taskId = body.taskId ?? "";
         const count = (scanPollCounts.get(taskId) ?? 0) + 1;
