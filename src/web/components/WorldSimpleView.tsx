@@ -1,0 +1,380 @@
+/**
+ * Default Simple View (`WorldSimpleView`) for the World console:
+ * Responsive master/detail SplitPane pairing a quiet bot & chat list with
+ * plain-language actions, an editable AI chat composer, and clickable intents.
+ */
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Button, Chevron, Count, Dot, EmptyState, EntityHeader, ListRow,
+  RuledSection, SearchInput, SplitPane, TextAction, toastError, toastSuccess,
+} from "@prismshadow/penguin-ui";
+import type {
+  WorldBindingRecord, WorldBotInfo, WorldOverviewResponse, WorldScopeNode,
+} from "../../shared/vocabulary.js";
+import { testWorldAccountConnection, type PatchWorldBindingPayload } from "../api";
+import { friendlyWorldError } from "../api-meta";
+import { getPlatformBadgeMeta } from "./WorldBotSettingsBar";
+import { WorldChatComposer } from "./WorldChatComposer";
+import {
+  buildBotIntents, buildFilteredSimpleBotGroups, buildOnboardDraft, buildScopeIntents,
+  buildTogglePausePatch, findSimplePrimaryBinding, formatPlainBotStatus, formatPlainScopeStatus,
+  formatSimpleScopeRowTitle, resolveActiveSimpleBot, resolveBotPrimarySessionId,
+  resolveInitialSimpleScopeKey, resolveSelectedSimpleScope,
+  type SimpleBotGroupData, type SimpleChatIntent,
+} from "./WorldSimpleIntents";
+import { ProactiveSendDrawer } from "./scope-detail/ProactiveSendDrawer";
+import { formatScopeHeaderTitle } from "./scope-detail/scope-helpers";
+
+const NARROW_BREAKPOINT_PX = 680;
+const DEFAULT_PANE_WIDTH_PX = 250;
+
+export interface WorldSimpleViewProps {
+  overview: WorldOverviewResponse;
+  initialSelectedScopeKey?: string | null;
+  busy: boolean;
+  chatSending: boolean;
+  externalDraft?: { text: string; seq: number } | null;
+  lastSentNote?: string | null;
+  lastSentSessionId?: string | null;
+  onSendChat: (text: string) => Promise<boolean>;
+  onPatchBinding?: (name: string, patch: PatchWorldBindingPayload) => Promise<void>;
+  onSelectScopeKey?: (scopeKey: string | null) => void;
+  onOpenSession?: (sessionId: string) => void;
+  onOpenAdvanced: (
+    targetSubView?: "tree" | "scripts" | "explain" | "bindings",
+    scopeKey?: string | null,
+  ) => void;
+  onRefresh: () => Promise<void>;
+}
+
+function useContainerNarrow(ref: React.RefObject<HTMLDivElement | null>): boolean {
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const update = (w: number) => { if (w > 0) setNarrow(w < NARROW_BREAKPOINT_PX); };
+    update(el.getBoundingClientRect().width);
+    const ro = new ResizeObserver((entries) => { if (entries[0]) update(entries[0].contentRect.width); });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return narrow;
+}
+
+function useSimpleViewState(props: WorldSimpleViewProps) {
+  const { overview, externalDraft, onSendChat, onPatchBinding, onSelectScopeKey, onRefresh } = props;
+  const [paneWidth, setPaneWidth] = useState(DEFAULT_PANE_WIDTH_PX);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [mobileShowDetail, setMobileShowDetail] = useState(false);
+  const [expandedBots, setExpandedBots] = useState<Record<string, boolean>>({});
+  const [expandedUnbound, setExpandedUnbound] = useState<Record<string, boolean>>({});
+  const [inspectBotMode, setInspectBotMode] = useState(() => overview.scopes.length === 0);
+  const [selectedScopeKey, setSelectedScopeKey] = useState<string | null>(
+    () => props.initialSelectedScopeKey ?? resolveInitialSimpleScopeKey(overview),
+  );
+  const [selectedBotKey, setSelectedBotKey] = useState<string | null>(() =>
+    overview.bots[0] ? `${overview.bots[0].platform}:${overview.bots[0].botId}` : null,
+  );
+  const [draft, setDraft] = useState("");
+  const [focusToken, setFocusToken] = useState(0);
+  const [togglingBinding, setTogglingBinding] = useState(false);
+  const [testingBotKey, setTestingBotKey] = useState<string | null>(null);
+  const [sendDrawerOpen, setSendDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    if (!externalDraft || !externalDraft.seq) return;
+    setDraft(externalDraft.text);
+    setFocusToken((n) => n + 1);
+    setMobileShowDetail(true);
+  }, [externalDraft?.seq, externalDraft?.text]);
+
+  const selectedScope = useMemo(
+    () => resolveSelectedSimpleScope(overview, inspectBotMode, selectedScopeKey),
+    [inspectBotMode, overview, selectedScopeKey],
+  );
+  const activeBot = useMemo(
+    () => resolveActiveSimpleBot(overview.bots, selectedScope, selectedBotKey),
+    [overview.bots, selectedBotKey, selectedScope],
+  );
+  const activeBotKey = activeBot ? `${activeBot.platform}:${activeBot.botId}` : null;
+  useEffect(() => { onSelectScopeKey?.(selectedScope?.scopeKey ?? null); }, [onSelectScopeKey, selectedScope?.scopeKey]);
+
+  const primaryBinding = selectedScope ? findSimplePrimaryBinding(overview.bindings, selectedScope.scopeKey) : undefined;
+  const filteredGroups = useMemo(() => buildFilteredSimpleBotGroups(overview, searchQuery), [overview, searchQuery]);
+  const intents: SimpleChatIntent[] = useMemo(
+    () => (selectedScope ? buildScopeIntents(selectedScope) : activeBot ? buildBotIntents(activeBot) : []),
+    [activeBot, selectedScope],
+  );
+
+  const sendDraft = async () => { if (await onSendChat(draft)) setDraft(""); };
+  const fillIntent = (prompt: string) => { setDraft(prompt); setFocusToken((n) => n + 1); };
+  const togglePause = async () => {
+    if (!primaryBinding || !onPatchBinding) return;
+    setTogglingBinding(true);
+    try {
+      const patch = buildTogglePausePatch(primaryBinding);
+      await onPatchBinding(primaryBinding.name, patch);
+      toastSuccess(patch.enabled ? "已恢复自动回复" : "已暂停自动回复");
+    } catch (err) {
+      toastError(friendlyWorldError(err, "更新回复状态失败，请稍后重试。"));
+    } finally { setTogglingBinding(false); }
+  };
+  const testBot = async (bot: WorldBotInfo) => {
+    const key = `${bot.platform}:${bot.botId}`;
+    setTestingBotKey(key);
+    try {
+      const res = await testWorldAccountConnection({
+        platform: bot.platform, botId: bot.botId, botLabel: bot.label,
+        ...(bot.agentId ? { agentId: bot.agentId } : {}),
+        ...(bot.hasCredentials ? { liveProbe: true } : {}),
+      });
+      if (res.ok) toastSuccess("连接正常");
+      else toastError(res.fixHint || res.summary || "连接检测未通过");
+      await onRefresh();
+    } catch (err) {
+      toastError(friendlyWorldError(err, "连接检测暂时不可用，请稍后重试。"));
+    } finally { setTestingBotKey(null); }
+  };
+
+  return {
+    paneWidth, setPaneWidth, searchQuery, setSearchQuery, mobileShowDetail, setMobileShowDetail,
+    expandedBots, setExpandedBots, expandedUnbound, setExpandedUnbound,
+    selectedScope, activeBot, activeBotKey, primaryBinding, filteredGroups, intents,
+    draft, setDraft, focusToken, togglingBinding, testingBotKey, sendDrawerOpen, setSendDrawerOpen,
+    sendDraft, fillIntent, togglePause, testBot,
+    selectBot: (key: string) => { setSelectedBotKey(key); setInspectBotMode(true); setMobileShowDetail(true); },
+    selectScope: (key: string) => { setInspectBotMode(false); setSelectedScopeKey(key); setMobileShowDetail(true); },
+  };
+}
+
+type SimpleViewState = ReturnType<typeof useSimpleViewState>;
+
+function SimpleScopeRow({ scope, primaryBinding, selected, onSelect }: {
+  scope: WorldScopeNode; primaryBinding?: WorldBindingRecord; selected: boolean; onSelect: () => void;
+}) {
+  const title = formatSimpleScopeRowTitle(scope);
+  const fullTitle = formatScopeHeaderTitle(scope);
+  const status = formatPlainScopeStatus(scope, primaryBinding);
+  return (
+    <button
+      type="button" onClick={onSelect} aria-current={selected ? "true" : undefined} title={fullTitle}
+      className={`flex w-full items-center gap-2 py-1.5 pl-6 pr-2.5 text-left transition-colors duration-150 ${
+        selected ? "bg-surface-muted font-medium text-fg" : "text-fg hover:bg-surface-muted/60"
+      }`}
+    >
+      <Dot tone={status.tone} />
+      <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
+      <span className="shrink-0 whitespace-nowrap text-xs text-fg-muted">{status.label}</span>
+    </button>
+  );
+}
+
+function SimpleBotGroup({ group, bindings, st, hasSearch }: {
+  group: SimpleBotGroupData; bindings: readonly WorldBindingRecord[]; st: SimpleViewState; hasSearch: boolean;
+}) {
+  const { bot, botKey, enabledScopes, unboundScopes } = group;
+  const botOpen = st.expandedBots[botKey] ?? true;
+  const unboundOpen = hasSearch || Boolean(st.expandedUnbound[botKey]);
+  const botSelected = st.selectedScope === null && st.activeBotKey === botKey;
+  const botStatus = formatPlainBotStatus(bot);
+  const platform = getPlatformBadgeMeta(bot.platform, bot.platformLabel);
+  const totalCount = enabledScopes.length + unboundScopes.length;
+
+  return (
+    <div className="border-b border-line last:border-b-0">
+      <div className={`flex items-center gap-1 px-2 py-2 transition-colors ${botSelected ? "bg-surface-muted" : "hover:bg-surface-muted/60"}`}>
+        <button
+          type="button" aria-label={botOpen ? `折叠 ${bot.label}` : `展开 ${bot.label}`} aria-expanded={botOpen}
+          onClick={() => st.setExpandedBots((p) => ({ ...p, [botKey]: !botOpen }))}
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-fg-muted hover:text-fg"
+        >
+          <Chevron open={botOpen} size={12} />
+        </button>
+        <button type="button" onClick={() => st.selectBot(botKey)} className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <Dot tone={botStatus.tone} pulse={botStatus.pulse} />
+            <span className="truncate text-xs font-semibold text-fg">{bot.label}</span>
+            <span className="shrink-0 text-[11px] text-fg-muted">{platform.label}</span>
+          </span>
+          <Count n={totalCount} />
+        </button>
+      </div>
+      {botOpen && (
+        <div className="border-t border-line-muted py-0.5">
+          {enabledScopes.map((s) => (
+            <SimpleScopeRow key={s.scopeKey} scope={s} primaryBinding={findSimplePrimaryBinding(bindings, s.scopeKey)} selected={st.selectedScope?.scopeKey === s.scopeKey} onSelect={() => st.selectScope(s.scopeKey)} />
+          ))}
+          {unboundScopes.length > 0 && (
+            <div className="mt-0.5">
+              <button
+                type="button" aria-expanded={unboundOpen}
+                onClick={() => st.setExpandedUnbound((p) => ({ ...p, [botKey]: !p[botKey] }))}
+                className="flex w-full items-center gap-1.5 py-1.5 pl-6 pr-2.5 text-left text-xs text-fg-muted hover:bg-surface-muted/60 hover:text-fg"
+              >
+                <Chevron open={unboundOpen} size={11} />
+                <span>未启用的群聊 ({unboundScopes.length})</span>
+              </button>
+              {unboundOpen && unboundScopes.map((s) => (
+                <SimpleScopeRow key={s.scopeKey} scope={s} primaryBinding={findSimplePrimaryBinding(bindings, s.scopeKey)} selected={st.selectedScope?.scopeKey === s.scopeKey} onSelect={() => st.selectScope(s.scopeKey)} />
+              ))}
+            </div>
+          )}
+          {totalCount === 0 && <div className="px-6 py-2 text-xs text-fg-muted">拉进群聊后会自动出现在这里</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SimpleDetailActions({ props, st }: { props: WorldSimpleViewProps; st: SimpleViewState }) {
+  if (st.selectedScope) {
+    const primarySessionId = st.selectedScope.boundSessionIds[0];
+    const isPaused = st.primaryBinding ? !st.primaryBinding.enabled || st.primaryBinding.on === "off" : false;
+    return (
+      <div className="flex flex-wrap items-center gap-2 border-b border-line-muted pb-4">
+        <span className="mr-1 text-xs text-fg-muted">常用操作</span>
+        {primarySessionId && props.onOpenSession && (
+          <Button variant="secondary" size="sm" onClick={() => props.onOpenSession!(primarySessionId)}>打开对话</Button>
+        )}
+        {st.primaryBinding && props.onPatchBinding && (
+          <Button variant="secondary" size="sm" disabled={props.busy || st.togglingBinding} onClick={() => void st.togglePause()}>
+            {isPaused ? "恢复回复" : "暂停回复"}
+          </Button>
+        )}
+        <Button variant="secondary" size="sm" onClick={() => st.setSendDrawerOpen(true)}>发消息 / 传图</Button>
+      </div>
+    );
+  }
+  if (!st.activeBot) return null;
+  const botSessionId = resolveBotPrimarySessionId(st.activeBot, props.overview.scopes);
+  const testing = st.testingBotKey !== null && st.testingBotKey === st.activeBotKey;
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-b border-line-muted pb-4">
+      <span className="mr-1 text-xs text-fg-muted">常用操作</span>
+      <Button variant="secondary" size="sm" disabled={testing} onClick={() => void st.testBot(st.activeBot!)}>
+        {testing ? "检测中…" : "检测连接"}
+      </Button>
+      {botSessionId && props.onOpenSession && (
+        <Button variant="secondary" size="sm" onClick={() => props.onOpenSession!(botSessionId)}>打开对话</Button>
+      )}
+    </div>
+  );
+}
+
+function SimpleRightPane({ props, st, isNarrow }: {
+  props: WorldSimpleViewProps; st: SimpleViewState; isNarrow: boolean;
+}) {
+  const scopeStatus = st.selectedScope ? formatPlainScopeStatus(st.selectedScope, st.primaryBinding) : null;
+  const botStatus = st.activeBot ? formatPlainBotStatus(st.activeBot) : null;
+  const headerName = st.selectedScope ? formatScopeHeaderTitle(st.selectedScope) : (st.activeBot?.label ?? "");
+  const headerPlatform = st.selectedScope
+    ? getPlatformBadgeMeta(st.selectedScope.platform, st.selectedScope.platformLabel).label
+    : st.activeBot ? getPlatformBadgeMeta(st.activeBot.platform, st.activeBot.platformLabel).label : "";
+  const headerMeta = scopeStatus ? (
+    <><Dot tone={scopeStatus.tone} /><span>{headerPlatform} · {scopeStatus.label}</span></>
+  ) : botStatus ? (
+    <><Dot tone={botStatus.tone} pulse={botStatus.pulse} /><span>{headerPlatform} · {botStatus.label}</span></>
+  ) : undefined;
+
+  return (
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-3">
+      {isNarrow && (
+        <div className="mb-3 border-b border-line pb-2 text-xs">
+          <TextAction onClick={() => st.setMobileShowDetail(false)}>← 返回列表</TextAction>
+        </div>
+      )}
+      <div className="flex flex-1 flex-col gap-5">
+        {headerName && <EntityHeader name={headerName} level={2} meta={headerMeta} />}
+        <SimpleDetailActions props={props} st={st} />
+        <RuledSection title="跟 AI 说一声" level={2}>
+          <WorldChatComposer
+            draft={st.draft} onDraftChange={st.setDraft} focusToken={st.focusToken}
+            sending={props.chatSending} lastSentNote={props.lastSentNote}
+            lastSentSessionId={props.lastSentSessionId} onOpenSession={props.onOpenSession}
+            onSend={st.sendDraft}
+          />
+          {st.intents.length > 0 && (
+            <div className="mt-3 divide-y divide-line-muted border-t border-line-muted">
+              {st.intents.map((item) => (
+                <ListRow key={item.id} title={item.title} meta="填入" onClick={() => st.fillIntent(item.prompt)} />
+              ))}
+            </div>
+          )}
+        </RuledSection>
+        <div className="mt-auto border-t border-line pt-3 text-xs">
+          <TextAction onClick={() => props.onOpenAdvanced("tree", st.selectedScope?.scopeKey ?? null)}>
+            查看底层配置与链路排查 →
+          </TextAction>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function WorldSimpleView(props: WorldSimpleViewProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const isNarrow = useContainerNarrow(containerRef);
+  const st = useSimpleViewState(props);
+
+  if (props.overview.bots.length === 0) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-4">
+        <EmptyState
+          title="还没有接入任何机器人"
+          description="直接告诉 AI 你想接入哪个平台，它会一步步带你完成配置。"
+          action={<Button variant="primary" size="sm" onClick={() => st.fillIntent(buildOnboardDraft())}>让 AI 带我接入</Button>}
+        />
+        <RuledSection title="跟 AI 说一声" level={2}>
+          <WorldChatComposer
+            draft={st.draft} onDraftChange={st.setDraft} focusToken={st.focusToken}
+            sending={props.chatSending} lastSentNote={props.lastSentNote}
+            lastSentSessionId={props.lastSentSessionId} onOpenSession={props.onOpenSession}
+            onSend={st.sendDraft}
+          />
+        </RuledSection>
+      </div>
+    );
+  }
+
+  const hasSearch = Boolean(st.searchQuery.trim());
+  const leftPane = (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="border-b border-line p-2">
+        <SearchInput
+          variant="panel" size="sm" icon value={st.searchQuery} onChange={st.setSearchQuery}
+          placeholder="搜索机器人或群聊…" aria-label="搜索机器人或群聊"
+        />
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {st.filteredGroups.length === 0 ? (
+          <div className="p-4 text-center text-xs text-fg-muted">没有匹配的机器人或群聊</div>
+        ) : (
+          st.filteredGroups.map((group) => (
+            <SimpleBotGroup key={group.botKey} group={group} bindings={props.overview.bindings} st={st} hasSearch={hasSearch} />
+          ))
+        )}
+      </div>
+    </div>
+  );
+  const rightPane = <SimpleRightPane props={props} st={st} isNarrow={isNarrow} />;
+
+  return (
+    <div ref={containerRef} className="flex min-h-0 flex-1 flex-col">
+      {isNarrow ? (
+        <div className="flex min-h-[380px] flex-1 flex-col border-t border-line">
+          {st.mobileShowDetail ? rightPane : leftPane}
+        </div>
+      ) : (
+        <div className="flex min-h-[380px] w-full flex-1 overflow-hidden border-t border-line">
+          <SplitPane
+            size={st.paneWidth} min={220} max={360} onResize={st.setPaneWidth}
+            label="调整列表宽度" first={leftPane} second={rightPane} className="h-full w-full min-h-0"
+          />
+        </div>
+      )}
+      {st.selectedScope && (
+        <ProactiveSendDrawer open={st.sendDrawerOpen} scope={st.selectedScope} onClose={() => st.setSendDrawerOpen(false)} onSent={props.onRefresh} />
+      )}
+    </div>
+  );
+}
