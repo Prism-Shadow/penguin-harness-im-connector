@@ -1,8 +1,8 @@
-import { createCipheriv, createVerify, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createCipheriv, createHash, createVerify, generateKeyPairSync, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -14,12 +14,39 @@ import {
   checkBindingCompatibility,
   diagnoseBotSetupFallback,
 } from "../src/capabilities/index.js";
-import type { WorldAccountRecord } from "../src/shared/vocabulary.js";
+import {
+  dispatchNativeApprovalCard,
+  updateDispatchedApprovalCards,
+  type TrackedApprovalCard,
+} from "../src/engine/approval-cards.js";
+import { extractApprovalInteraction } from "../src/engine/approval-parsers.js";
+import { normalizeFeishuFrame } from "../src/engine/normalizers/feishu.js";
+import {
+  answerQuestion,
+  askUser,
+  extractQuestionCallback,
+} from "../src/engine/questions.js";
+import type {
+  WorldAccountRecord,
+  WorldApprovalRecord,
+  WorldQuestionRecord,
+} from "../src/shared/vocabulary.js";
 import {
   DiscordWorldTransport,
+  FEISHU_FRAME_METHOD_CONTROL,
+  FEISHU_FRAME_METHOD_DATA,
+  FeishuChunkAssembler,
+  FeishuWorldTransport,
   TelegramWorldTransport,
   WeChatWorldTransport,
   WorldTransportSupervisor,
+  buildFeishuDataAckFrame,
+  buildFeishuInteractiveCard,
+  buildFeishuPingFrame,
+  decodeFeishuFrame,
+  encodeFeishuFrame,
+  getFrameHeader,
+  mapFeishuEmojiType,
   normalizeDiscordEmojiForUrl,
   normalizeGitHubReaction,
   normalizeQQNativeMarkdown,
@@ -27,6 +54,7 @@ import {
   splitDiscordMessage,
   splitQQMessageChunks,
   splitTelegramMessage,
+  type FeishuProtoFrame,
   type WorldTransportInboundPayload,
 } from "../src/transports/index.js";
 import {
@@ -1976,6 +2004,774 @@ describe("World 5-Platform Live Transports & Supervisor", () => {
       ).toBe(true);
     } finally {
       await new Promise<void>((resolve) => customServer.close(() => resolve()));
+    }
+  });
+
+  it("15. Feishu pbbp2.Frame binary protobuf codec round-trip, unknown field skipping, ACK builder & chunk reassembly", () => {
+    const bigSeq = 9_007_199_254_740_995n;
+    const bigLog = 18_446_744_073_709_551_001n;
+    const payloadBytes = Buffer.from(JSON.stringify({ hello: "飞书二进制协议" }), "utf8");
+
+    const encoded = encodeFeishuFrame({
+      seqId: bigSeq,
+      logId: bigLog,
+      service: 42001,
+      method: FEISHU_FRAME_METHOD_DATA,
+      headers: [
+        { key: "type", value: "event" },
+        { key: "message_id", value: "msg_proto_01" },
+        { key: "sum", value: "1" },
+        { key: "seq", value: "0" },
+      ],
+      payloadEncoding: "utf8",
+      payloadType: "application/json",
+      payload: payloadBytes,
+      logIdNew: "20261221_log_new_1",
+    });
+
+    // Append unknown wire fields:
+    // field 10 varint=1, field 11 fixed64, field 12 length-delimited, field 13 fixed32,
+    // plus a 2-byte varint tag (field 16, wireType 0 -> 0x80, 0x01, val=42)
+    const unknownFields = Buffer.concat([
+      Buffer.from([(10 << 3) | 0, 1]),
+      Buffer.from([(11 << 3) | 1, 1, 2, 3, 4, 5, 6, 7, 8]),
+      Buffer.from([(12 << 3) | 2, 3, 0x61, 0x62, 0x63]),
+      Buffer.from([(13 << 3) | 5, 9, 10, 11, 12]),
+      Buffer.from([0x80, 0x01, 42]),
+    ]);
+    const decoded = decodeFeishuFrame(Buffer.concat([Buffer.from(encoded), unknownFields]));
+
+    expect(decoded.seqId).toBe(bigSeq);
+    expect(decoded.logId).toBe(bigLog);
+    expect(decoded.service).toBe(42001);
+    expect(decoded.method).toBe(FEISHU_FRAME_METHOD_DATA);
+    expect(getFrameHeader(decoded.headers, "type")).toBe("event");
+    expect(getFrameHeader(decoded.headers, "MESSAGE_ID")).toBe("msg_proto_01");
+    expect(decoded.payloadEncoding).toBe("utf8");
+    expect(decoded.payloadType).toBe("application/json");
+    expect(Buffer.from(decoded.payload ?? []).toString("utf8")).toBe(payloadBytes.toString("utf8"));
+    expect(decoded.logIdNew).toBe("20261221_log_new_1");
+
+    // Ping & Data ACK builders preserve proto2 required fields even when 0
+    const pingDecoded = decodeFeishuFrame(buildFeishuPingFrame(42001, 7n));
+    expect(pingDecoded.method).toBe(FEISHU_FRAME_METHOD_CONTROL);
+    expect(pingDecoded.service).toBe(42001);
+    expect(pingDecoded.seqId).toBe(7n);
+    expect(getFrameHeader(pingDecoded.headers, "type")).toBe("ping");
+
+    const ackDecoded = decodeFeishuFrame(buildFeishuDataAckFrame(decoded, { code: 200 }, 18));
+    expect(ackDecoded.method).toBe(FEISHU_FRAME_METHOD_DATA);
+    expect(ackDecoded.seqId).toBe(bigSeq);
+    expect(ackDecoded.logId).toBe(bigLog);
+    expect(getFrameHeader(ackDecoded.headers, "biz_rt")).toBe("18");
+    expect(JSON.parse(Buffer.from(ackDecoded.payload ?? []).toString("utf8"))).toEqual({ code: 200 });
+
+    // Out-of-order 3-chunk reassembly + 10s TTL expiry
+    const assembler = new FeishuChunkAssembler(10_000);
+    const makeChunk = (messageId: string, seq: number, sum: number, text: string): FeishuProtoFrame => ({
+      seqId: BigInt(seq + 1),
+      logId: 1n,
+      service: 42001,
+      method: FEISHU_FRAME_METHOD_DATA,
+      headers: [
+        { key: "type", value: "event" },
+        { key: "message_id", value: messageId },
+        { key: "sum", value: String(sum) },
+        { key: "seq", value: String(seq) },
+      ],
+      payload: Buffer.from(text, "utf8"),
+    });
+    expect(assembler.push(makeChunk("m_multi", 2, 3, "CCC"), 1_000)).toBeNull();
+    expect(assembler.push(makeChunk("m_multi", 0, 3, "AAA"), 1_100)).toBeNull();
+    const joined = assembler.push(makeChunk("m_multi", 1, 3, "BBB"), 1_200);
+    expect(joined).not.toBeNull();
+    expect(Buffer.from(joined!).toString("utf8")).toBe("AAABBBCCC");
+
+    // Stale chunk evicted after TTL (>10s)
+    expect(assembler.push(makeChunk("m_stale", 0, 2, "OLD"), 1_000)).toBeNull();
+    expect(assembler.push(makeChunk("m_stale", 1, 2, "NEW"), 12_000)).toBeNull();
+
+    // Emoji mapping helper
+    expect(mapFeishuEmojiType("👀")).toBe("OnIt");
+    expect(mapFeishuEmojiType("✅")).toBe("DONE");
+    expect(mapFeishuEmojiType("👍")).toBe("THUMBSUP");
+    expect(mapFeishuEmojiType("EYES")).toBe("EYES");
+    expect(mapFeishuEmojiType("OK")).toBe("OK");
+  });
+
+  it("16. Feishu official binary WS (Ping/Pong, chunked event, <3s ACK, group name cache, topic scope, card.action.trigger, history cursor, native approval & question cards)", async () => {
+    const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    const encodeServerBinaryWs = (payload: Uint8Array): Buffer => {
+      const buf = Buffer.from(payload);
+      if (buf.length < 126) {
+        return Buffer.concat([Buffer.from([0x82, buf.length]), buf]);
+      }
+      const hdr = Buffer.alloc(4);
+      hdr[0] = 0x82;
+      hdr[1] = 126;
+      hdr.writeUInt16BE(buf.length, 2);
+      return Buffer.concat([hdr, buf]);
+    };
+
+    const receivedProtoFrames: FeishuProtoFrame[] = [];
+    const restCalls: Array<{ method: string; path: string; body: Record<string, unknown> | null }> = [];
+    let chatInfoFetches = 0;
+    let activeSocket: Socket | null = null;
+    let wsPort = 0;
+
+    const server = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      const raw = Buffer.concat(chunks).toString("utf8");
+      let body: Record<string, unknown> | null = null;
+      try {
+        body = raw ? (JSON.parse(raw) as Record<string, unknown>) : null;
+      } catch {
+        body = null;
+      }
+      const parsedUrl = new URL(req.url ?? "/", `http://127.0.0.1:${wsPort}`);
+      const reqPath = parsedUrl.pathname;
+      restCalls.push({ method: req.method ?? "GET", path: reqPath, body });
+
+      const replyJson = (status: number, data: unknown) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(data));
+      };
+
+      if (req.method === "POST" && reqPath === "/open-apis/auth/v3/tenant_access_token/internal") {
+        replyJson(200, { code: 0, msg: "ok", tenant_access_token: "t-bin-token", expire: 7200 });
+        return;
+      }
+      if (req.method === "GET" && reqPath === "/open-apis/bot/v3/info") {
+        replyJson(200, { code: 0, msg: "ok", bot: { app_name: "Penguin 飞书测试", open_id: "ou_bot_real_01" } });
+        return;
+      }
+      if (req.method === "POST" && reqPath === "/callback/ws/endpoint") {
+        replyJson(200, {
+          code: 0,
+          data: {
+            URL: `ws://127.0.0.1:${wsPort}/ws/v2?service_id=42001`,
+            ClientConfig: { PingInterval: 0.1 },
+          },
+        });
+        return;
+      }
+      if (req.method === "GET" && reqPath === "/open-apis/im/v1/chats/oc_real_group_cn") {
+        chatInfoFetches += 1;
+        replyJson(200, { code: 0, msg: "ok", data: { name: "Penguin World 飞书普通测试群" } });
+        return;
+      }
+      if (req.method === "GET" && reqPath === "/open-apis/im/v1/messages") {
+        replyJson(200, {
+          code: 0,
+          msg: "ok",
+          data: {
+            items: [
+              {
+                message_id: "om_hist_3",
+                msg_type: "interactive",
+                create_time: "1700000003000",
+                sender: { id: "ou_bot_real_01", sender_type: "app" },
+                body: { content: JSON.stringify(buildFeishuInteractiveCard("卡片进度更新", [])) },
+              },
+              {
+                message_id: "om_hist_2",
+                msg_type: "post",
+                create_time: "1700000002000",
+                sender: { id: "ou_u2", sender_type: "user" },
+                body: {
+                  content: JSON.stringify({
+                    title: "富文本标题",
+                    content: [[{ tag: "text", text: "正文内容" }]],
+                  }),
+                },
+              },
+              {
+                message_id: "om_hist_1",
+                msg_type: "text",
+                create_time: "1700000001000",
+                sender: { id: "ou_u1", sender_type: "user" },
+                body: { content: JSON.stringify({ text: "最早一条消息" }) },
+              },
+            ],
+          },
+        });
+        return;
+      }
+      if (req.method === "POST" && (reqPath === "/open-apis/im/v1/messages" || /^\/open-apis\/im\/v1\/messages\/[^/]+\/reply$/.test(reqPath))) {
+        replyJson(200, { code: 0, data: { message_id: `om_card_${restCalls.length}` } });
+        return;
+      }
+      if (req.method === "PATCH" && /^\/open-apis\/im\/v1\/messages\/[^/]+$/.test(reqPath)) {
+        replyJson(200, { code: 0, data: { updated: true } });
+        return;
+      }
+      if (req.method === "POST" && /^\/open-apis\/im\/v1\/messages\/[^/]+\/reactions$/.test(reqPath)) {
+        replyJson(200, { code: 0, data: { reaction_id: `rx_${restCalls.length}` } });
+        return;
+      }
+      replyJson(404, { code: 404, msg: "not_found" });
+    });
+
+    server.on("upgrade", (req, rawSock) => {
+      const sock = rawSock as Socket;
+      const key = String(req.headers["sec-websocket-key"] ?? "");
+      const accept = createHash("sha1").update(key + WS_GUID).digest("base64");
+      sock.write(
+        [
+          "HTTP/1.1 101 Switching Protocols",
+          "Upgrade: websocket",
+          "Connection: Upgrade",
+          `Sec-WebSocket-Accept: ${accept}`,
+          "",
+          "",
+        ].join("\r\n"),
+      );
+      activeSocket = sock;
+      let buf = Buffer.alloc(0);
+      sock.on("data", (chunk: Buffer) => {
+        buf = Buffer.concat([buf, chunk]);
+        while (buf.length >= 2) {
+          const opcode = buf[0]! & 0x0f;
+          const masked = (buf[1]! & 0x80) !== 0;
+          let len = buf[1]! & 0x7f;
+          let off = 2;
+          if (len === 126) {
+            if (buf.length < 4) return;
+            len = buf.readUInt16BE(2);
+            off = 4;
+          }
+          const maskLen = masked ? 4 : 0;
+          if (buf.length < off + maskLen + len) return;
+          const mask = masked ? buf.subarray(off, off + 4) : null;
+          const rawPayload = buf.subarray(off + maskLen, off + maskLen + len);
+          buf = buf.subarray(off + maskLen + len);
+          const payload = Buffer.alloc(len);
+          for (let i = 0; i < len; i++) {
+            payload[i] = mask ? rawPayload[i]! ^ mask[i % 4]! : rawPayload[i]!;
+          }
+          if (opcode === 0x02) {
+            const frame = decodeFeishuFrame(payload);
+            receivedProtoFrames.push(frame);
+            if (
+              frame.method === FEISHU_FRAME_METHOD_CONTROL &&
+              getFrameHeader(frame.headers, "type") === "ping"
+            ) {
+              const pong = encodeFeishuFrame({
+                seqId: frame.seqId,
+                logId: frame.logId,
+                service: frame.service,
+                method: FEISHU_FRAME_METHOD_CONTROL,
+                headers: [{ key: "type", value: "pong" }],
+                payload: Buffer.from(JSON.stringify({ PingInterval: 0.25 }), "utf8"),
+              });
+              sock.write(encodeServerBinaryWs(pong));
+            }
+          }
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    wsPort = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${wsPort}`;
+
+    const binInbound: WorldTransportInboundPayload[] = [];
+    const fsTransport = new FeishuWorldTransport({
+      botId: "cli_bin_bot",
+      credentials: { appId: "cli_bin_bot", appSecret: "fs_bin_secret_999" },
+      endpoints: { apiBaseUrl: baseUrl, reconnectBaseMs: 50 },
+      callbacks: {
+        onInbound: (payload) => {
+          binInbound.push(payload);
+        },
+      },
+    });
+
+    await fsTransport.start();
+    try {
+      await waitFor(() => fsTransport.getStatus().state === "connected" && activeSocket !== null);
+
+      // 1. Verify binary Ping sent with service_id=42001 & Pong accepted
+      await waitFor(() =>
+        receivedProtoFrames.some(
+          (f) =>
+            f.method === FEISHU_FRAME_METHOD_CONTROL &&
+            f.service === 42001 &&
+            getFrameHeader(f.headers, "type") === "ping",
+        ),
+      );
+
+      // 2. Push 2-chunk binary im.message.receive_v1 event (topic group) -> verify immediate <3s ACK + real group name + 3-layer topic scope
+      const topicEventBytes = Buffer.from(
+        JSON.stringify({
+          schema: "2.0",
+          header: {
+            event_id: "ev_bin_topic_1",
+            event_type: "im.message.receive_v1",
+            app_id: "cli_bin_bot",
+            tenant_key: "t_real",
+          },
+          event: {
+            sender: { sender_type: "user", sender_id: { open_id: "ou_owner_cn" } },
+            message: {
+              message_id: "om_topic_1",
+              chat_id: "oc_real_group_cn",
+              chat_type: "group",
+              thread_id: "omt_topic_77",
+              message_type: "text",
+              content: JSON.stringify({ text: "@_user_1 请总结一下" }),
+              mentions: [{ key: "@_user_1", name: "Penguin 飞书测试", id: { open_id: "ou_bot_real_01" } }],
+            },
+          },
+        }),
+        "utf8",
+      );
+      const splitAt = Math.floor(topicEventBytes.length / 2);
+      const sentAt = Date.now();
+      activeSocket!.write(
+        encodeServerBinaryWs(
+          encodeFeishuFrame({
+            seqId: 101n,
+            logId: 202n,
+            service: 42001,
+            method: FEISHU_FRAME_METHOD_DATA,
+            headers: [
+              { key: "type", value: "event" },
+              { key: "message_id", value: "msg_chunk_topic_1" },
+              { key: "sum", value: "2" },
+              { key: "seq", value: "0" },
+            ],
+            payload: topicEventBytes.subarray(0, splitAt),
+          }),
+        ),
+      );
+      activeSocket!.write(
+        encodeServerBinaryWs(
+          encodeFeishuFrame({
+            seqId: 102n,
+            logId: 202n,
+            service: 42001,
+            method: FEISHU_FRAME_METHOD_DATA,
+            headers: [
+              { key: "type", value: "event" },
+              { key: "message_id", value: "msg_chunk_topic_1" },
+              { key: "sum", value: "2" },
+              { key: "seq", value: "1" },
+            ],
+            payload: topicEventBytes.subarray(splitAt),
+          }),
+        ),
+      );
+
+      await waitFor(() =>
+        receivedProtoFrames.some(
+          (f) => f.method === FEISHU_FRAME_METHOD_DATA && f.seqId === 102n && f.logId === 202n,
+        ),
+      );
+      expect(Date.now() - sentAt).toBeLessThan(3_000);
+      const topicAck = receivedProtoFrames.find(
+        (f) => f.method === FEISHU_FRAME_METHOD_DATA && f.seqId === 102n,
+      )!;
+      expect(JSON.parse(Buffer.from(topicAck.payload ?? []).toString("utf8"))).toEqual({ code: 200 });
+      expect(getFrameHeader(topicAck.headers, "biz_rt")).toBeDefined();
+
+      await waitFor(() => binInbound.length >= 1);
+      const topicInbound = binInbound[0]!;
+      expect(topicInbound.scopeKey).toBe("feishu/cli_bin_bot/group/oc_real_group_cn/topic/omt_topic_77");
+      expect(topicInbound.chatLabel).toBe("Penguin World 飞书普通测试群");
+
+      const normTopic = normalizeFeishuFrame(
+        {
+          platform: "feishu",
+          botId: "cli_bin_bot",
+          chatLabel: topicInbound.chatLabel,
+          frame: topicInbound.frame,
+        },
+        Date.now(),
+        { selfOpenId: "ou_bot_real_01" },
+      )!;
+      expect(normTopic.chatLabel).toBe("Penguin World 飞书普通测试群");
+      expect(normTopic.threadId).toBe("omt_topic_77");
+      expect(normTopic.mentioned).toBe(true);
+      expect(normTopic.text).toBe("请总结一下");
+
+      // 3. Second standard group message (no thread_id/root_id) uses CACHED group name (chatInfoFetches stays 1!)
+      const stdGroupBytes = Buffer.from(
+        JSON.stringify({
+          header: { event_id: "ev_bin_std_2", event_type: "im.message.receive_v1", app_id: "cli_bin_bot" },
+          event: {
+            sender: { sender_type: "user", sender_id: { open_id: "ou_owner_cn" } },
+            message: {
+              message_id: "om_std_2",
+              chat_id: "oc_real_group_cn",
+              chat_type: "group",
+              message_type: "text",
+              content: JSON.stringify({ text: "普通群消息" }),
+            },
+          },
+        }),
+        "utf8",
+      );
+      activeSocket!.write(
+        encodeServerBinaryWs(
+          encodeFeishuFrame({
+            seqId: 103n,
+            logId: 203n,
+            service: 42001,
+            method: FEISHU_FRAME_METHOD_DATA,
+            headers: [
+              { key: "type", value: "event" },
+              { key: "message_id", value: "msg_std_2" },
+              { key: "sum", value: "1" },
+              { key: "seq", value: "0" },
+            ],
+            payload: stdGroupBytes,
+          }),
+        ),
+      );
+      await waitFor(() => binInbound.length >= 2);
+      expect(binInbound[1]!.scopeKey).toBe("feishu/cli_bin_bot/group/oc_real_group_cn");
+      expect(binInbound[1]!.chatLabel).toBe("Penguin World 飞书普通测试群");
+      expect(chatInfoFetches).toBe(1);
+
+      // 4. Push binary card.action.trigger for approval + question -> verify <3s ACK & parser recognition
+      const apprCardBytes = Buffer.from(
+        JSON.stringify({
+          schema: "2.0",
+          header: { event_id: "ev_card_appr_1", event_type: "card.action.trigger", app_id: "cli_bin_bot" },
+          event: {
+            operator: { open_id: "ou_owner_cn" },
+            token: "c-tok-appr-1",
+            context: { open_chat_id: "oc_real_group_cn", open_message_id: "om_appr_card_1" },
+            action: {
+              tag: "button",
+              value: {
+                callbackData: "world_appr:approve:appr_fs_99:v2",
+                scopeKey: "feishu/cli_bin_bot/group/oc_real_group_cn",
+              },
+            },
+          },
+        }),
+        "utf8",
+      );
+      activeSocket!.write(
+        encodeServerBinaryWs(
+          encodeFeishuFrame({
+            seqId: 104n,
+            logId: 204n,
+            service: 42001,
+            method: FEISHU_FRAME_METHOD_DATA,
+            headers: [
+              { key: "type", value: "card" },
+              { key: "message_id", value: "msg_card_appr_1" },
+            ],
+            payload: apprCardBytes,
+          }),
+        ),
+      );
+      const qCardBytes = Buffer.from(
+        JSON.stringify({
+          schema: "2.0",
+          header: { event_id: "ev_card_q_1", event_type: "card.action.trigger", app_id: "cli_bin_bot" },
+          event: {
+            operator: { open_id: "ou_owner_cn" },
+            token: "c-tok-q-1",
+            context: { open_chat_id: "oc_real_group_cn", open_message_id: "om_q_card_1" },
+            action: {
+              tag: "button",
+              value: {
+                callbackData: "wask:q_fs_42:opt2",
+                scopeKey: "feishu/cli_bin_bot/group/oc_real_group_cn",
+              },
+            },
+          },
+        }),
+        "utf8",
+      );
+      activeSocket!.write(
+        encodeServerBinaryWs(
+          encodeFeishuFrame({
+            seqId: 105n,
+            logId: 205n,
+            service: 42001,
+            method: FEISHU_FRAME_METHOD_DATA,
+            headers: [
+              { key: "type", value: "card" },
+              { key: "message_id", value: "msg_card_q_1" },
+            ],
+            payload: qCardBytes,
+          }),
+        ),
+      );
+
+      await waitFor(
+        () =>
+          binInbound.length >= 4 &&
+          receivedProtoFrames.some((f) => f.method === FEISHU_FRAME_METHOD_DATA && f.seqId === 104n) &&
+          receivedProtoFrames.some((f) => f.method === FEISHU_FRAME_METHOD_DATA && f.seqId === 105n),
+      );
+
+      const parsedAppr = extractApprovalInteraction({
+        platform: "feishu",
+        botId: "cli_bin_bot",
+        scopeKey: binInbound[2]!.scopeKey,
+        frame: binInbound[2]!.frame,
+        interactionId: binInbound[2]!.interactionId,
+      });
+      expect(parsedAppr).not.toBeNull();
+      expect(parsedAppr!.approvalId).toBe("appr_fs_99");
+      expect(parsedAppr!.decision).toBe("approved");
+      expect(parsedAppr!.viewVersion).toBe(2);
+      expect(parsedAppr!.resolvedBy).toBe("ou_owner_cn");
+
+      const parsedQ = extractQuestionCallback({
+        platform: "feishu",
+        botId: "cli_bin_bot",
+        scopeKey: binInbound[3]!.scopeKey,
+        frame: binInbound[3]!.frame,
+        interactionId: binInbound[3]!.interactionId,
+      });
+      expect(parsedQ).not.toBeNull();
+      expect(parsedQ!.questionId).toBe("q_fs_42");
+      expect(parsedQ!.optionId).toBe("opt2");
+      expect(parsedQ!.senderId).toBe("ou_owner_cn");
+      expect(parsedQ!.messageId).toBe("om_q_card_1");
+
+      // 5. Remote history parses text/post/interactive card + filters strictly after afterMessageId
+      const histAll = await fsTransport.fetchHistory({
+        scopeKey: "feishu/cli_bin_bot/group/oc_real_group_cn",
+        chatId: "oc_real_group_cn",
+        chatKind: "group",
+        limit: 10,
+      });
+      expect(histAll.ok).toBe(true);
+      expect(histAll.source).toBe("remote");
+      expect(histAll.messages.map((m) => m.body)).toEqual([
+        "最早一条消息",
+        "富文本标题\n正文内容",
+        "卡片进度更新",
+      ]);
+
+      const histAfter = await fsTransport.fetchHistory({
+        scopeKey: "feishu/cli_bin_bot/group/oc_real_group_cn",
+        chatId: "oc_real_group_cn",
+        chatKind: "group",
+        limit: 10,
+        afterMessageId: "om_hist_1",
+      });
+      expect(histAfter.messages.map((m) => m.eventId)).toEqual(["om_hist_2", "om_hist_3"]);
+
+      // 6. reaction.add maps Unicode 👀 / ✅ / 👍 to Feishu official emoji_type enums
+      const rxEyes = await fsTransport.callAction({
+        scopeKey: "feishu/cli_bin_bot/group/oc_real_group_cn",
+        chatId: "oc_real_group_cn",
+        chatKind: "group",
+        action: "reaction.add",
+        eventId: "om_topic_1",
+        args: { emoji: "👀" },
+      });
+      expect(rxEyes.ok).toBe(true);
+      expect(rxEyes.result?.emojiType).toBe("OnIt");
+
+      const rxDone = await fsTransport.callAction({
+        scopeKey: "feishu/cli_bin_bot/group/oc_real_group_cn",
+        chatId: "oc_real_group_cn",
+        chatKind: "group",
+        action: "reaction.add",
+        eventId: "om_topic_1",
+        args: { emoji: "✅" },
+      });
+      expect(rxDone.ok).toBe(true);
+      expect(rxDone.result?.emojiType).toBe("DONE");
+
+      // 7. Native Feishu approval card dispatch & in-place feishu.card.update freeze
+      const trackedCards = new Map<string, TrackedApprovalCard[]>();
+      const fakeSupervisor = {
+        getTransport: (p: string, b: string) =>
+          p === "feishu" && b === "cli_bin_bot" ? fsTransport : undefined,
+        callAction: (_p: string, _b: string, req: Parameters<FeishuWorldTransport["callAction"]>[0]) =>
+          fsTransport.callAction(req),
+      } as unknown as WorldTransportSupervisor;
+      const fakeWorldState = {
+        listBindings: () => [],
+        listAccounts: () => [],
+        listDiscoveredScopes: () => [],
+        findQuestion: (id: string) => savedQuestions.get(id) ?? null,
+        upsertQuestion: (q: WorldQuestionRecord) => {
+          savedQuestions.set(q.id, q);
+          return q;
+        },
+      };
+      const savedQuestions = new Map<string, WorldQuestionRecord>();
+      const fakeHistory = { getPolicy: () => ({ retain: false }) };
+      const sampleApproval: WorldApprovalRecord = {
+        id: "appr_fs_live_1",
+        kind: "file_send",
+        kindLabel: "外部文件发送确认",
+        status: "pending",
+        title: "发送测试报告",
+        summary: "向测试群发送报告",
+        impact: "发送一份附件",
+        sourceScopeKey: "feishu/cli_bin_bot/group/oc_real_group_cn",
+        requestedBy: "ou_owner_cn",
+        payload: { platform: "feishu", botId: "cli_bin_bot" },
+        viewVersion: 1,
+        createdAt: new Date().toISOString(),
+      };
+      const apprCardRes = await dispatchNativeApprovalCard(
+        {
+          worldState: fakeWorldState as never,
+          messagingHistory: fakeHistory as never,
+          transportSupervisor: fakeSupervisor,
+          approvalCardMessages: trackedCards,
+          now: () => Date.now(),
+          deliverOutbound: async (args) => {
+            const sent = await fsTransport.sendMessage({
+              scopeKey: args.binding.scopeKey,
+              chatKind: args.binding.chatKind,
+              chatId: args.chatId,
+              text: args.text,
+              markdown: args.markdown,
+              mode: "send",
+              buttons: args.buttons,
+            });
+            return {
+              id: "rcpt_appr_1",
+              scopeKey: args.binding.scopeKey,
+              platform: "feishu",
+              botId: "cli_bin_bot",
+              chatId: args.chatId,
+              sessionId: "s1",
+              text: args.text,
+              markdown: true,
+              deliveredAt: new Date().toISOString(),
+              transportDelivered: sent.ok,
+              remoteMessageId: sent.remoteMessageId,
+            };
+          },
+        },
+        sampleApproval,
+        { targetScopeKey: "feishu/cli_bin_bot/group/oc_real_group_cn" },
+      );
+      expect(apprCardRes.ok).toBe(true);
+      expect(apprCardRes.dispatched).toBe(true);
+      expect(apprCardRes.platform).toBe("feishu");
+      expect(apprCardRes.messageId).toBeTruthy();
+
+      // Verify interactive card sent to Feishu contains action buttons with structured value
+      const sentApprReq = restCalls.find(
+        (r) =>
+          r.method === "POST" &&
+          r.path === "/open-apis/im/v1/messages" &&
+          r.body?.msg_type === "interactive" &&
+          String(r.body?.content ?? "").includes("appr_fs_live_1"),
+      );
+      expect(sentApprReq).toBeDefined();
+      const parsedApprCard = JSON.parse(String(sentApprReq!.body!.content)) as {
+        elements: Array<{ tag: string; actions?: Array<{ value: Record<string, unknown> }> }>;
+      };
+      const actionRow = parsedApprCard.elements.find((e) => e.tag === "action");
+      expect(actionRow?.actions?.[0]?.value).toMatchObject({
+        kind: "approval",
+        approvalId: "appr_fs_live_1",
+        decision: "approve",
+        viewVersion: 1,
+      });
+
+      await updateDispatchedApprovalCards(
+        {
+          transportSupervisor: fakeSupervisor,
+          approvalCardMessages: trackedCards,
+          log: () => {},
+        },
+        { ...sampleApproval, status: "approved", resolvedBy: "ou_owner_cn" },
+        { applied: true, kind: "file_send", summary: "已投递" },
+      );
+      expect(
+        restCalls.some(
+          (r) =>
+            r.method === "PATCH" &&
+            r.path === `/open-apis/im/v1/messages/${apprCardRes.messageId}` &&
+            String(r.body?.content ?? "").includes("已批准"),
+        ),
+      ).toBe(true);
+
+      // 8. Native Feishu interactive question card (askUser -> renderMode: "buttons") & freeze via feishu.card.update
+      const askRes = await askUser(
+        {
+          worldState: fakeWorldState as never,
+          messagingHistory: fakeHistory as never,
+          now: () => Date.now(),
+          deliverOutbound: async (args) => {
+            const sent = await fsTransport.sendMessage({
+              scopeKey: args.binding.scopeKey,
+              chatKind: args.binding.chatKind,
+              chatId: args.chatId,
+              text: args.text,
+              markdown: args.markdown,
+              mode: "send",
+              buttons: args.buttons,
+            });
+            return {
+              id: "rcpt_q_1",
+              scopeKey: args.binding.scopeKey,
+              platform: "feishu",
+              botId: "cli_bin_bot",
+              chatId: args.chatId,
+              sessionId: "s1",
+              text: args.text,
+              markdown: true,
+              deliveredAt: new Date().toISOString(),
+              transportDelivered: sent.ok,
+              remoteMessageId: sent.remoteMessageId,
+            };
+          },
+        },
+        {
+          scopeKey: "feishu/cli_bin_bot/group/oc_real_group_cn",
+          question: "请选择发布环境",
+          options: [
+            { id: "staging", label: "预发环境" },
+            { id: "prod", label: "正式环境" },
+          ],
+        },
+      );
+      expect(askRes.question.renderMode).toBe("buttons");
+      expect(askRes.delivery.renderMode).toBe("buttons");
+      expect(askRes.delivery.messageId).toBeTruthy();
+
+      const ansRes = await answerQuestion(
+        {
+          worldState: fakeWorldState as never,
+          messagingHistory: fakeHistory as never,
+          runner: {} as never,
+          transportSupervisor: fakeSupervisor,
+          now: () => Date.now(),
+          log: () => {},
+          recordActivity: () => ({ id: "a1", kind: "action", status: "ok", summary: "", at: "" }),
+          isTrustedController: () => true,
+          deliverOutbound: async () => ({} as never),
+          createDeliveryRecord: () => ({} as never),
+          dispatchToSession: async () => [],
+          bumpInbound: () => {},
+        },
+        askRes.question.id,
+        { optionId: "prod", answeredBy: "ou_owner_cn", senderId: "ou_owner_cn" },
+      );
+      expect(ansRes.ok).toBe(true);
+      expect(
+        restCalls.some(
+          (r) =>
+            r.method === "PATCH" &&
+            r.path === `/open-apis/im/v1/messages/${askRes.delivery.messageId}` &&
+            String(r.body?.content ?? "").includes("正式环境"),
+        ),
+      ).toBe(true);
+    } finally {
+      await fsTransport.stop();
+      (activeSocket as Socket | null)?.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

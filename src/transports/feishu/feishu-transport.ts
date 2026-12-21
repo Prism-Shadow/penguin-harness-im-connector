@@ -3,9 +3,10 @@
  * - Tenant access token exchange & early refresh (`POST /open-apis/auth/v3/tenant_access_token/internal`)
  * - Live probe (`tenant_access_token` + `GET /open-apis/bot/v3/info`)
  * - Persistent WebSocket long connection (via configured `gatewayUrl` or `POST /callback/ws/endpoint`)
- *   with heartbeat & half-open drop exponential backoff auto-reconnect
- * - Inbound `im.message.receive_v1` + attachment download
- * - Delegates outbound send, remote history, and platform actions to `./feishu-api.js`
+ *   supporting official binary Protobuf `pbbp2.Frame` (ping/pong, chunk reassembly, <3s binary ACK,
+ *   `im.message.receive_v1` events, and `card.action.trigger` callbacks) AND JSON mock WS compatibility
+ * - Real group name lookup & caching (`GET /open-apis/im/v1/chats/:chat_id`)
+ * - Inbound attachment download + delegates outbound send, remote history, and platform actions to `./feishu-api.js`
  */
 
 import type {
@@ -18,12 +19,10 @@ import {
   TRANSPORT_STATE_LABELS,
   collectCredentialSecrets,
   computeReconnectDelayMs,
-  guessMimeType,
   isRecord,
   normalizeBaseUrl,
   redactSecrets,
   sanitizeErrorText,
-  sanitizeFileName,
   type WorldPlatformTransport,
   type WorldTransportActionResult,
   type WorldTransportHistoryResult,
@@ -34,15 +33,40 @@ import {
 } from "../types.js";
 import {
   callFeishuAction,
+  downloadFeishuAttachment,
   fetchFeishuHistory,
   sendFeishuMessage,
   type FeishuApiHost,
   type FeishuApiJsonResponse,
 } from "./feishu-api.js";
+import {
+  FEISHU_FRAME_METHOD_CONTROL,
+  FEISHU_FRAME_METHOD_DATA,
+  FeishuChunkAssembler,
+  buildFeishuCardActionPayload,
+  buildFeishuDataAckFrame,
+  buildFeishuPingFrame,
+  decodeFeishuFrame,
+  encodeFeishuFrame,
+  getFrameHeader,
+  parseServiceIdFromWsUrl,
+  rawWsDataToBytes,
+  type FeishuProtoFrame,
+} from "./feishu-proto.js";
+
+export * from "./feishu-api.js";
+export * from "./feishu-proto.js";
 
 const CALL_TIMEOUT_MS = 15_000;
-const TRANSFER_TIMEOUT_MS = 60_000;
 const TOKEN_REFRESH_MARGIN_SEC = 60;
+const MAX_CHAT_NAME_CACHE = 2_000;
+
+function firstNonEmpty(...values: unknown[]): string | undefined {
+  for (const val of values) {
+    if (typeof val === "string" && val.trim() !== "") return val.trim();
+  }
+  return undefined;
+}
 
 /** Live WebSocket + REST transport for a Feishu (Lark) bot account. */
 export class FeishuWorldTransport implements WorldPlatformTransport {
@@ -56,13 +80,20 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
   private readonly secrets: string[];
   private readonly reconnectBaseMs: number;
   private readonly reconnectMaxMs: number;
-  private readonly heartbeatMs: number;
+  private readonly explicitHeartbeatMs?: number;
+  private effectiveHeartbeatMs: number;
 
   private cachedToken = "";
   private tokenExpiresAtMs = 0;
   private tokenInFlight: Promise<string> | null = null;
   private resolvedGatewayUrl: string | null = null;
   private botOpenId: string | null = null;
+  private serviceId = 0;
+  private pingSeq = 0n;
+
+  private readonly chunkAssembler = new FeishuChunkAssembler();
+  private readonly chatNameCache = new Map<string, string>();
+  private readonly chatNameInFlight = new Map<string, Promise<string | null>>();
 
   private ws: WebSocket | null = null;
   private stopped = true;
@@ -82,7 +113,8 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     this.secrets = collectCredentialSecrets(opts.credentials);
     this.reconnectBaseMs = opts.endpoints?.reconnectBaseMs ?? 200;
     this.reconnectMaxMs = opts.endpoints?.reconnectMaxMs ?? 30_000;
-    this.heartbeatMs = opts.endpoints?.heartbeatMs ?? 15_000;
+    this.explicitHeartbeatMs = opts.endpoints?.heartbeatMs;
+    this.effectiveHeartbeatMs = opts.endpoints?.heartbeatMs ?? 15_000;
 
     this.status = {
       platform: "feishu",
@@ -200,9 +232,26 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     };
   }
 
+  private updatePingIntervalSec(pingIntervalSec: unknown, socket?: WebSocket): void {
+    const sec = Number(pingIntervalSec);
+    if (!Number.isFinite(sec) || sec <= 0) return;
+    const nextMs = Math.max(50, Math.round(sec * 1000));
+    if (nextMs === this.effectiveHeartbeatMs) return;
+    this.effectiveHeartbeatMs = nextMs;
+    if (socket && this.ws === socket && !this.stopped && this.heartbeatTimer) {
+      this.startHeartbeat(socket);
+    }
+  }
+
   private async resolveGatewayUrl(): Promise<string> {
-    if (this.configuredGatewayUrl) return this.configuredGatewayUrl;
-    if (this.resolvedGatewayUrl) return this.resolvedGatewayUrl;
+    if (this.configuredGatewayUrl) {
+      this.serviceId = parseServiceIdFromWsUrl(this.configuredGatewayUrl);
+      return this.configuredGatewayUrl;
+    }
+    if (this.resolvedGatewayUrl) {
+      this.serviceId = parseServiceIdFromWsUrl(this.resolvedGatewayUrl);
+      return this.resolvedGatewayUrl;
+    }
     const res = await fetch(`${this.apiBaseUrl}/callback/ws/endpoint`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -211,14 +260,55 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     });
     const parsed = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     const data = isRecord(parsed?.data) ? parsed.data : {};
-    const wsUrl =
-      typeof data.URL === "string" ? data.URL : typeof data.url === "string" ? data.url : "";
+    const wsUrl = firstNonEmpty(data.URL, data.url) ?? "";
     if (!res.ok || !wsUrl) {
       throw new Error(`获取飞书长连接地址失败 (HTTP ${res.status})`);
     }
+    const clientCfg = isRecord(data.ClientConfig) ? data.ClientConfig : null;
+    if (clientCfg && this.explicitHeartbeatMs === undefined) {
+      this.updatePingIntervalSec(clientCfg.PingInterval);
+    }
+    this.serviceId = parseServiceIdFromWsUrl(wsUrl);
     this.resolvedGatewayUrl = wsUrl;
     this.setStatus({ gatewayUrl: wsUrl });
     return wsUrl;
+  }
+
+  private cacheGroupName(chatId: string, name: string): void {
+    if (this.chatNameCache.size >= MAX_CHAT_NAME_CACHE) {
+      const oldest = this.chatNameCache.keys().next().value;
+      if (oldest !== undefined) this.chatNameCache.delete(oldest);
+    }
+    this.chatNameCache.set(chatId, name);
+  }
+
+  private async resolveGroupName(chatId: string): Promise<string | null> {
+    if (!chatId) return null;
+    const cached = this.chatNameCache.get(chatId);
+    if (cached !== undefined) return cached;
+    let inFlight = this.chatNameInFlight.get(chatId);
+    if (!inFlight) {
+      inFlight = (async () => {
+        try {
+          const res = await this.apiJson<{ name?: string }>(
+            "GET",
+            `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`,
+          );
+          const name = typeof res.data?.name === "string" ? res.data.name.trim() : "";
+          if (res.ok && name) {
+            this.cacheGroupName(chatId, name);
+            return name;
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      })().finally(() => {
+        this.chatNameInFlight.delete(chatId);
+      });
+      this.chatNameInFlight.set(chatId, inFlight);
+    }
+    return inFlight;
   }
 
   async probe(): Promise<WorldTransportProbeResult> {
@@ -294,6 +384,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
   async stop(): Promise<void> {
     this.stopped = true;
     this.clearTimers();
+    this.chunkAssembler.clear();
     const socket = this.ws;
     this.ws = null;
     if (socket) {
@@ -342,6 +433,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     if (this.stopped) return;
 
     const socket = new WebSocket(wsUrl);
+    socket.binaryType = "arraybuffer";
     this.ws = socket;
 
     socket.addEventListener("open", () => {
@@ -374,12 +466,24 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     });
   }
 
+  private sendHeartbeatPing(socket: WebSocket): void {
+    try {
+      if (this.serviceId > 0) {
+        socket.send(buildFeishuPingFrame(this.serviceId, ++this.pingSeq));
+      } else {
+        socket.send(JSON.stringify({ type: "ping", ts: Date.now() }));
+      }
+    } catch {
+      // close event will handle reconnect
+    }
+  }
+
   private startHeartbeat(socket: WebSocket): void {
     if (this.heartbeatTimer) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
-    const effectiveMs = Math.max(50, this.heartbeatMs);
+    const effectiveMs = Math.max(50, this.effectiveHeartbeatMs);
     this.awaitingPong = false;
     this.heartbeatTimer = setInterval(() => {
       if (this.ws !== socket || this.stopped) return;
@@ -396,16 +500,16 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
         return;
       }
       this.awaitingPong = true;
-      try {
-        socket.send(JSON.stringify({ type: "ping", ts: Date.now() }));
-      } catch {
-        // close event will handle reconnect
-      }
+      this.sendHeartbeatPing(socket);
     }, effectiveMs);
   }
 
   private handleDisconnect(code: number, reason: string): void {
     this.clearTimers();
+    this.chunkAssembler.clear();
+    if (!this.configuredGatewayUrl) {
+      this.resolvedGatewayUrl = null;
+    }
     if (this.stopped) return;
     const attempts = this.status.reconnectAttempts + 1;
     this.setStatus({
@@ -441,38 +545,85 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     }
     const key =
       messageType === "image"
-        ? typeof parsedContent.image_key === "string"
-          ? parsedContent.image_key
-          : ""
-        : typeof parsedContent.file_key === "string"
-          ? parsedContent.file_key
-          : "";
+        ? firstNonEmpty(parsedContent.image_key)
+        : firstNonEmpty(parsedContent.file_key);
     if (!key) return null;
     const retain = this.opts.mediaStager?.shouldRetainScopeMedia(scopeKey) ?? true;
+    const fileName =
+      firstNonEmpty(parsedContent.file_name) ??
+      (messageType === "image" ? `${key}.png` : `${key}.bin`);
     return this.downloadAttachment({
       scopeKey,
       mediaId: `${messageId}:${key}`,
-      fileName:
-        typeof parsedContent.file_name === "string"
-          ? parsedContent.file_name
-          : messageType === "image"
-            ? `${key}.png`
-            : `${key}.bin`,
+      fileName,
       kind: messageType === "image" ? "image" : "file",
       retain,
     }).catch(() => null);
   }
 
-  private async handleWsMessage(socket: WebSocket, rawData: unknown): Promise<void> {
-    const text =
-      typeof rawData === "string"
-        ? rawData
-        : rawData instanceof ArrayBuffer
-          ? Buffer.from(rawData).toString("utf8")
-          : Buffer.isBuffer(rawData)
-            ? rawData.toString("utf8")
-            : String(rawData);
+  private applyPongPayload(socket: WebSocket, payload: Uint8Array | undefined): void {
+    if (!payload || payload.length === 0) return;
+    try {
+      const parsed: unknown = JSON.parse(Buffer.from(payload).toString("utf8"));
+      if (isRecord(parsed)) {
+        this.updatePingIntervalSec(parsed.PingInterval, socket);
+      }
+    } catch {
+      // ignore non-JSON pong payload
+    }
+  }
 
+  private async handleBinaryProtoFrame(
+    socket: WebSocket,
+    protoFrame: FeishuProtoFrame,
+  ): Promise<void> {
+    const frameType = (getFrameHeader(protoFrame.headers, "type") ?? "").toLowerCase();
+    if (protoFrame.method === FEISHU_FRAME_METHOD_CONTROL) {
+      if (frameType === "pong") {
+        this.awaitingPong = false;
+        this.applyPongPayload(socket, protoFrame.payload);
+      } else if (frameType === "ping") {
+        const pong = encodeFeishuFrame({
+          seqId: protoFrame.seqId,
+          logId: protoFrame.logId,
+          service: protoFrame.service || this.serviceId,
+          method: FEISHU_FRAME_METHOD_CONTROL,
+          headers: [{ key: "type", value: "pong" }],
+        });
+        try {
+          socket.send(pong);
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
+    if (protoFrame.method !== FEISHU_FRAME_METHOD_DATA) return;
+    const startedAt = Date.now();
+    const assembled = this.chunkAssembler.push(protoFrame, startedAt);
+    if (!assembled) return;
+
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      const raw: unknown = JSON.parse(Buffer.from(assembled).toString("utf8"));
+      if (isRecord(raw)) parsed = raw;
+    } catch {
+      parsed = null;
+    }
+
+    // Immediately ACK within Feishu's 3-second deadline before dispatching handlers.
+    try {
+      socket.send(buildFeishuDataAckFrame(protoFrame, { code: 200 }, Date.now() - startedAt));
+    } catch {
+      // ignore
+    }
+
+    if (!parsed) return;
+    await this.dispatchFeishuPayload(parsed, frameType);
+  }
+
+  private async handleJsonWsText(socket: WebSocket, text: string): Promise<void> {
     let frame: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(text);
@@ -496,17 +647,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     }
 
     const header = isRecord(frame.header) ? frame.header : {};
-    const eventType =
-      typeof header.event_type === "string"
-        ? header.event_type
-        : typeof frame.event_type === "string"
-          ? frame.event_type
-          : "";
-    const event = isRecord(frame.event) ? frame.event : frame;
-    const message = isRecord(event.message) ? event.message : null;
-    if (!message || (eventType && eventType !== "im.message.receive_v1")) return;
-
-    const eventId = typeof header.event_id === "string" ? header.event_id : undefined;
+    const eventId = firstNonEmpty(header.event_id);
     if (eventId) {
       try {
         socket.send(JSON.stringify({ type: "ack", event_id: eventId }));
@@ -514,32 +655,110 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
         // ignore
       }
     }
+    await this.dispatchFeishuPayload(frame);
+  }
 
+  private async handleWsMessage(socket: WebSocket, rawData: unknown): Promise<void> {
+    if (typeof rawData === "string") {
+      await this.handleJsonWsText(socket, rawData);
+      return;
+    }
+    const bytes = await rawWsDataToBytes(rawData);
+    if (!bytes || bytes.length === 0) return;
+    if (bytes[0] === 0x7b) {
+      await this.handleJsonWsText(socket, Buffer.from(bytes).toString("utf8"));
+      return;
+    }
+    let protoFrame: FeishuProtoFrame;
+    try {
+      protoFrame = decodeFeishuFrame(bytes);
+    } catch {
+      return;
+    }
+    await this.handleBinaryProtoFrame(socket, protoFrame);
+  }
+
+  private async dispatchFeishuPayload(
+    frame: Record<string, unknown>,
+    hintType = "",
+  ): Promise<void> {
+    const header = isRecord(frame.header) ? frame.header : {};
+    const eventType = firstNonEmpty(header.event_type, frame.event_type) ?? "";
+    const event = isRecord(frame.event) ? frame.event : frame;
+    if (hintType === "card" || eventType === "card.action.trigger") {
+      await this.dispatchCardAction(header, event);
+      return;
+    }
+    const message = isRecord(event.message) ? event.message : null;
+    if (!message || (eventType && eventType !== "im.message.receive_v1")) return;
+    await this.dispatchMessageEvent(header, event, message);
+  }
+
+  private async dispatchCardAction(
+    header: Record<string, unknown>,
+    event: Record<string, unknown>,
+  ): Promise<void> {
+    const built = buildFeishuCardActionPayload({
+      botId: this.botId,
+      appId: this.appId,
+      header,
+      event,
+    });
+    const chatName =
+      built.openChatId && built.chatKind === "group"
+        ? await this.resolveGroupName(built.openChatId)
+        : null;
+
+    await this.opts.callbacks.onInbound({
+      platform: "feishu",
+      botId: this.botId,
+      scopeKey: built.scopeKey,
+      ...(chatName ? { chatLabel: chatName } : {}),
+      ...(built.interactionId ? { interactionId: built.interactionId } : {}),
+      frame: built.frame,
+    });
+  }
+
+  private async dispatchMessageEvent(
+    header: Record<string, unknown>,
+    event: Record<string, unknown>,
+    message: Record<string, unknown>,
+  ): Promise<void> {
     const chatType = typeof message.chat_type === "string" ? message.chat_type : "group";
     const chatKind: WorldChatKind = chatType === "p2p" ? "private" : "group";
-    const chatId = typeof message.chat_id === "string" ? message.chat_id : "fs_chat";
-    const threadId =
-      typeof message.thread_id === "string" && message.thread_id ? message.thread_id : undefined;
+    const chatId = firstNonEmpty(message.chat_id) ?? "fs_chat";
+    const topicId =
+      chatKind === "group" ? firstNonEmpty(message.thread_id, message.root_id) : undefined;
     const messageId = typeof message.message_id === "string" ? message.message_id : "";
     const messageType = typeof message.message_type === "string" ? message.message_type : "text";
-    const scopeKey = threadId
-      ? `feishu/${this.botId}/${chatKind}/${chatId}/thread/${threadId}`
+    const scopeKey = topicId
+      ? `feishu/${this.botId}/${chatKind}/${chatId}/topic/${topicId}`
       : `feishu/${this.botId}/${chatKind}/${chatId}`;
+
+    let chatName = firstNonEmpty(message.chat_name);
+    if (chatName && chatKind === "group") {
+      this.cacheGroupName(chatId, chatName);
+    } else if (chatKind === "group") {
+      chatName = (await this.resolveGroupName(chatId)) ?? undefined;
+    }
 
     const staged = await this.resolveInboundAttachment(message, messageId, messageType, scopeKey);
     const attachments = staged ? [staged] : [];
+    const enrichedMessage = chatName ? { ...message, chat_name: chatName } : message;
+    const enrichedEvent = chatName ? { ...event, message: enrichedMessage } : event;
 
     await this.opts.callbacks.onInbound({
       platform: "feishu",
       botId: this.botId,
       scopeKey,
+      ...(chatName ? { chatLabel: chatName } : {}),
       frame: {
         header: {
           ...header,
-          app_id: typeof header.app_id === "string" ? header.app_id : this.appId,
+          app_id: firstNonEmpty(header.app_id) ?? this.appId,
           event_type: "im.message.receive_v1",
         },
-        event,
+        event: enrichedEvent,
       },
       ...(attachments.length > 0 ? { attachments } : {}),
     });
@@ -553,51 +772,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     kind: WorldHistoryAttachment["kind"];
     retain: boolean;
   }): Promise<WorldHistoryAttachment | null> {
-    const token = await this.getTenantAccessToken();
-    let downloadUrl = req.url;
-    let resourceKey = req.mediaId;
-    if (!downloadUrl && req.mediaId && req.mediaId.includes(":")) {
-      const [messageId, fileKey] = req.mediaId.split(":", 2);
-      if (messageId && fileKey) {
-        resourceKey = fileKey;
-        const resourceType = req.kind === "image" ? "image" : "file";
-        downloadUrl = `${this.apiBaseUrl}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(fileKey)}?type=${resourceType}`;
-      }
-    }
-    if (!downloadUrl) return null;
-
-    const res = await fetch(downloadUrl, {
-      headers: { authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
-    });
-    if (!res.ok) return null;
-    const data = Buffer.from(await res.arrayBuffer());
-    const mimeType =
-      res.headers.get("content-type")?.split(";")[0]?.trim() ||
-      guessMimeType(req.fileName, req.kind);
-    const fileName = sanitizeFileName(
-      req.fileName,
-      req.kind === "image" ? "feishu_image.png" : "feishu_file.bin",
-    );
-    if (this.opts.mediaStager) {
-      return this.opts.mediaStager.stageInboundMedia({
-        scopeKey: req.scopeKey,
-        kind: req.kind,
-        data,
-        fileName,
-        mimeType,
-        mediaId: resourceKey,
-        retain: req.retain,
-      });
-    }
-    return {
-      kind: req.kind,
-      label: fileName,
-      fileName,
-      mimeType,
-      sizeBytes: data.length,
-      ...(resourceKey ? { mediaId: resourceKey } : {}),
-    };
+    return downloadFeishuAttachment(this.apiHost, this.opts.mediaStager, req);
   }
 
   async sendMessage(req: WorldTransportOutboundRequest): Promise<WorldTransportOutboundResult> {
@@ -610,6 +785,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     chatKind: WorldChatKind;
     threadId?: string;
     limit: number;
+    afterMessageId?: string;
   }): Promise<WorldTransportHistoryResult> {
     return fetchFeishuHistory(this.apiHost, req);
   }

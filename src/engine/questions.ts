@@ -233,6 +233,47 @@ function parseDiscordQuestionCallback(
   });
 }
 
+function parseFeishuQuestionCallback(
+  req: WorldIngestRequest,
+  botId: string,
+): ParsedQuestionCallback | null {
+  const { frame } = req;
+  const header = asRecord(frame.header);
+  const event = isRecord(frame.event) ? frame.event : frame;
+  const action = asRecord(event.action);
+  const value = asRecord(action.value);
+  const rawCb = firstString(value.callbackData, value.data);
+  const cbMatch = rawCb ? WASK_CALLBACK_RE.exec(rawCb.trim()) : null;
+  const questionId = cbMatch?.[1] ?? asNonEmptyString(value.questionId);
+  const optionId = cbMatch?.[2] ?? asNonEmptyString(value.optionId);
+  if (!questionId || !optionId) return null;
+
+  const operator = asRecord(event.operator);
+  const context = asRecord(event.context);
+  const senderId = firstString(operator.open_id, operator.user_id, event.open_id, frame.senderId);
+  const chatKind: WorldChatKind = value.chatKind === "private" ? "private" : "group";
+  const chatId = firstString(context.open_chat_id, event.open_chat_id, value.chatId);
+  const scopeKey =
+    req.scopeKey ??
+    asNonEmptyString(value.scopeKey) ??
+    (chatId ? `feishu/${botId}/${chatKind}/${chatId}` : undefined);
+
+  return omitUndefined<ParsedQuestionCallback>({
+    interactionId:
+      firstString(header.event_id, value.interactionId, event.token, req.interactionId) ??
+      `fs_ask_${randomUUID().slice(0, 10)}`,
+    questionId,
+    optionId,
+    senderId,
+    senderLabel: firstString(operator.name, operator.open_id, operator.user_id, senderId),
+    botId,
+    chatKind,
+    chatId,
+    scopeKey,
+    messageId: firstString(context.open_message_id, event.open_message_id, value.messageId),
+  });
+}
+
 export function extractQuestionCallback(req: WorldIngestRequest): ParsedQuestionCallback | null {
   const { platform, frame } = req;
   const botId = extractBotId(req);
@@ -245,6 +286,9 @@ export function extractQuestionCallback(req: WorldIngestRequest): ParsedQuestion
   }
   if (platform === "discord" && asNonEmptyString(frame.t) === "INTERACTION_CREATE") {
     return parseDiscordQuestionCallback(req, botId);
+  }
+  if (platform === "feishu") {
+    return parseFeishuQuestionCallback(req, botId);
   }
   return null;
 }
@@ -369,7 +413,7 @@ function buildFallbackQuestionBinding(
   });
 }
 
-/** Sends a structured multi-option question card (buttons on Telegram/Discord, numbered text elsewhere). */
+/** Sends a structured multi-option question card (buttons on Telegram/Discord/Feishu, numbered text elsewhere). */
 export async function askUser(
   port: Pick<QuestionsPort, "worldState" | "messagingHistory" | "now" | "deliverOutbound">,
   args: WorldAskUserArgs,
@@ -401,7 +445,9 @@ export async function askUser(
     ? [...new Set(args.allowedSenderIds.map((s) => String(s ?? "").trim()).filter(Boolean))]
     : undefined;
   const renderMode: "buttons" | "text" =
-    parsed.platform === "telegram" || parsed.platform === "discord" ? "buttons" : "text";
+    parsed.platform === "telegram" || parsed.platform === "discord" || parsed.platform === "feishu"
+      ? "buttons"
+      : "text";
 
   const sendBinding =
     existingBinding ?? buildFallbackQuestionBinding(port, scopeKey, parsed, sessionId, createdAt);
@@ -460,13 +506,20 @@ async function freezeQuestionButtonCard(
     updated.renderMode !== "buttons" ||
     !updated.messageId ||
     !parsedScope ||
-    (parsedScope.platform !== "telegram" && parsedScope.platform !== "discord") ||
+    (parsedScope.platform !== "telegram" &&
+      parsedScope.platform !== "discord" &&
+      parsedScope.platform !== "feishu") ||
     !port.transportSupervisor.getTransport(parsedScope.platform, parsedScope.botId)
   ) {
     return;
   }
   const editAction =
-    parsedScope.platform === "telegram" ? "telegram.message.edit" : "discord.message.edit";
+    parsedScope.platform === "telegram"
+      ? "telegram.message.edit"
+      : parsedScope.platform === "discord"
+        ? "discord.message.edit"
+        : "feishu.card.update";
+  const frozenText = `✅ 已选择：${matched.label}（由 ${answeredBy} 确认）\n原问题：${updated.question}`;
   try {
     await port.transportSupervisor.callAction(parsedScope.platform, parsedScope.botId, {
       scopeKey: updated.scopeKey,
@@ -476,7 +529,8 @@ async function freezeQuestionButtonCard(
       action: editAction,
       args: {
         messageId: updated.messageId,
-        text: `✅ 已选择：${matched.label}（由 ${answeredBy} 确认）\n原问题：${updated.question}`,
+        text: frozenText,
+        ...(parsedScope.platform === "feishu" ? { markdown: frozenText } : {}),
         clearButtons: true,
       },
       eventId: updated.messageId,

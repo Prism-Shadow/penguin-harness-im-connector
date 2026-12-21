@@ -1,8 +1,8 @@
 /**
- * World Native IM Approval Cards (Telegram & Discord).
+ * World Native IM Approval Cards (Telegram, Discord & Feishu).
  *
  * Responsibilities:
- * - Resolving the primary trusted owner's Telegram/Discord private scope for auto-pushing cards
+ * - Resolving the primary trusted owner's Telegram/Discord/Feishu private scope for auto-pushing cards
  * - Dispatching interactive approval button cards (`✅ 批准` / `❌ 拒绝`)
  * - Freezing / updating dispatched cards in place after approval resolution
  */
@@ -26,8 +26,14 @@ import {
   type DeliverOutboundArgs,
 } from "./runtime-bridge.js";
 
+export type NativeApprovalCardPlatform = "telegram" | "discord" | "feishu";
+
+function isNativeCardPlatform(value: unknown): value is NativeApprovalCardPlatform {
+  return value === "telegram" || value === "discord" || value === "feishu";
+}
+
 export interface TrackedApprovalCard {
-  platform: "telegram" | "discord";
+  platform: NativeApprovalCardPlatform;
   botId: string;
   scopeKey: string;
   chatKind: WorldChatKind;
@@ -75,7 +81,7 @@ export function trackApprovalCardMessage(
   }
 }
 
-/** Finds the best trusted owner Telegram/Discord DM scope to receive a native approval card. */
+/** Finds the best trusted owner Telegram/Discord/Feishu DM scope to receive a native approval card. */
 export function resolveAutoApprovalCardTarget(
   port: Pick<ApprovalCardsPort, "worldState" | "transportSupervisor">,
   approval: WorldApprovalRecord,
@@ -89,12 +95,12 @@ export function resolveAutoApprovalCardTarget(
   const preferredBotId = payloadBotId ?? sourceParsed?.botId;
 
   const allBindings = port.worldState.listBindings();
-  const candidateBots: Array<{ platform: "telegram" | "discord"; botId: string }> = [];
-  if ((preferredPlatform === "telegram" || preferredPlatform === "discord") && preferredBotId) {
+  const candidateBots: Array<{ platform: NativeApprovalCardPlatform; botId: string }> = [];
+  if (isNativeCardPlatform(preferredPlatform) && preferredBotId) {
     candidateBots.push({ platform: preferredPlatform, botId: preferredBotId });
   }
   for (const acc of port.worldState.listAccounts().filter((a) => a.enabled)) {
-    if (acc.platform !== "telegram" && acc.platform !== "discord") continue;
+    if (!isNativeCardPlatform(acc.platform)) continue;
     if (!candidateBots.some((b) => b.platform === acc.platform && b.botId === acc.botId)) {
       candidateBots.push({ platform: acc.platform, botId: acc.botId });
     }
@@ -107,7 +113,7 @@ export function resolveAutoApprovalCardTarget(
     for (const ctrl of controllers) {
       if (ctrl.sourceScopeKey) {
         const parsed = parseScopeKey(ctrl.sourceScopeKey, bot.platform, bot.botId);
-        if ((parsed.platform === "telegram" || parsed.platform === "discord") && parsed.chatKind === "private") {
+        if (isNativeCardPlatform(parsed.platform) && parsed.chatKind === "private") {
           return ctrl.sourceScopeKey;
         }
       }
@@ -128,7 +134,7 @@ export function resolveAutoApprovalCardTarget(
   return null;
 }
 
-/** Dispatches a Telegram/Discord interactive approval card with approve/reject buttons. */
+/** Dispatches a Telegram/Discord/Feishu interactive approval card with approve/reject buttons. */
 export async function dispatchNativeApprovalCard(
   port: Pick<
     ApprovalCardsPort,
@@ -139,11 +145,11 @@ export async function dispatchNativeApprovalCard(
 ): Promise<WorldNativeApprovalCardResult> {
   const targetScopeKey = opts?.targetScopeKey?.trim() || resolveAutoApprovalCardTarget(port, approval);
   if (!targetScopeKey) {
-    return { ok: false, dispatched: false, reason: "未找到可用的 Telegram 或 Discord 私聊/目标空间，无法发送原生交互审批卡片。" };
+    return { ok: false, dispatched: false, reason: "未找到可用的 Telegram、Discord 或飞书私聊/目标空间，无法发送原生交互审批卡片。" };
   }
   const firstSeg = targetScopeKey.split("/")[0];
-  if (firstSeg !== "telegram" && firstSeg !== "discord") {
-    return { ok: false, dispatched: false, scopeKey: targetScopeKey, reason: `原生交互审批按钮卡片仅支持 Telegram 或 Discord 空间（当前目标：${targetScopeKey}）。` };
+  if (!isNativeCardPlatform(firstSeg)) {
+    return { ok: false, dispatched: false, scopeKey: targetScopeKey, reason: `原生交互审批按钮卡片仅支持 Telegram、Discord 或飞书空间（当前目标：${targetScopeKey}）。` };
   }
 
   const parsed = parseScopeKey(targetScopeKey, firstSeg);
@@ -232,7 +238,7 @@ export async function dispatchNativeApprovalCard(
   };
 }
 
-/** Automatically pushes a native approval card if an active Telegram/Discord transport is online. */
+/** Automatically pushes a native approval card if an active Telegram/Discord/Feishu transport is online. */
 export async function maybeAutoDispatchApprovalCard(
   port: ApprovalCardsPort,
   approval: WorldApprovalRecord,
@@ -241,7 +247,7 @@ export async function maybeAutoDispatchApprovalCard(
   const targetScopeKey = resolveAutoApprovalCardTarget(port, approval);
   if (!targetScopeKey) return;
   const firstSeg = targetScopeKey.split("/")[0];
-  if (firstSeg !== "telegram" && firstSeg !== "discord") return;
+  if (!isNativeCardPlatform(firstSeg)) return;
   const parsed = parseScopeKey(targetScopeKey, firstSeg);
   if (!port.transportSupervisor.getTransport(firstSeg, parsed.botId)) return;
   try {
@@ -273,14 +279,25 @@ export async function updateDispatchedApprovalCards(
 
   for (const card of tracked) {
     if (!port.transportSupervisor.getTransport(card.platform, card.botId)) continue;
+    const editAction =
+      card.platform === "telegram"
+        ? "telegram.message.edit"
+        : card.platform === "discord"
+          ? "discord.message.edit"
+          : "feishu.card.update";
     try {
       await port.transportSupervisor.callAction(card.platform, card.botId, {
         scopeKey: card.scopeKey,
         chatId: card.chatId,
         chatKind: card.chatKind,
         ...(card.threadId ? { threadId: card.threadId } : {}),
-        action: card.platform === "telegram" ? "telegram.message.edit" : "discord.message.edit",
-        args: { messageId: card.messageId, text: updatedText, clearButtons: true },
+        action: editAction,
+        args: {
+          messageId: card.messageId,
+          text: updatedText,
+          ...(card.platform === "feishu" ? { markdown: updatedText } : {}),
+          clearButtons: true,
+        },
         eventId: card.messageId,
       });
     } catch (err) {
