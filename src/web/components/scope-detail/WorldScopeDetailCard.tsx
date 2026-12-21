@@ -29,6 +29,7 @@ import type {
   PatchWorldBindingPayload,
 } from "../../api";
 import { getPlatformBadgeMeta, resolveBotAccountName } from "../WorldBotSettingsBar";
+import { MultiSessionBindingRow } from "../MultiSessionBindingRow";
 import { WorldPlatformIcon } from "../WorldPlatformIcon";
 import { WorldPlaybookCards } from "../WorldPlaybookCards";
 import {
@@ -228,7 +229,11 @@ export function WorldScopeDetailCard(props: WorldScopeDetailCardProps) {
     onRefresh: props.onRefresh,
   });
 
-  const primaryBinding = detail.selectedScopeBindings[0];
+  const primaryBinding =
+    (currentSessionId
+      ? detail.selectedScopeBindings.find((b) => b.sessionId === currentSessionId && b.enabled) ??
+        detail.selectedScopeBindings.find((b) => b.sessionId === currentSessionId)
+      : undefined) ?? detail.selectedScopeBindings[0];
   const historyCount =
     detail.historyData?.count ?? selectedScope.capabilities.localHistoryCount ?? 0;
   const platformLabel = getPlatformBadgeMeta(
@@ -240,7 +245,7 @@ export function WorldScopeDetailCard(props: WorldScopeDetailCardProps) {
     detail.selectedPassThrough,
     primaryBinding?.on,
   );
-  const primarySessionId = selectedScope.boundSessionIds[0];
+  const primarySessionId = primaryBinding?.sessionId ?? selectedScope.boundSessionIds[0];
   const primarySessionLabel = primarySessionId
     ? (detail.sessionTitleById.get(primarySessionId) ??
       (primarySessionId === currentSessionId
@@ -282,6 +287,14 @@ export function WorldScopeDetailCard(props: WorldScopeDetailCardProps) {
             />
           ) : undefined
         }
+      />
+
+      <MultiSessionBindingRow
+        scope={selectedScope}
+        bindings={props.overview.bindings}
+        currentSessionId={currentSessionId}
+        availableSessions={props.availableSessions}
+        onOpenSession={props.onOpenSession}
       />
 
       <ScopeQuickControls

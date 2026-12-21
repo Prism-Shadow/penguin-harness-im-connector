@@ -190,16 +190,12 @@ function BotTreeNode({
           className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
         >
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="relative inline-flex shrink-0 items-center">
-              <WorldPlatformIcon platform={bot.platform} size={15} />
-              <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-surface p-[1px]">
-                <Dot
-                  tone={transport.tone}
-                  size="xs"
-                  pulse={bot.transportState === "reconnecting" || bot.transportState === "connecting"}
-                />
-              </span>
-            </span>
+            <Dot
+              tone={transport.tone}
+              size="xs"
+              pulse={bot.transportState === "reconnecting" || bot.transportState === "connecting"}
+            />
+            <WorldPlatformIcon platform={bot.platform} size={15} />
             <span className="truncate text-xs font-semibold text-fg">{bot.label}</span>
           </span>
           <Count n={scopeCount} />

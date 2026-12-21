@@ -296,6 +296,7 @@ export function WorldBotSettingsBar({
 export interface WorldBotFallbackCardProps {
   bot: WorldBotInfo;
   accounts: readonly WorldAccountRecord[];
+  boundSessionCount?: number;
   diagnostic: WorldDiagnosticResult | null;
   testing: boolean;
   busy: boolean;
@@ -308,6 +309,7 @@ export interface WorldBotFallbackCardProps {
 export function WorldBotFallbackCard({
   bot,
   accounts,
+  boundSessionCount = 0,
   diagnostic,
   testing,
   busy,
@@ -334,6 +336,7 @@ export function WorldBotFallbackCard({
               {bot.transportState === "connected" && bot.identityLabel
                 ? ` · ${bot.identityLabel}`
                 : ""}
+              {boundSessionCount > 0 ? ` · 全局配置（影响 ${boundSessionCount} 个对话）` : ""}
             </span>
           </>
         }

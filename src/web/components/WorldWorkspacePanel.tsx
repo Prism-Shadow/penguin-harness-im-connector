@@ -174,6 +174,7 @@ function WorkspaceBody({
         <WorldSimpleView
           overview={ws.overview}
           currentSessionId={sessionId}
+          availableSessions={ws.availableSessions}
           initialSelectedScopeKey={ws.selectedScopeKey}
           busy={ws.busy}
           chatSending={ws.chatSending}

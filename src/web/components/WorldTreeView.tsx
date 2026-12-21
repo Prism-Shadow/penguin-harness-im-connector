@@ -36,6 +36,7 @@ import { friendlyWorldError } from "../api-meta";
 import { BotTreeSection } from "./BotTreeSection";
 import { CurrentSessionScopesSection } from "./CurrentSessionScopesSection";
 import { WorldBotFallbackCard } from "./WorldBotSettingsBar";
+import { countBotBoundSessions } from "../hooks/workspace-helpers";
 import { WorldScopeDetailCard } from "./scope-detail/WorldScopeDetailCard";
 import {
   buildBotTree,
@@ -387,6 +388,7 @@ export function WorldTreeView(props: WorldTreeViewProps) {
     <WorldBotFallbackCard
       bot={st.activeBot}
       accounts={overview.accounts}
+      boundSessionCount={countBotBoundSessions(st.activeBot, overview)}
       diagnostic={st.activeDiagnostic}
       testing={st.testingBotKey === st.activeBotKey}
       busy={busy}

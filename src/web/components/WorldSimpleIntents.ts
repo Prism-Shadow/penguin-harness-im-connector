@@ -319,15 +319,9 @@ export function formatPlainScopeStatus(
 
 /** Maps a bot transport state to a plain Chinese status label and dot tone. */
 export function formatPlainBotStatus(bot: WorldBotInfo): PlainBotStatus {
-  if (bot.transportState === "error") {
-    return { label: "连接异常", tone: "danger", pulse: false };
-  }
-  if (bot.transportState === "reconnecting" || bot.transportState === "connecting") {
-    return { label: "重连中", tone: "attention", pulse: true };
-  }
-  if (bot.transportState === "connected" || bot.state === "connected") {
-    return { label: "在线", tone: "success", pulse: false };
-  }
+  if (bot.transportState === "error") return { label: "连接异常", tone: "danger", pulse: false };
+  if (bot.transportState === "reconnecting" || bot.transportState === "connecting") return { label: "重连中", tone: "attention", pulse: true };
+  if (bot.transportState === "connected" || bot.state === "connected") return { label: "在线", tone: "success", pulse: false };
   return { label: "离线", tone: "neutral", pulse: false };
 }
 
@@ -336,15 +330,18 @@ export function isBoundSimpleScope(scope: WorldScopeNode): boolean {
   return !scope.discovered && scope.boundSessionIds.length > 0;
 }
 
-/** Finds the primary binding for a scope (preferring an enabled binding, else the first match). */
+/** Finds the primary binding for a scope (prefers `preferredSessionId`'s own binding first). */
 export function findSimplePrimaryBinding(
   bindings: readonly WorldBindingRecord[],
   scopeKey: string,
+  preferredSessionId?: string,
 ): WorldBindingRecord | undefined {
-  return (
-    bindings.find((b) => b.scopeKey === scopeKey && b.enabled) ??
-    bindings.find((b) => b.scopeKey === scopeKey)
-  );
+  const sid = preferredSessionId?.trim();
+  if (sid) {
+    const exact = bindings.find((b) => b.scopeKey === scopeKey && b.sessionId === sid && b.enabled) ?? bindings.find((b) => b.scopeKey === scopeKey && b.sessionId === sid);
+    if (exact) return exact;
+  }
+  return bindings.find((b) => b.scopeKey === scopeKey && b.enabled) ?? bindings.find((b) => b.scopeKey === scopeKey);
 }
 
 /** Picks the default selected scope key: first bound scope, otherwise first scope, else null. */

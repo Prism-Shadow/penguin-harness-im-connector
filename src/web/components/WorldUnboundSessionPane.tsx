@@ -11,6 +11,7 @@ import {
   EntityHeader,
   ListRow,
   RuledSection,
+  SearchInput,
   TextAction,
   toastError,
   toastSuccess,
@@ -18,6 +19,7 @@ import {
 import type { WorldOverviewResponse, WorldScopeNode } from "../../shared/vocabulary.js";
 import type { CreateWorldBindingPayload } from "../api";
 import { friendlyWorldError } from "../api-meta";
+import { selectRecommendedUnboundScopes } from "../hooks/workspace-helpers";
 import { WorldChatComposer } from "./WorldChatComposer";
 import { WorldIntentIcon, WorldPlatformIcon } from "./WorldPlatformIcon";
 import type { SimpleChatIntent, SimpleIntentInspiration } from "./WorldSimpleIntents";
@@ -104,13 +106,18 @@ export function WorldUnboundSessionPane({
   onOpenAdvanced,
 }: WorldUnboundSessionPaneProps) {
   const [bindingScopeKey, setBindingScopeKey] = useState<string | null>(null);
+  const [showAllUnbound, setShowAllUnbound] = useState(false);
+  const [unboundQuery, setUnboundQuery] = useState("");
 
   const onlinePlatforms = new Set(
     overview.bots
       .filter((b) => b.transportState === "connected" || b.state === "connected")
       .map((b) => b.platform),
   );
-  const unboundScopes = overview.scopes.filter((s) => s.boundSessionIds.length === 0);
+  const allRecommended = selectRecommendedUnboundScopes(overview);
+  const visibleUnbound = showAllUnbound
+    ? selectRecommendedUnboundScopes(overview, unboundQuery)
+    : allRecommended.slice(0, 3);
 
   const handleQuickBind = async (scope: WorldScopeNode) => {
     if (!onBindSession || !currentSessionId) return;
@@ -165,27 +172,60 @@ export function WorldUnboundSessionPane({
           }
         />
 
-        {onBindSession && unboundScopes.length > 0 && (
-          <RuledSection title="快速绑定到当前对话" count={unboundScopes.length} level={3}>
-            <div className="divide-y divide-line-muted">
-              {unboundScopes.slice(0, 5).map((scope) => (
-                <ListRow
-                  key={scope.scopeKey}
-                  leading={<WorldPlatformIcon platform={scope.platform} size={15} />}
-                  title={scope.topicLabel ? `${scope.chatLabel} / ${scope.topicLabel}` : scope.chatLabel}
-                  meta={scope.platformLabel}
-                  trailing={
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={bindingScopeKey === scope.scopeKey}
-                      onClick={() => void handleQuickBind(scope)}
-                    >
-                      {bindingScopeKey === scope.scopeKey ? "绑定中…" : "绑定到此对话"}
-                    </Button>
-                  }
+        {onBindSession && allRecommended.length > 0 && (
+          <RuledSection
+            title="快速绑定到当前对话"
+            count={allRecommended.length}
+            level={3}
+            actions={
+              allRecommended.length > 3 ? (
+                <TextAction
+                  onClick={() => {
+                    setShowAllUnbound((prev) => !prev);
+                    if (showAllUnbound) setUnboundQuery("");
+                  }}
+                >
+                  {showAllUnbound ? "收起" : `展开全部 (${allRecommended.length})`}
+                </TextAction>
+              ) : undefined
+            }
+          >
+            {showAllUnbound && (
+              <div className="mb-2">
+                <SearchInput
+                  variant="panel"
+                  size="sm"
+                  icon
+                  value={unboundQuery}
+                  onChange={setUnboundQuery}
+                  placeholder="搜索未绑定群聊或平台…"
+                  aria-label="搜索未绑定群聊"
                 />
-              ))}
+              </div>
+            )}
+            <div className="divide-y divide-line-muted">
+              {visibleUnbound.length === 0 ? (
+                <div className="py-3 text-center text-xs text-fg-muted">没有匹配的未绑定群聊</div>
+              ) : (
+                visibleUnbound.map((scope) => (
+                  <ListRow
+                    key={scope.scopeKey}
+                    leading={<WorldPlatformIcon platform={scope.platform} size={15} />}
+                    title={scope.topicLabel ? `${scope.chatLabel} / ${scope.topicLabel}` : scope.chatLabel}
+                    meta={scope.platformLabel}
+                    trailing={
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={bindingScopeKey === scope.scopeKey}
+                        onClick={() => void handleQuickBind(scope)}
+                      >
+                        {bindingScopeKey === scope.scopeKey ? "绑定中…" : "绑定到此对话"}
+                      </Button>
+                    }
+                  />
+                ))
+              )}
             </div>
           </RuledSection>
         )}

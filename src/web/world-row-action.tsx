@@ -15,7 +15,9 @@ import {
   ListRow,
   Modal,
   RuledSection,
+  SearchInput,
   Switch,
+  TextAction,
   toastError,
   toastSuccess,
 } from "@prismshadow/penguin-ui";
@@ -43,6 +45,7 @@ import { WorldPlatformIcon } from "./components/WorldPlatformIcon";
 import {
   focusWorldPanelScope,
   queueOpenWorldDockForSession,
+  selectRecommendedUnboundScopes,
 } from "./hooks/workspace-helpers";
 
 const RELAY_EVENT = "world:bindings-changed";
@@ -152,9 +155,11 @@ export function WorldSessionBindingDialog({
   const [overview, setOverview] = useState<WorldOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [showAllUnbound, setShowAllUnbound] = useState(false);
+  const [unboundQuery, setUnboundQuery] = useState("");
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const data = await getWorldOverview();
       setOverview(data);
@@ -162,21 +167,24 @@ export function WorldSessionBindingDialog({
       lastFetchedAt = Date.now();
       notifyListeners();
     } catch (err) {
-      toastError(friendlyWorldError(err, "加载远程控制状态失败"));
+      if (!silent) toastError(friendlyWorldError(err, "加载远程控制状态失败"));
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void load();
+    void load(false);
+    if (typeof window === "undefined") return;
+    const timer = window.setInterval(() => void load(true), 3_000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
   const bound = (overview?.bindings ?? []).filter((b) => b.sessionId === session.sessionId);
-  const boundKeys = new Set(bound.map((b) => b.scopeKey));
-  const availableScopes = (overview?.scopes ?? []).filter(
-    (s) => !boundKeys.has(s.scopeKey) && s.boundSessionIds.length === 0,
-  );
+  const allRecommended = selectRecommendedUnboundScopes(overview);
+  const availableScopes = showAllUnbound
+    ? selectRecommendedUnboundScopes(overview, unboundQuery)
+    : allRecommended.slice(0, 3);
 
   const handleToggle = async (binding: WorldBindingRecord, enabled: boolean) => {
     setBusyKey(binding.name);
@@ -331,31 +339,60 @@ export function WorldSessionBindingDialog({
           )}
         </RuledSection>
 
-        {!loading && availableScopes.length > 0 && (
+        {!loading && allRecommended.length > 0 && (
           <RuledSection
             title={isEn ? "Bind a discovered chat" : "快速绑定已发现的群聊"}
-            count={availableScopes.length}
+            count={allRecommended.length}
             level={3}
+            actions={
+              allRecommended.length > 3 ? (
+                <TextAction
+                  onClick={() => {
+                    setShowAllUnbound((prev) => !prev);
+                    if (showAllUnbound) setUnboundQuery("");
+                  }}
+                >
+                  {showAllUnbound ? "收起" : `展开全部 (${allRecommended.length})`}
+                </TextAction>
+              ) : undefined
+            }
           >
-            <div className="max-h-48 overflow-y-auto">
-              {availableScopes.slice(0, 8).map((scope) => (
-                <ListRow
-                  key={scope.scopeKey}
-                  leading={<WorldPlatformIcon platform={scope.platform} size={15} />}
-                  title={scope.topicLabel ? `${scope.chatLabel} / ${scope.topicLabel}` : scope.chatLabel}
-                  meta={scope.platformLabel}
-                  trailing={
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={busyKey === scope.scopeKey}
-                      onClick={() => void handleQuickBind(scope)}
-                    >
-                      绑定
-                    </Button>
-                  }
+            {showAllUnbound && (
+              <div className="mb-2">
+                <SearchInput
+                  variant="panel"
+                  size="sm"
+                  icon
+                  value={unboundQuery}
+                  onChange={setUnboundQuery}
+                  placeholder="搜索未绑定群聊或平台…"
+                  aria-label="搜索未绑定群聊"
                 />
-              ))}
+              </div>
+            )}
+            <div className="max-h-52 overflow-y-auto">
+              {availableScopes.length === 0 ? (
+                <div className="py-3 text-center text-xs text-fg-muted">没有匹配的未绑定群聊</div>
+              ) : (
+                availableScopes.map((scope) => (
+                  <ListRow
+                    key={scope.scopeKey}
+                    leading={<WorldPlatformIcon platform={scope.platform} size={15} />}
+                    title={scope.topicLabel ? `${scope.chatLabel} / ${scope.topicLabel}` : scope.chatLabel}
+                    meta={scope.platformLabel}
+                    trailing={
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={busyKey === scope.scopeKey}
+                        onClick={() => void handleQuickBind(scope)}
+                      >
+                        绑定
+                      </Button>
+                    }
+                  />
+                ))
+              )}
             </div>
           </RuledSection>
         )}

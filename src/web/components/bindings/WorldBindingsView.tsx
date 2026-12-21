@@ -113,11 +113,9 @@ function BindingsRulesTable({
             <TableRow key={b.name}>
               <TableCell>
                 <div className="flex min-w-0 items-center gap-2">
-                  <span className="relative inline-flex shrink-0 items-center">
-                    <WorldPlatformIcon platform={b.platform} size={16} />
-                    <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-surface p-[1px]">
-                      <Dot tone={statusTone} size="xs" />
-                    </span>
+                  <span className="inline-flex shrink-0 items-center gap-1.5">
+                    <Dot tone={statusTone} size="xs" />
+                    <WorldPlatformIcon platform={b.platform} size={15} />
                   </span>
                   <div className="min-w-0">
                     <div className="truncate font-medium text-fg" title={b.chatLabel}>

@@ -26,7 +26,9 @@ import {
 import { ProactiveSendDrawer } from "./scope-detail/ProactiveSendDrawer";
 import { formatScopeHeaderTitle } from "./scope-detail/scope-helpers";
 import { CurrentSessionScopesSection } from "./CurrentSessionScopesSection";
+import { MultiSessionBindingRow } from "./MultiSessionBindingRow";
 import { WorldUnboundSessionPane } from "./WorldUnboundSessionPane";
+import { countBotBoundSessions } from "../hooks/workspace-helpers";
 
 const NARROW_BREAKPOINT_PX = 680;
 const DEFAULT_PANE_WIDTH_PX = 250;
@@ -34,6 +36,7 @@ const DEFAULT_PANE_WIDTH_PX = 250;
 export interface WorldSimpleViewProps {
   overview: WorldOverviewResponse;
   currentSessionId?: string;
+  availableSessions?: ReadonlyArray<{ sessionId: string; title?: string | null }>;
   initialSelectedScopeKey?: string | null;
   busy: boolean;
   chatSending: boolean;
@@ -105,7 +108,7 @@ function useSimpleViewState(props: WorldSimpleViewProps) {
     if (!showUnboundSession) onSelectScopeKey?.(selectedScope?.scopeKey ?? null);
   }, [onSelectScopeKey, selectedScope?.scopeKey, showUnboundSession]);
 
-  const primaryBinding = selectedScope ? findSimplePrimaryBinding(overview.bindings, selectedScope.scopeKey) : undefined;
+  const primaryBinding = selectedScope ? findSimplePrimaryBinding(overview.bindings, selectedScope.scopeKey, props.currentSessionId) : undefined;
   const filteredGroups = useMemo(() => buildFilteredSimpleBotGroups(overview, searchQuery), [overview, searchQuery]);
   const intents: SimpleChatIntent[] = useMemo(
     () => (selectedScope ? buildScopeIntents(selectedScope) : activeBot ? buildBotIntents(activeBot) : []),
@@ -214,12 +217,8 @@ function SimpleBotGroup({ group, bindings, st, hasSearch }: {
           className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
         >
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="relative inline-flex shrink-0 items-center">
-              <WorldPlatformIcon platform={bot.platform} size={16} />
-              <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-surface p-[1px]">
-                <Dot tone={botStatus.tone} size="xs" pulse={botStatus.pulse} />
-              </span>
-            </span>
+            <Dot tone={botStatus.tone} size="xs" pulse={botStatus.pulse} />
+            <WorldPlatformIcon platform={bot.platform} size={15} />
             <span className="truncate text-xs font-semibold text-fg">{bot.label}</span>
           </span>
           <Count n={totalCount} />
@@ -301,10 +300,11 @@ function SimpleRightPane({ props, st, isNarrow }: {
   const headerPlatform = st.selectedScope
     ? getPlatformBadgeMeta(st.selectedScope.platform, st.selectedScope.platformLabel).label
     : st.activeBot ? getPlatformBadgeMeta(st.activeBot.platform, st.activeBot.platformLabel).label : "";
+  const botBoundCount = !st.selectedScope && st.activeBot ? countBotBoundSessions(st.activeBot, props.overview) : 0;
   const headerMeta = scopeStatus ? (
     <><Dot tone={scopeStatus.tone} /><span>{headerPlatform} · {scopeStatus.label}</span></>
   ) : botStatus ? (
-    <><Dot tone={botStatus.tone} pulse={botStatus.pulse} /><span>{headerPlatform} · {botStatus.label}</span></>
+    <><Dot tone={botStatus.tone} pulse={botStatus.pulse} /><span>{headerPlatform} · {botStatus.label}{botBoundCount > 0 ? ` · 全局配置（影响 ${botBoundCount} 个对话）` : ""}</span></>
   ) : undefined;
 
   return (
@@ -324,6 +324,13 @@ function SimpleRightPane({ props, st, isNarrow }: {
           />
         )}
         <SimpleDetailActions props={props} st={st} />
+        {st.selectedScope && (
+          <MultiSessionBindingRow
+            scope={st.selectedScope} bindings={props.overview.bindings}
+            currentSessionId={props.currentSessionId} availableSessions={props.availableSessions}
+            onOpenSession={props.onOpenSession}
+          />
+        )}
         <RuledSection title="跟 AI 说一声" level={2}>
           <WorldChatComposer
             draft={st.draft} onDraftChange={st.setDraft} focusToken={st.focusToken}

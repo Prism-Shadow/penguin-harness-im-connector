@@ -4,7 +4,9 @@
 import type {
   WorldApprovalEffect,
   WorldApprovalKind,
+  WorldBotInfo,
   WorldOverviewResponse,
+  WorldScopeNode,
 } from "../../shared/vocabulary.js";
 
 const GUIDE_STORAGE_KEY = "penguin.world.guide.dismissed";
@@ -79,6 +81,69 @@ export function resolveScopeKeyForSession(
   if (anyBinding) return anyBinding.scopeKey;
   const directScope = overview.scopes.find((s) => s.boundSessionIds.includes(sid));
   return directScope?.scopeKey ?? null;
+}
+
+function parseIsoTimeMs(iso?: string): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function isRawNumericLabel(label: string): boolean {
+  return /^\d{10,}$/.test(label.trim());
+}
+
+/**
+ * Selects unbound scopes belonging to currently ONLINE bots, sorted by most-recent
+ * activity (`lastSeenAt` descending, then discovered/human-readable labels first).
+ */
+export function selectRecommendedUnboundScopes(
+  overview: WorldOverviewResponse | null,
+  rawQuery = "",
+): WorldScopeNode[] {
+  if (!overview) return [];
+  const onlineBots = new Set(
+    overview.bots
+      .filter((b) => b.transportState === "connected" || b.state === "connected")
+      .map((b) => `${b.platform}:${b.botId}`),
+  );
+  const q = rawQuery.trim().toLowerCase();
+  const candidates = overview.scopes.filter((s) => {
+    if (s.boundSessionIds.length > 0) return false;
+    if (onlineBots.size > 0 && !onlineBots.has(`${s.platform}:${s.botId}`)) return false;
+    if (!q) return true;
+    return `${s.chatLabel} ${s.topicLabel ?? ""} ${s.platformLabel} ${s.scopeKey}`
+      .toLowerCase()
+      .includes(q);
+  });
+  return [...candidates].sort((a, b) => {
+    const timeDiff = parseIsoTimeMs(b.lastSeenAt) - parseIsoTimeMs(a.lastSeenAt);
+    if (timeDiff !== 0) return timeDiff;
+    const rawA = isRawNumericLabel(a.chatLabel) ? 1 : 0;
+    const rawB = isRawNumericLabel(b.chatLabel) ? 1 : 0;
+    if (rawA !== rawB) return rawA - rawB;
+    return a.chatLabel.localeCompare(b.chatLabel, "zh-Hans-CN");
+  });
+}
+
+/** Counts unique sessions bound under `bot` (for bot-level global impact disclosure). */
+export function countBotBoundSessions(
+  bot: WorldBotInfo,
+  overview: WorldOverviewResponse,
+): number {
+  const sessions = new Set<string>();
+  if (bot.accountSessionId) sessions.add(bot.accountSessionId);
+  for (const b of overview.bindings ?? []) {
+    if (b.platform === bot.platform && b.botId === bot.botId && b.sessionId) {
+      sessions.add(b.sessionId);
+    }
+  }
+  for (const s of overview.scopes ?? []) {
+    if (s.platform === bot.platform && s.botId === bot.botId) {
+      for (const sid of s.boundSessionIds) sessions.add(sid);
+    }
+  }
+  return sessions.size;
 }
 const GITHUB_MERGE_PERMISSION_HINT =
   "请前往 GitHub App 设置 → Permissions & events → Repository permissions，将「Contents」设为「Read and write」（并确保「Pull requests」为「Read and write」），保存并在安装页面同意新权限后再试。";

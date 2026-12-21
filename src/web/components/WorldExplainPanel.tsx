@@ -163,11 +163,9 @@ function RecentActivitySection({
             const meta = count > 1 ? `${timeLabel} · ×${count}` : timeLabel;
             const leading =
               hasPlatform && entry.platform ? (
-                <span className="relative inline-flex shrink-0 items-center">
+                <span className="inline-flex shrink-0 items-center gap-1.5">
+                  <Dot tone={activityDotTone(entry)} size="xs" />
                   <WorldPlatformIcon platform={entry.platform} size={15} />
-                  <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-surface p-[1px]">
-                    <Dot tone={activityDotTone(entry)} size="xs" />
-                  </span>
                 </span>
               ) : (
                 <Dot tone={activityDotTone(entry)} />
