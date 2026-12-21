@@ -11,6 +11,8 @@ import {
   CollapsibleSection,
   Dot,
   EmptyState,
+  GlyphIcon,
+  ICONS,
   Input,
   ListRow,
   Notice,
@@ -29,6 +31,7 @@ import type {
 } from "../../shared/vocabulary.js";
 import { explainWorldRouting } from "../api";
 import { friendlyWorldError, WORLD_PLATFORM_META } from "../api-meta";
+import { WorldPlatformIcon } from "./WorldPlatformIcon";
 import {
   activityDotTone,
   collapseActivityStream,
@@ -154,14 +157,25 @@ function RecentActivitySection({
       ) : (
         <div className="max-h-[460px] divide-y divide-line-muted overflow-y-auto">
           {collapsedActivity.map(({ entry, count }) => {
-            const pLabel = entry.platform ? WORLD_PLATFORM_META[entry.platform]?.label : undefined;
-            const desc = [pLabel, entry.chatLabel, entry.detail].filter(Boolean).join(" · ");
+            const hasPlatform = Boolean(entry.platform && entry.platform in WORLD_PLATFORM_META);
+            const desc = [entry.chatLabel, entry.detail].filter(Boolean).join(" · ");
             const timeLabel = formatShortTime(entry.at);
             const meta = count > 1 ? `${timeLabel} · ×${count}` : timeLabel;
+            const leading =
+              hasPlatform && entry.platform ? (
+                <span className="relative inline-flex shrink-0 items-center">
+                  <WorldPlatformIcon platform={entry.platform} size={15} />
+                  <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-surface p-[1px]">
+                    <Dot tone={activityDotTone(entry)} size="xs" />
+                  </span>
+                </span>
+              ) : (
+                <Dot tone={activityDotTone(entry)} />
+              );
             return (
               <ListRow
                 key={entry.id}
-                leading={<Dot tone={activityDotTone(entry)} />}
+                leading={leading}
                 title={entry.summary}
                 description={desc || undefined}
                 meta={meta}
@@ -347,6 +361,7 @@ export function WorldExplainPanel({ overview, onOpenFilterDrawer }: WorldExplain
           }
         >
           <CollapsibleSection
+            leading={<GlyphIcon d={ICONS.sliders} size={13} className="text-fg-muted" />}
             title="模拟干跑"
             meta={sourceChoice?.kind === "dryrun" && result ? "当前展示模拟结果" : "模拟测试"}
             defaultOpen={false}

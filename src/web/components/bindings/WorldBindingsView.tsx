@@ -10,6 +10,8 @@ import {
   ConfirmModal,
   Dot,
   EmptyState,
+  GlyphIcon,
+  ICONS,
   RuledSection,
   Switch,
   Table,
@@ -26,11 +28,11 @@ import type {
   CreateWorldBindingPayload,
   PatchWorldBindingPayload,
 } from "../../api";
+import { WorldPlatformIcon } from "../WorldPlatformIcon";
 import { AccountRulesSection } from "./AccountRuleCard";
 import { BindingEditorModal } from "./BindingEditorModal";
 import {
   BACK_LABELS,
-  BINDING_PLATFORM_LABELS,
   OFFLINE_MODE_LABELS,
   resolveBindingIsolation,
   TRIGGER_LABELS,
@@ -100,21 +102,29 @@ function BindingsRulesTable({
                 ? "attention"
                 : "success";
 
+          const subTags: string[] = [];
+          if (b.inboundFilter && b.outboundFilter) subTags.push("入站/出站脚本");
+          else if (b.inboundFilter) subTags.push("入站脚本");
+          else if (b.outboundFilter) subTags.push("出站脚本");
+          if (b.syncDesktopOutput) subTags.push("播报");
+          const subText = subTags.join(" · ");
+
           return (
             <TableRow key={b.name}>
               <TableCell>
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <Dot tone={statusTone} />
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="relative inline-flex shrink-0 items-center">
+                    <WorldPlatformIcon platform={b.platform} size={16} />
+                    <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-surface p-[1px]">
+                      <Dot tone={statusTone} size="xs" />
+                    </span>
+                  </span>
                   <div className="min-w-0">
                     <div className="truncate font-medium text-fg" title={b.chatLabel}>
                       {b.chatLabel}
                       {b.topicLabel ? ` / ${b.topicLabel}` : ""}
                     </div>
-                    <div className="truncate text-fg-muted">
-                      {BINDING_PLATFORM_LABELS[b.platform]}
-                      {b.inboundFilter || b.outboundFilter ? " · 脚本" : ""}
-                      {b.syncDesktopOutput ? " · 播报" : ""}
-                    </div>
+                    {subText && <div className="truncate text-xs text-fg-muted">{subText}</div>}
                   </div>
                 </div>
               </TableCell>
@@ -216,7 +226,8 @@ export function WorldBindingsView({
               </Button>
             )}
             <Button variant="secondary" size="sm" onClick={() => setAddingScope(true)}>
-              + 添加规则
+              <GlyphIcon d={ICONS.plus} size={13} />
+              <span>添加规则</span>
             </Button>
           </>
         }

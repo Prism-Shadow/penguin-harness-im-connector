@@ -7,7 +7,15 @@
  *   (Platform capability Table + Trusted controllers + Quick playbooks)
  */
 import { useState } from "react";
-import { Button, CollapsibleSection, Dot, Drawer, EntityHeader } from "@prismshadow/penguin-ui";
+import {
+  Button,
+  CollapsibleSection,
+  Dot,
+  Drawer,
+  EntityHeader,
+  GlyphIcon,
+  ICONS,
+} from "@prismshadow/penguin-ui";
 import type {
   WorldBotInfo,
   WorldDeliveryRecord,
@@ -21,6 +29,7 @@ import type {
   PatchWorldBindingPayload,
 } from "../../api";
 import { getPlatformBadgeMeta, resolveBotAccountName } from "../WorldBotSettingsBar";
+import { WorldPlatformIcon } from "../WorldPlatformIcon";
 import { WorldPlaybookCards } from "../WorldPlaybookCards";
 import {
   formatGitHubScopeDisplay,
@@ -96,6 +105,42 @@ function resolveScopeHeaderMeta(
     return { dotTone: "success", stateText: "全量" };
   }
   return { dotTone: "success", stateText: "仅 @" };
+}
+
+function ScopeHeaderActions({
+  activeBot,
+  testingActiveBot,
+  primarySessionId,
+  onTestBot,
+  onOpenSession,
+}: {
+  activeBot: WorldBotInfo | null;
+  testingActiveBot: boolean;
+  primarySessionId?: string;
+  onTestBot: (bot: WorldBotInfo) => Promise<void>;
+  onOpenSession?: (sessionId: string) => void;
+}) {
+  return (
+    <>
+      {activeBot && (
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={testingActiveBot}
+          onClick={() => void onTestBot(activeBot)}
+        >
+          <GlyphIcon d={ICONS.refresh} size={13} />
+          <span>{testingActiveBot ? "检测中…" : "检测连接"}</span>
+        </Button>
+      )}
+      {primarySessionId && onOpenSession && (
+        <Button variant="secondary" size="sm" onClick={() => onOpenSession(primarySessionId)}>
+          <GlyphIcon d={ICONS.externalLink} size={13} />
+          <span>打开对话</span>
+        </Button>
+      )}
+    </>
+  );
 }
 
 function ScopeDetailDrawers({
@@ -204,15 +249,18 @@ export function WorldScopeDetailCard(props: WorldScopeDetailCardProps) {
     : undefined;
 
   const matrix = selectedScope.capabilityMatrix ?? [];
-  const allowedCount = matrix.filter((c) => c.status === "allowed").length;
+  const enabledCapCount = matrix.filter((c) => c.status === "allowed").length;
   const controllerCount = props.activeBot?.controllers?.length ?? 0;
   const secMetaParts: string[] = [];
-  if (matrix.length > 0) secMetaParts.push(`${allowedCount}/${matrix.length} 能力可用`);
-  if (controllerCount > 0) secMetaParts.push(`${controllerCount} 位可信主人`);
+  if (matrix.length > 0) secMetaParts.push(`${enabledCapCount}/${matrix.length} 项可用`);
+  secMetaParts.push(`${controllerCount} 位主人`);
+
+  const hasHeaderActions = Boolean(props.activeBot || (primarySessionId && props.onOpenSession));
 
   return (
     <div className="space-y-6">
       <EntityHeader
+        media={<WorldPlatformIcon platform={selectedScope.platform} size={26} showTitle={false} />}
         name={formatScopeHeaderTitle(selectedScope)}
         level={2}
         meta={
@@ -224,14 +272,14 @@ export function WorldScopeDetailCard(props: WorldScopeDetailCardProps) {
           </>
         }
         actions={
-          primarySessionId && props.onOpenSession ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => props.onOpenSession!(primarySessionId)}
-            >
-              打开对话
-            </Button>
+          hasHeaderActions ? (
+            <ScopeHeaderActions
+              activeBot={props.activeBot}
+              testingActiveBot={props.testingActiveBot}
+              primarySessionId={primarySessionId}
+              onTestBot={props.onTestBot}
+              onOpenSession={props.onOpenSession}
+            />
           ) : undefined
         }
       />
@@ -264,8 +312,9 @@ export function WorldScopeDetailCard(props: WorldScopeDetailCardProps) {
       />
 
       <CollapsibleSection
+        leading={<GlyphIcon d={ICONS.shieldCheck} size={14} className="text-fg-muted" />}
         title="能力与安全"
-        meta={secMetaParts.join(" · ") || undefined}
+        meta={secMetaParts.join(" · ")}
         defaultOpen={false}
       >
         <div className="space-y-6 p-3.5">

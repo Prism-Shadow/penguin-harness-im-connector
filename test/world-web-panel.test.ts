@@ -1450,6 +1450,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     );
     expect(simpleHtml).toContain("核心研发群");
     expect(simpleHtml).toContain('data-platform-icon="telegram"');
+    expect(simpleHtml).toContain("#26A5E4");
     expect(simpleHtml).toContain("自动回复");
     expect(simpleHtml).toContain("未启用的群聊");
     expect(simpleHtml).not.toContain("未启用发现群");
@@ -1458,17 +1459,89 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(simpleHtml).toContain("发消息 / 传图");
     expect(simpleHtml).toContain("跟 AI 说一声");
     expect(simpleHtml).toContain("发送给 AI");
-    expect(simpleHtml).toContain("调整回复方式");
-    expect(simpleHtml).toContain("派独立助手或转群跟进");
-    expect(simpleHtml).toContain("查为什么刚才没回复");
+    expect(simpleHtml).toContain("控制 AI 什么时候说话");
+    expect(simpleHtml).toContain("给消息加把关和过滤");
+    expect(simpleHtml).toContain("查一下刚才为什么没回");
+    expect(simpleHtml).toContain("交给独立助手或换群继续");
     expect(simpleHtml).toContain("查看底层配置与链路排查 →");
     expect(simpleHtml).not.toContain("Router-Worker");
     expect(simpleHtml).not.toContain("Pass-Through");
+    expect(simpleHtml).not.toContain("30% 随机插嘴");
+
+    // Round 29: Multi-color IM brand icons, inspiration chips in WorldChatComposer, and fixed full-height FilterSourceEditor
+    const { WorldPlatformIcon } = await importWeb<{
+      WorldPlatformIcon: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/WorldPlatformIcon.tsx");
+    const brandsHtml = renderToStaticMarkup(
+      h(
+        "div",
+        null,
+        h(WorldPlatformIcon as never, { platform: "feishu" }),
+        h(WorldPlatformIcon as never, { platform: "telegram" }),
+        h(WorldPlatformIcon as never, { platform: "discord" }),
+        h(WorldPlatformIcon as never, { platform: "qq" }),
+        h(WorldPlatformIcon as never, { platform: "wechat" }),
+        h(WorldPlatformIcon as never, { platform: "github" }),
+      ),
+    );
+    expect(brandsHtml).toContain("#3370FF");
+    expect(brandsHtml).toContain("#00D6B9");
+    expect(brandsHtml).toContain("#26A5E4");
+    expect(brandsHtml).toContain("#5865F2");
+    expect(brandsHtml).toContain("#E62E2D");
+    expect(brandsHtml).toContain("#07C160");
+    expect(brandsHtml).toContain("#24292F");
+
+    const { WorldChatComposer } = await importWeb<{
+      WorldChatComposer: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/WorldChatComposer.tsx");
+    const composerHtml = renderToStaticMarkup(
+      h(WorldChatComposer as never, {
+        draft: "测试草稿",
+        onDraftChange: vi.fn(),
+        onSend: vi.fn(),
+        inspirations: [
+          { label: "只在 @ 我时回复", prompt: "请帮我改成仅 @ 回复" },
+          { label: "过滤水群只回重点", prompt: "请帮我建一条过滤规则" },
+        ],
+        onPickInspiration: vi.fn(),
+      }),
+    );
+    expect(composerHtml).toContain("例如这样说：");
+    expect(composerHtml).toContain("只在 @ 我时回复");
+    expect(composerHtml).toContain("过滤水群只回重点");
+
+    const { FilterSourceTab } = await importWeb<{
+      FilterSourceTab: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/FilterSourceEditor.tsx");
+    const commandRule =
+      overview.filters?.find((f) => f.kind === "command") ?? {
+        ...overview.filters![0]!,
+        kind: "command" as const,
+      };
+    const sourceTabHtml = renderToStaticMarkup(
+      h(FilterSourceTab as never, {
+        rule: commandRule,
+        onSaved: vi.fn(async () => undefined),
+      }),
+    );
+    expect(sourceTabHtml).toContain("height:380px");
+    expect(sourceTabHtml).toContain('rows="18"');
+    expect(sourceTabHtml).toContain("自动换行");
 
     // 3. Intent & plain status helpers
     expect(intentsMod.buildOnboardDraft("general")).toContain("接入");
-    expect(intentsMod.buildScopeIntents(overview.scopes[0]!).length).toBeGreaterThanOrEqual(4);
-    expect(intentsMod.buildBotIntents(overview.bots[0]!).length).toBeGreaterThanOrEqual(4);
+    const scopeIntents = intentsMod.buildScopeIntents(overview.scopes[0]!) as Array<{
+      id: string;
+      title: string;
+      prompt: string;
+      inspirations?: readonly unknown[];
+    }>;
+    expect(scopeIntents.length).toBeGreaterThanOrEqual(6);
+    for (const item of scopeIntents) {
+      expect(item.inspirations?.length ?? 0).toBeGreaterThanOrEqual(2);
+    }
+    expect(intentsMod.buildBotIntents(overview.bots[0]!).length).toBeGreaterThanOrEqual(5);
     expect(intentsMod.formatPlainScopeStatus(overview.scopes[0]!, overview.bindings[0]).label).toBe("自动回复");
     expect(
       intentsMod.formatPlainScopeStatus(overview.scopes[0]!, {

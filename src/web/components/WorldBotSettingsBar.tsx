@@ -11,6 +11,8 @@ import {
   CollapsibleSection,
   Dot,
   EntityHeader,
+  GlyphIcon,
+  ICONS,
   Notice,
   PrefRow,
   RuledSection,
@@ -45,6 +47,7 @@ import {
   useBotAccountSettings,
 } from "./bot-settings-helpers";
 import { WorldDiagnosticCard } from "./WorldDiagnosticCard";
+import { WorldPlatformIcon } from "./WorldPlatformIcon";
 
 export {
   BOT_TONE,
@@ -53,6 +56,14 @@ export {
   resolveBotGranularity,
   resolveBotTurnProgressMode,
 };
+
+function formatBotAdvancedMeta(st: ReturnType<typeof useBotAccountSettings>): string {
+  const policyLabel =
+    MEMBER_POLICY_OPTIONS.find((o) => o.value === st.memberPolicy)?.label ?? "纯聊天";
+  const offlineLabel =
+    OFFLINE_CATCHUP_OPTIONS.find((o) => o.value === st.offlineCatchUp)?.label ?? "跳过";
+  return `${policyLabel} · 离线${offlineLabel}`;
+}
 
 function BotPrimarySettingsGroup({
   st,
@@ -262,7 +273,12 @@ export function WorldBotSettingsBar({
         <BotPrimarySettingsGroup st={st} busy={busy} canUpdateAccount={Boolean(onUpdateAccount)} />
       </RuledSection>
 
-      <CollapsibleSection title="高级设置" meta={st.advancedMeta} defaultOpen={false}>
+      <CollapsibleSection
+        leading={<GlyphIcon d={ICONS.sliders} size={14} className="text-fg-muted" />}
+        title="高级设置"
+        meta={formatBotAdvancedMeta(st)}
+        defaultOpen={false}
+      >
         <div className="p-3">
           <BotAdvancedSettingsRows
             bot={bot}
@@ -307,6 +323,7 @@ export function WorldBotFallbackCard({
   return (
     <div className="space-y-5">
       <EntityHeader
+        media={<WorldPlatformIcon platform={bot.platform} size={26} showTitle={false} />}
         name={bot.label}
         level={2}
         meta={
@@ -321,14 +338,27 @@ export function WorldBotFallbackCard({
           </>
         }
         actions={
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={testing}
-            onClick={() => void onTestBot(bot)}
-          >
-            {testing ? "自检中…" : "连接自检"}
-          </Button>
+          <>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={testing}
+              onClick={() => void onTestBot(bot)}
+            >
+              <GlyphIcon d={ICONS.refresh} size={13} />
+              <span>{testing ? "检测中…" : "检测连接"}</span>
+            </Button>
+            {bot.accountSessionId && onOpenSession && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => onOpenSession(bot.accountSessionId!)}
+              >
+                <GlyphIcon d={ICONS.externalLink} size={13} />
+                <span>打开对话</span>
+              </Button>
+            )}
+          </>
         }
       />
 
@@ -338,7 +368,12 @@ export function WorldBotFallbackCard({
 
       <BotPrimarySettingsGroup st={st} busy={busy} canUpdateAccount={Boolean(onUpdateAccount)} />
 
-      <CollapsibleSection title="高级设置" meta={st.advancedMeta} defaultOpen={false}>
+      <CollapsibleSection
+        leading={<GlyphIcon d={ICONS.sliders} size={14} className="text-fg-muted" />}
+        title="高级设置"
+        meta={formatBotAdvancedMeta(st)}
+        defaultOpen={false}
+      >
         <div className="space-y-5 p-3">
           <BotAdvancedSettingsRows
             bot={bot}

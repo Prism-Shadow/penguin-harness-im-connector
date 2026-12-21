@@ -8,6 +8,8 @@ import { useEffect, useState } from "react";
 import {
   Button,
   Dot,
+  GlyphIcon,
+  ICONS,
   RuledSection,
   SettingRow,
   TextAction,
@@ -166,12 +168,14 @@ function ScopeInstantActionsSection({
     >
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="secondary" size="sm" disabled={busy} onClick={onOpenSendDrawer}>
-          发消息
+          <GlyphIcon d={ICONS.paperPlane} size={13} />
+          <span>发消息</span>
         </Button>
 
         {props.onOpenHistoryDrawer && (
           <Button variant="secondary" size="sm" onClick={props.onOpenHistoryDrawer}>
-            {historyCount > 0 ? `看历史 (${historyCount})` : "看历史"}
+            <GlyphIcon d={ICONS.history} size={13} />
+            <span>{historyCount > 0 ? `看历史 (${historyCount})` : "看历史"}</span>
           </Button>
         )}
 
@@ -184,7 +188,8 @@ function ScopeInstantActionsSection({
               void props.onStopTurn(selectedScope.scopeKey, selectedScope.boundSessionIds[0])
             }
           >
-            {props.stoppingKey === stopTargetKey ? "停止中…" : "⏹ 停止"}
+            <GlyphIcon d={ICONS.pause} size={13} />
+            <span>{props.stoppingKey === stopTargetKey ? "停止中…" : "停止"}</span>
           </Button>
         )}
       </div>
