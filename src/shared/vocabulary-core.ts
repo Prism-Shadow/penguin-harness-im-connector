@@ -235,6 +235,10 @@ export interface WorldScopeMessagesResponse {
   latestSeq?: number;
   messages: WorldHistoryMessage[];
   notice?: string;
+  /** Structured remote history failure code when remote fetch failed before falling back to local DB. */
+  remoteErrorCode?: string;
+  /** Human-readable remote history failure reason (already secret-redacted). */
+  remoteErrorMessage?: string;
 }
 
 export type WorldOfflineCatchUpMode = "skip_to_now" | "digest_batch" | "replay_recent";

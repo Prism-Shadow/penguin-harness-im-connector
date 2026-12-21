@@ -188,7 +188,11 @@ export function formatHistoryResponse(resp: WorldScopeMessagesResponse): string 
   lines.push(
     `来源：${sourceLabel} | 条数：${resp.count} | 本机留存：${resp.retained ? "已开启" : "未开启"}${seqPart}`,
   );
-  if (resp.notice) {
+  if (resp.remoteErrorCode) {
+    lines.push(
+      `远端拉取异常：[${resp.remoteErrorCode}] ${resp.remoteErrorMessage || resp.notice || "拉取失败"}`,
+    );
+  } else if (resp.notice) {
     lines.push(`提示：${resp.notice}`);
   }
   lines.push("");

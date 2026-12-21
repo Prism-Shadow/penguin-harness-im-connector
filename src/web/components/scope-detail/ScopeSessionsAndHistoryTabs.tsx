@@ -297,7 +297,11 @@ export function ScopeHistoryTab({
           />
         </SettingsGroup>
 
-        {historyData?.notice && <Notice tone="info">{historyData.notice}</Notice>}
+        {historyData?.notice && (
+          <Notice tone={historyData.remoteErrorCode ? "attention" : "info"}>
+            {historyData.notice}
+          </Notice>
+        )}
 
         {historyLoading ? (
           <Skeleton className="h-20 w-full" />

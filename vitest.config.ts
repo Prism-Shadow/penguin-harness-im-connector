@@ -24,6 +24,7 @@ const alias: Record<string, string> = {};
 if (hostDir) {
   alias["@prismshadow/penguin-server/plugin"] = path.join(hostDir, "packages/server/src/plugin/index.ts");
   alias["@prismshadow/penguin-server/api"] = path.join(hostDir, "packages/server/src/api/types.ts");
+  alias["@prismshadow/penguin-core/plugin"] = path.join(hostDir, "packages/core/src/plugin/index.ts");
   alias["@prismshadow/penguin-core"] = path.join(hostDir, "packages/core/src/index.ts");
 }
 

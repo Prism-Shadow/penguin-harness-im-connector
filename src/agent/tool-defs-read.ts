@@ -379,7 +379,15 @@ function formatControllerHistoryPayload(
       ...(queried.notice ? { notice: queried.notice } : {}),
     };
   }
+  const remoteErrExtra = queried.remoteErrorCode
+    ? {
+        remoteFetchFailed: true,
+        remoteErrorCode: queried.remoteErrorCode,
+        ...(queried.remoteErrorMessage ? { remoteErrorMessage: queried.remoteErrorMessage } : {}),
+      }
+    : {};
   if (!queried.retained) {
+    const noteText = queried.notice || UNRETAINED_HISTORY_NOTICE;
     return {
       ok: true,
       source: "local_db",
@@ -392,8 +400,10 @@ function formatControllerHistoryPayload(
       count: 0,
       latestSeq,
       messages: [],
-      message: UNRETAINED_HISTORY_NOTICE,
-      note: UNRETAINED_HISTORY_NOTICE,
+      message: noteText,
+      note: noteText,
+      ...(queried.notice ? { notice: queried.notice } : {}),
+      ...remoteErrExtra,
     };
   }
   return {
@@ -409,6 +419,8 @@ function formatControllerHistoryPayload(
     latestSeq,
     returned: queried.messages.length,
     messages: queried.messages,
+    ...(queried.notice ? { notice: queried.notice, note: queried.notice } : {}),
+    ...remoteErrExtra,
   };
 }
 
@@ -421,8 +433,8 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
       name: "world_read_history",
       permission: "r",
       description:
-        "【① 主动接收 / Active Pull（与 Binding 解耦）】按需读取任意指定聊天空间（不要求该空间已建立 Session 绑定，且不受被动入站过滤脚本影响）的平台远端历史或已授权本机记录，支持按单调 seq 增量拉取（sinceSeq / beforeSeq）并返回最新序号 latestSeq。如果该空间未开启本机聊天记录且无远端接口，会明确返回 retained: false，此时严禁编造历史内容。\n" +
-        "Active Pull (decoupled from Session Binding and unaffected by passive inbound filters): read authorized local or remote message history for any target scope (default limit 20, max 100) with monotonic sequence cursor pagination (sinceSeq / beforeSeq) and latestSeq.",
+        "【① 主动接收 / Active Pull（与 Binding 解耦）】按需读取任意指定聊天空间（不要求该空间已建立 Session 绑定，且不受被动入站过滤脚本影响）的平台远端历史或已授权本机记录，支持按单调 seq 增量拉取（sinceSeq / beforeSeq）并返回最新序号 latestSeq。如果该空间未开启本机聊天记录且无远端接口，会明确返回 retained: false，此时严禁编造历史内容；如果返回包含 remoteFetchFailed / remoteErrorCode / remoteErrorMessage，必须向用户如实转述远端拉取失败的真实原因（如目标已删除 404/NOT_FOUND、缺少平台权限 403、机器人离线等），严禁猜测平台不支持远端拉取或误导用户开启本机记录。\n" +
+        "Active Pull (decoupled from Session Binding and unaffected by passive inbound filters): read authorized local or remote message history for any target scope (default limit 20, max 100) with monotonic sequence cursor pagination (sinceSeq / beforeSeq) and latestSeq. If remoteFetchFailed is true, report remoteErrorCode/remoteErrorMessage verbatim instead of claiming remote history is unsupported.",
       parameters: {
         type: "object",
         properties: {

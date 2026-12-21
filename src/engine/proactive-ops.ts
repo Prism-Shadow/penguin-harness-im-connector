@@ -103,6 +103,28 @@ export interface ProactiveOpsPort {
 
 const REMOTE_HISTORY_PLATFORMS = new Set<WorldPlatform>(["feishu", "discord", "github"]);
 
+type RemoteHistoryAttempt =
+  | { kind: "remote"; response: WorldScopeMessagesResponse }
+  | { kind: "failed"; errorCode: string; errorMessage: string }
+  | { kind: "unsupported" };
+
+function enrichRemoteHistoryError(errorCode: string, rawNotice: string): string {
+  const code = errorCode.trim();
+  const detail = rawNotice.trim();
+  if (/not_found|_404$/i.test(code) || /Could not resolve to a (Discussion|Issue|PullRequest)/i.test(detail)) {
+    return detail.includes("不存在") || detail.includes("已删除")
+      ? detail
+      : `远端目标不存在或已被删除（${detail || code}）`;
+  }
+  if (/forbidden|_403$/i.test(code) || /Missing Access|Resource not accessible/i.test(detail)) {
+    return detail.includes("权限") ? detail : `缺少平台读取权限（${detail || code}）`;
+  }
+  if (/unauthorized|_401$/i.test(code)) {
+    return detail.includes("凭据") ? detail : `机器人凭据无效或已过期（${detail || code}）`;
+  }
+  return detail || `拉取平台远端历史失败（${code}）`;
+}
+
 async function tryFetchRemoteScopeHistory(
   port: Pick<ProactiveOpsPort, "transportSupervisor">,
   params: {
@@ -115,9 +137,15 @@ async function tryFetchRemoteScopeHistory(
     limit: number;
     sinceMs?: number;
   },
-): Promise<WorldScopeMessagesResponse | null> {
-  if (!REMOTE_HISTORY_PLATFORMS.has(params.platform)) return null;
-  if (!port.transportSupervisor.getTransport(params.platform, params.botId)) return null;
+): Promise<RemoteHistoryAttempt> {
+  if (!REMOTE_HISTORY_PLATFORMS.has(params.platform)) return { kind: "unsupported" };
+  if (!port.transportSupervisor.getTransport(params.platform, params.botId)) {
+    return {
+      kind: "failed",
+      errorCode: "bot_offline",
+      errorMessage: "当前机器人未在线，无法拉取平台远端历史。",
+    };
+  }
 
   const remote = await port.transportSupervisor.fetchRemoteHistory(
     params.platform,
@@ -130,22 +158,33 @@ async function tryFetchRemoteScopeHistory(
       limit: params.limit,
     }),
   );
-  if (!remote.ok || !remote.supported || remote.source !== "remote") return null;
+  if (!remote.supported) return { kind: "unsupported" };
+  if (!remote.ok || remote.source !== "remote") {
+    const errorCode = remote.errorCode ?? "remote_history_failed";
+    return {
+      kind: "failed",
+      errorCode,
+      errorMessage: enrichRemoteHistoryError(errorCode, remote.notice ?? ""),
+    };
+  }
 
   const filtered =
     params.sinceMs !== undefined
       ? remote.messages.filter((m) => m.createdAtMs >= params.sinceMs!)
       : remote.messages;
   return {
-    source: "remote",
-    sourceLabel: "平台远端历史",
-    coverage: "remote_recent",
-    complete: false,
-    scopeKey: params.scopeKey,
-    retained: true,
-    count: filtered.length,
-    messages: filtered,
-    notice: remote.notice ?? "已通过平台远端历史接口获取最近消息。",
+    kind: "remote",
+    response: {
+      source: "remote",
+      sourceLabel: "平台远端历史",
+      coverage: "remote_recent",
+      complete: false,
+      scopeKey: params.scopeKey,
+      retained: true,
+      count: filtered.length,
+      messages: filtered,
+      notice: remote.notice ?? "已通过平台远端历史接口获取最近消息。",
+    },
   };
 }
 
@@ -173,8 +212,9 @@ export async function getScopeHistory(
   const botId = source?.botId ?? parsed.botId;
   const chatKind = source?.chatKind ?? parsed.chatKind;
 
+  let remoteFailure: { errorCode: string; errorMessage: string } | null = null;
   if (opts.sinceSeq === undefined && opts.beforeSeq === undefined) {
-    const remoteRes = await tryFetchRemoteScopeHistory(port, {
+    const attempt = await tryFetchRemoteScopeHistory(port, {
       platform,
       botId,
       scopeKey: trimmedKey,
@@ -184,22 +224,45 @@ export async function getScopeHistory(
       limit,
       sinceMs: opts.sinceMs,
     });
-    if (remoteRes) return remoteRes;
+    if (attempt.kind === "remote") return attempt.response;
+    if (attempt.kind === "failed") {
+      remoteFailure = { errorCode: attempt.errorCode, errorMessage: attempt.errorMessage };
+    }
   }
 
   const queried = port.messagingHistory.query(
     trimmedKey,
     omitUndefined({ limit, sinceMs: opts.sinceMs, sinceSeq: opts.sinceSeq, beforeSeq: opts.beforeSeq }),
   );
+  const fallbackNotice = remoteFailure
+    ? `${remoteFailure.errorMessage}${
+        queried.retained
+          ? queried.messages.length > 0
+            ? "（以下为本机留存记录）"
+            : "（本机留存记录为空）"
+          : "（本机未开启聊天记录）"
+      }`
+    : queried.retained
+      ? undefined
+      : "当前空间未开启本机聊天记录，无法查看历史消息，请勿编造。";
+
   return {
     ...queried,
     source: "local_db",
-    sourceLabel: queried.retained ? "本机局部记录" : "未开启记录",
+    sourceLabel: remoteFailure
+      ? "远端拉取失败（已回退本机）"
+      : queried.retained
+        ? "本机局部记录"
+        : "未开启记录",
     coverage: "partial",
     complete: false,
-    ...(queried.retained
-      ? {}
-      : { notice: "当前空间未开启本机聊天记录，无法查看历史消息，请勿编造。" }),
+    ...(fallbackNotice ? { notice: fallbackNotice } : {}),
+    ...(remoteFailure
+      ? {
+          remoteErrorCode: remoteFailure.errorCode,
+          remoteErrorMessage: remoteFailure.errorMessage,
+        }
+      : {}),
   };
 }
 

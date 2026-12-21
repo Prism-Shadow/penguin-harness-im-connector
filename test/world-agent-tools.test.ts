@@ -3001,4 +3001,140 @@ describe("Host Tools Seam (packages/core) + World Agent Tools", () => {
       expect((records.at(-1)!.payload as { status: string }).status).toBe("fatal");
     }
   });
+
+  it("propagates remote history failures (NOT_FOUND / 403 / bot_offline) instead of silently hiding them behind local_db", async () => {
+    const { getScopeHistory } = await import("../src/engine/proactive-ops.js");
+    const { worldState, messagingHistory } = createTestHarness({
+      sessionId: "sess_gh_disc",
+    });
+
+    const discScope = "github/6296498/repo/SXP-Simon/world-sandbox-test/discussion/10";
+    worldState.upsertBinding({
+      name: "gh-disc-10",
+      scopeKey: discScope,
+      sessionId: "sess_gh_disc",
+      botId: "6296498",
+      platform: "github",
+      chatKind: "group",
+      chatLabel: "SXP-Simon/world-sandbox-test",
+      topicLabel: "Discussion #10",
+      on: "all",
+      observe: false,
+      back: "reply",
+      emit: "final",
+      split: false,
+      markdown: true,
+      retainHistory: false,
+      enabled: true,
+    });
+
+    // 1. Deleted GitHub Discussion (NOT_FOUND) while retainHistory=false
+    const notFoundResp = await getScopeHistory(
+      {
+        worldState,
+        messagingHistory,
+        transportSupervisor: {
+          getTransport: () => ({}) as never,
+          fetchRemoteHistory: async () => ({
+            ok: false,
+            supported: true,
+            source: "none",
+            messages: [],
+            errorCode: "NOT_FOUND",
+            notice: "拉取 GitHub Discussion #10 历史失败：Could not resolve to a Discussion with the number of 10.",
+          }),
+        } as never,
+      },
+      discScope,
+      { limit: 10 },
+    );
+    expect(notFoundResp.source).toBe("local_db");
+    expect(notFoundResp.remoteErrorCode).toBe("NOT_FOUND");
+    expect(notFoundResp.remoteErrorMessage).toContain("远端目标不存在或已被删除");
+    expect(notFoundResp.notice).toContain("Could not resolve to a Discussion with the number of 10");
+
+    // 2. Same NOT_FOUND when retainHistory=true — still surfaces remoteErrorCode & notice!
+    messagingHistory.setPolicy(discScope, { retain: true });
+    const retainedResp = await getScopeHistory(
+      {
+        worldState,
+        messagingHistory,
+        transportSupervisor: {
+          getTransport: () => ({}) as never,
+          fetchRemoteHistory: async () => ({
+            ok: false,
+            supported: true,
+            source: "none",
+            messages: [],
+            errorCode: "NOT_FOUND",
+            notice: "拉取 GitHub Discussion #10 历史失败：Could not resolve to a Discussion with the number of 10.",
+          }),
+        } as never,
+      },
+      discScope,
+      { limit: 10 },
+    );
+    expect(retainedResp.retained).toBe(true);
+    expect(retainedResp.remoteErrorCode).toBe("NOT_FOUND");
+    expect(retainedResp.notice).toContain("本机留存记录为空");
+
+    // 3. Offline bot on a remote-history platform reports bot_offline cleanly
+    const offlineResp = await getScopeHistory(
+      {
+        worldState,
+        messagingHistory,
+        transportSupervisor: {
+          getTransport: () => undefined,
+          fetchRemoteHistory: async () => {
+            throw new Error("should not be called when offline");
+          },
+        } as never,
+      },
+      discScope,
+      { limit: 10 },
+    );
+    expect(offlineResp.remoteErrorCode).toBe("bot_offline");
+    expect(offlineResp.remoteErrorMessage).toContain("当前机器人未在线");
+
+    // 4. Discord 403 permission failure reports missing permission clearly
+    const dcScope = "discord/dc_bot/group/123456";
+    worldState.upsertBinding({
+      name: "dc-403",
+      scopeKey: dcScope,
+      sessionId: "sess_dc",
+      botId: "dc_bot",
+      platform: "discord",
+      chatKind: "group",
+      chatLabel: "#general",
+      on: "mention",
+      observe: false,
+      back: "reply",
+      emit: "final",
+      split: false,
+      markdown: true,
+      retainHistory: false,
+      enabled: true,
+    });
+    const dcResp = await getScopeHistory(
+      {
+        worldState,
+        messagingHistory,
+        transportSupervisor: {
+          getTransport: () => ({}) as never,
+          fetchRemoteHistory: async () => ({
+            ok: false,
+            supported: true,
+            source: "none",
+            messages: [],
+            errorCode: "discord_history_403",
+            notice: "Missing Access",
+          }),
+        } as never,
+      },
+      dcScope,
+      { limit: 10 },
+    );
+    expect(dcResp.remoteErrorCode).toBe("discord_history_403");
+    expect(dcResp.remoteErrorMessage).toContain("缺少平台读取权限");
+  });
 });
