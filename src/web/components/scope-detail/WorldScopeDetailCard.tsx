@@ -330,7 +330,7 @@ export function WorldScopeDetailCard(props: WorldScopeDetailCardProps) {
         meta={secMetaParts.join(" · ")}
         defaultOpen={false}
       >
-        <div className="space-y-6 p-3.5">
+        <div className="space-y-6 p-4">
           <ScopeCapabilitySection
             selectedScope={selectedScope}
             historyCount={historyCount}

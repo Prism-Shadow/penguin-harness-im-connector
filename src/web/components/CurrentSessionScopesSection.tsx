@@ -93,7 +93,7 @@ export function CurrentSessionScopesSection({
 
   return (
     <div data-testid="world-current-session-section">
-      <div className="border-b border-line bg-surface-muted/35">
+      <div className="border-b border-line bg-surface-muted/60">
         <div className="flex items-center justify-between gap-2 px-2.5 py-2">
           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-fg">
             <GlyphIcon d={ICONS.paperPlane} size={12} className="text-fg-muted" />

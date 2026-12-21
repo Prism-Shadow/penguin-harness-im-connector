@@ -309,9 +309,9 @@ function SimpleRightPane({ props, st, isNarrow }: {
 
   return (
     <div className="h-full min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-3">
-      <div className="flex min-h-full flex-col gap-5">
+      <div className="flex min-h-full flex-col gap-4">
         {isNarrow && (
-          <div className="-mb-2 border-b border-line pb-2 text-xs">
+          <div className="border-b border-line pb-2 text-xs">
             <TextAction onClick={() => st.setMobileShowDetail(false)}>← 返回列表</TextAction>
           </div>
         )}
@@ -368,7 +368,7 @@ export function WorldSimpleView(props: WorldSimpleViewProps) {
 
   if (props.overview.bots.length === 0) {
     return (
-      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-4">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4">
         <EmptyState
           title="还没有接入任何机器人"
           description="直接告诉 AI 你想接入哪个平台，它会一步步带你完成配置。"

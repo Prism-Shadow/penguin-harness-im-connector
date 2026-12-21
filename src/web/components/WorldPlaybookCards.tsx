@@ -232,7 +232,7 @@ export function WorldPlaybookCards({
       }
     >
       {!collapsed && (
-        <div className="divide-y divide-line-muted">
+        <div className="-mx-3 divide-y divide-line-muted">
           {items.map((item) => {
             const justClicked = activeId === item.id;
             const tag = justClicked

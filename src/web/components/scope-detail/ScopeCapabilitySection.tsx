@@ -174,11 +174,11 @@ export function ScopeCapabilitySection({
         </div>
       )}
 
-      <details className="text-xs text-fg-muted">
+      <details className="border-t border-line-muted pt-2 text-xs text-fg-muted">
         <summary className="cursor-pointer select-none py-1 text-fg-subtle hover:text-fg">
           技术标识
         </summary>
-        <div className="mt-1 space-y-0.5 pl-3 font-mono text-[11px]">
+        <div className="mt-1 space-y-1 pl-3 font-mono text-[11px]">
           <div>scopeKey: {selectedScope.scopeKey}</div>
           <div>botId: {selectedScope.botId}</div>
           <div>platform: {selectedScope.platform}</div>

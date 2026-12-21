@@ -61,7 +61,7 @@ export function MultiSessionBindingRow({
       </div>
 
       {open && (
-        <div className="mt-2 divide-y divide-line-muted border-t border-line-muted">
+        <div className="-mx-3 mt-2 divide-y divide-line-muted border-t border-line-muted">
           {uniqueSessionIds.map((sid) => {
             const binding = scopeBindings.find((b) => b.sessionId === sid);
             const state = bindingStateLabel(binding);

@@ -150,9 +150,9 @@ export function WorldUnboundSessionPane({
 
   return (
     <div className="h-full min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-3">
-      <div className="flex min-h-full flex-col gap-5">
+      <div className="flex min-h-full flex-col gap-4">
         {isNarrow && (
-          <div className="-mb-2 border-b border-line pb-2 text-xs">
+          <div className="border-b border-line pb-2 text-xs">
             <TextAction onClick={onBackToList}>← 返回列表</TextAction>
           </div>
         )}

@@ -65,7 +65,7 @@ function ControllersMemberLists({
         {controllers.length === 0 ? (
           <div className="py-2 text-xs text-fg-muted">暂未设置（仅电脑端可操作）</div>
         ) : (
-          <div className="divide-y divide-line-muted">
+          <div className="-mx-3 divide-y divide-line-muted">
             {controllers.map((ctrl) => (
               <ListRow
                 key={ctrl.senderId}
@@ -96,7 +96,7 @@ function ControllersMemberLists({
       {untrustedSpeakers.length > 0 && (
         <div>
           <div className="mb-1 text-xs font-medium text-fg-subtle">最近发言成员</div>
-          <div className="divide-y divide-line-muted">
+          <div className="-mx-3 divide-y divide-line-muted">
             {untrustedSpeakers.slice(0, 6).map((sp) => (
               <ListRow
                 key={sp.senderId}
@@ -152,7 +152,7 @@ function ManualControllerAddRow({
             placeholder="用户 ID"
           />
         </div>
-        <div className="min-w-[8rem] flex-1">
+        <div className="min-w-[10rem] flex-1">
           <Input
             size="sm"
             value={manualLabel}

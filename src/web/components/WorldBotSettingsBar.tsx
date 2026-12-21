@@ -323,7 +323,7 @@ export function WorldBotFallbackCard({
   const st = useBotAccountSettings({ bot, accounts, onUpdateAccount, onRefresh });
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <EntityHeader
         media={<WorldPlatformIcon platform={bot.platform} size={26} showTitle={false} />}
         name={bot.label}
@@ -377,7 +377,7 @@ export function WorldBotFallbackCard({
         meta={formatBotAdvancedMeta(st)}
         defaultOpen={false}
       >
-        <div className="space-y-5 p-3">
+        <div className="space-y-4 p-4">
           <BotAdvancedSettingsRows
             bot={bot}
             st={st}
