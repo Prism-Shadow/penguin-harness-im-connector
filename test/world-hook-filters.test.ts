@@ -37,6 +37,8 @@ import {
   FilterSourceError,
   readFilterSource,
   rollbackFilterRevision,
+  runNodeSyntaxCheck,
+  scaffoldCustomWorldFilter,
   syncFilterRulesFromDir,
   testFilterRule,
   writeFilterSource,
@@ -1002,5 +1004,98 @@ describe("world/hook-filters symmetric inbound & outbound filter engine", () => 
     } finally {
       handle.close();
     }
+  });
+
+  it("13. `scaffoldCustomWorldFilter` generates syntax-valid inbound/outbound templates, prevents path traversal, and respects overwrite", async () => {
+    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "world-filter-scaffold-"));
+    tempDirs.push(dataRoot);
+    const expectedDir = path.join(path.resolve(dataRoot), "world-filters");
+
+    // 1. Inbound template: auto-creates parent dir, passes node --check, and executes cleanly
+    const inbound = await scaffoldCustomWorldFilter({
+      dataRoot,
+      name: "My Custom Inbound",
+      direction: "inbound",
+    });
+    expect(inbound.command).toBe("node");
+    expect(inbound.args).toEqual([inbound.scriptPath]);
+    expect(path.dirname(inbound.scriptPath)).toBe(expectedDir);
+    expect(path.basename(inbound.scriptPath)).toBe("my-custom-inbound.mjs");
+    expect(fs.existsSync(inbound.scriptPath)).toBe(true);
+    expect(inbound.sourceCode).toContain("isOfflineCatchUp");
+    expect(inbound.sourceCode).toContain("mentioned");
+    expect((await runNodeSyntaxCheck(inbound.scriptPath)).ok).toBe(true);
+
+    const inExecMention = await executeExternalHookScript({
+      command: process.execPath,
+      args: inbound.args,
+      payload: { text: "@bot 帮我看下", mentioned: true, senderLabel: "Alice", isOfflineCatchUp: false },
+    });
+    expect(inExecMention.ok).toBe(true);
+    if (inExecMention.ok) {
+      expect(inExecMention.parsed.action).toBe("dispatch");
+    }
+
+    // 2. Outbound template: passes node --check, drops draft markers, passes normal text
+    const outbound = await scaffoldCustomWorldFilter({
+      dataRoot,
+      name: "my-outbound-guard",
+      direction: "outbound",
+    });
+    expect(outbound.command).toBe("node");
+    expect(outbound.args).toEqual([outbound.scriptPath]);
+    expect((await runNodeSyntaxCheck(outbound.scriptPath)).ok).toBe(true);
+    expect(outbound.sourceCode).toContain("textOverride");
+
+    const outDrop = await executeExternalHookScript({
+      command: process.execPath,
+      args: outbound.args,
+      payload: { text: "[INTERNAL_DRAFT] 待审核草稿", source: "inbound_reply", scopeKey: "telegram/b1/group/1" },
+    });
+    expect(outDrop.ok).toBe(true);
+    if (outDrop.ok) {
+      expect(outDrop.parsed.action).toBe("drop");
+    }
+
+    const outSend = await executeExternalHookScript({
+      command: process.execPath,
+      args: outbound.args,
+      payload: { text: "正式回复内容", source: "inbound_reply", scopeKey: "telegram/b1/group/1" },
+    });
+    expect(outSend.ok).toBe(true);
+    if (outSend.ok) {
+      expect(outSend.parsed.action).toBe("send");
+    }
+
+    // 3. Path traversal prevention: strict slug stays inside <dataRoot>/world-filters/
+    const traversal = await scaffoldCustomWorldFilter({
+      dataRoot,
+      name: "../../etc/passwd",
+      direction: "inbound",
+    });
+    expect(path.dirname(traversal.scriptPath)).toBe(expectedDir);
+    expect(path.relative(expectedDir, traversal.scriptPath)).toBe("etc-passwd.mjs");
+
+    // 4. Overwrite guard: default overwrite=false preserves existing edits; overwrite=true restores template
+    const customEdited = `// user custom edit\nprocess.stdout.write(JSON.stringify({ action: "dispatch" }));\n`;
+    fs.writeFileSync(inbound.scriptPath, customEdited, "utf8");
+    const kept = await scaffoldCustomWorldFilter({
+      dataRoot,
+      name: "My Custom Inbound",
+      direction: "inbound",
+      overwrite: false,
+    });
+    expect(kept.sourceCode).toBe(customEdited);
+    expect(fs.readFileSync(inbound.scriptPath, "utf8")).toBe(customEdited);
+
+    const overwritten = await scaffoldCustomWorldFilter({
+      dataRoot,
+      name: "My Custom Inbound",
+      direction: "inbound",
+      overwrite: true,
+    });
+    expect(overwritten.sourceCode).not.toBe(customEdited);
+    expect(overwritten.sourceCode).toContain("custom_mentioned_pass");
+    expect(fs.readFileSync(inbound.scriptPath, "utf8")).toBe(overwritten.sourceCode);
   });
 });

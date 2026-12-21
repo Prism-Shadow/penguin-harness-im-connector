@@ -711,6 +711,20 @@ export class WorldLiveController {
   manageScopeBinding(args: WorldManageBindingArgs): WorldManageBindingResult {
     return manageScopeBinding(buildProactiveOpsPort(this.portsSource), args);
   }
+  deleteDiscoveredScope(scopeKey: string): boolean {
+    const trimmed = scopeKey.trim();
+    if (!trimmed) return false;
+    const deleted = this.deps.worldState.deleteDiscoveredScope(trimmed);
+    if (deleted) {
+      this.recordActivity({
+        kind: "action",
+        status: "ok",
+        scopeKey: trimmed,
+        summary: `已清理未绑定待发现空间「${trimmed}」`,
+      });
+    }
+    return deleted;
+  }
   callScopeAction(args: WorldScopeActionArgs): Promise<WorldScopeActionResult> {
     return callScopeAction(buildProactiveOpsPort(this.portsSource), args);
   }

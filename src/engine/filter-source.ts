@@ -19,6 +19,7 @@ import type { WorldState } from "../storage/index.js";
 import type {
   WorldFilterRevisionRecord,
   WorldFilterSourceRecord,
+  WorldHookFilterDirection,
   WorldHookFilterRule,
 } from "../shared/vocabulary.js";
 import {
@@ -53,6 +54,236 @@ export interface FilterSourceDeps {
 export type WriteFilterSourceResult = WorldFilterSourceRecord & {
   revision: WorldFilterRevisionRecord;
 };
+
+export interface ScaffoldCustomWorldFilterOptions {
+  dataRoot: string;
+  name: string;
+  direction: WorldHookFilterDirection;
+  overwrite?: boolean;
+}
+
+export interface ScaffoldCustomWorldFilterResult {
+  scriptPath: string;
+  command: string;
+  args: string[];
+  sourceCode: string;
+}
+
+const WORLD_FILTERS_DIRNAME = "world-filters";
+
+function sanitizeScaffoldFilename(rawName: string, direction: WorldHookFilterDirection): string {
+  const cleaned = rawName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80);
+  if (cleaned) return cleaned;
+  return `custom-${direction}-${sha256Text(rawName).slice(0, 8)}`;
+}
+
+function buildInboundScaffoldTemplate(name: string): string {
+  const safeLabel = name.replace(/\*\//g, "* /");
+  return `#!/usr/bin/env node
+/**
+ * 自定义入站过滤器脚本：${safeLabel}
+ *
+ * 工作原理（标准 World 过滤器协议）：
+ * 1. 从 stdin 读取一段 JSON（包含 text、mentioned、senderLabel、isOfflineCatchUp 等字段）。
+ * 2. 根据你的规则决定如何处理，并向 stdout 输出一段 JSON：
+ *    - { action: "dispatch", reason: "..." } -> 放行给 AI 处理（可选附带 textOverride 改写文本）
+ *    - { action: "drop", reason: "..." }     -> 静默丢弃（不消耗任何大模型 Token）
+ */
+
+async function readStdinJson() {
+  let raw = "";
+  for await (const chunk of process.stdin) {
+    raw += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+  }
+  return raw.trim() ? JSON.parse(raw) : {};
+}
+
+function output(decision) {
+  process.stdout.write(JSON.stringify(decision));
+  process.exit(0);
+}
+
+const input = await readStdinJson();
+const text = typeof input.text === "string" ? input.text : "";
+const mentioned = input.mentioned === true;
+const senderLabel =
+  typeof input.senderLabel === "string"
+    ? input.senderLabel
+    : typeof input.senderName === "string"
+      ? input.senderName
+      : "";
+const isOfflineCatchUp = input.isOfflineCatchUp === true;
+
+// 规则 1：被 @ 提及时优先放行
+if (mentioned) {
+  output({ action: "dispatch", reason: "custom_mentioned_pass" });
+}
+
+// 规则 2（示例）：按需忽略离线补拉的旧消息，取消下面这行注释即可启用
+// if (isOfflineCatchUp) {
+//   output({ action: "drop", reason: "custom_skip_offline_catchup" });
+// }
+
+// 规则 3（示例）：关键词拦截列表，往数组里加词即可拦截包含该词的普通群消息
+const BLOCKED_KEYWORDS = [
+  // "广告",
+  // "刷屏",
+];
+const hitKeyword = BLOCKED_KEYWORDS.find((kw) => kw && text.includes(kw));
+if (hitKeyword) {
+  output({
+    action: "drop",
+    reason: \`custom_keyword_blocked:\${hitKeyword}:\${senderLabel || "unknown"}\`,
+  });
+}
+
+// 默认放行
+output({ action: "dispatch", reason: "custom_inbound_pass" });
+`;
+}
+
+function buildOutboundScaffoldTemplate(name: string): string {
+  const safeLabel = name.replace(/\*\//g, "* /");
+  return `#!/usr/bin/env node
+/**
+ * 自定义出站过滤器脚本：${safeLabel}
+ *
+ * 工作原理（标准 World 过滤器协议）：
+ * 1. 从 stdin 读取一段 JSON（包含 text、source、scopeKey 等字段）。
+ * 2. 根据你的规则决定外发内容，并向 stdout 输出一段 JSON：
+ *    - { action: "send", textOverride: "...", reason: "..." } -> 放行外发（可用 textOverride 打码/改写）
+ *    - { action: "drop", reason: "..." }                      -> 拦截外发（防止草稿或敏感内容发进群）
+ */
+
+async function readStdinJson() {
+  let raw = "";
+  for await (const chunk of process.stdin) {
+    raw += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+  }
+  return raw.trim() ? JSON.parse(raw) : {};
+}
+
+function output(decision) {
+  process.stdout.write(JSON.stringify(decision));
+  process.exit(0);
+}
+
+const input = await readStdinJson();
+const text = typeof input.text === "string" ? input.text : "";
+const source = typeof input.source === "string" ? input.source : "inbound_reply";
+const scopeKey = typeof input.scopeKey === "string" ? input.scopeKey : "";
+
+// 规则 1（示例）：包含内部草稿标记时直接拦截，不发往外部群聊
+const BLOCKED_MARKERS = ["[INTERNAL_DRAFT]", "[NO_SEND]"];
+const matchedMarker = BLOCKED_MARKERS.find((marker) => marker && text.includes(marker));
+if (matchedMarker) {
+  output({
+    action: "drop",
+    reason: \`custom_outbound_blocked:\${matchedMarker}:\${source}\`,
+  });
+}
+
+// 规则 2（示例）：敏感词替换打码，按 [原词, 替换文本] 添加即可生效
+const REDACT_PAIRS = [
+  // ["内部机密代号", "[已脱敏]"],
+];
+let nextText = text;
+for (const [pattern, replacement] of REDACT_PAIRS) {
+  if (pattern) {
+    nextText = nextText.split(pattern).join(replacement);
+  }
+}
+
+if (nextText !== text) {
+  output({
+    action: "send",
+    textOverride: nextText,
+    reason: \`custom_outbound_redacted:\${scopeKey || "default"}\`,
+  });
+}
+
+// 默认放行原文
+output({ action: "send", reason: "custom_outbound_pass" });
+`;
+}
+
+/**
+ * Scaffolds a clean, commented `.mjs` custom filter script under `<dataRoot>/world-filters/<safeName>.mjs`.
+ * Strictly sanitizes the filename against traversal, creates parent directories automatically,
+ * and validates generated code with `node --check` before atomically saving to disk.
+ */
+export async function scaffoldCustomWorldFilter(
+  options: ScaffoldCustomWorldFilterOptions,
+): Promise<ScaffoldCustomWorldFilterResult> {
+  const trimmedName = options.name.trim();
+  if (!trimmedName) {
+    throw new FilterSourceError(400, "invalid_filter_name", "过滤器名称不能为空。");
+  }
+  const trimmedRoot = options.dataRoot.trim();
+  if (!trimmedRoot || trimmedRoot.includes("\0")) {
+    throw new FilterSourceError(400, "invalid_data_root", "dataRoot 不能为空或包含非法字符。");
+  }
+
+  const safeName = sanitizeScaffoldFilename(trimmedName, options.direction);
+  const filtersDir = path.join(path.resolve(trimmedRoot), WORLD_FILTERS_DIRNAME);
+  fs.mkdirSync(filtersDir, { recursive: true });
+
+  const scriptPath = path.resolve(filtersDir, `${safeName}.mjs`);
+  const rel = path.relative(filtersDir, scriptPath);
+  if (rel.startsWith("..") || path.isAbsolute(rel) || path.dirname(scriptPath) !== filtersDir) {
+    throw new FilterSourceError(400, "invalid_script_path", "生成的过滤器脚本路径非法。");
+  }
+
+  if (fs.existsSync(scriptPath) && options.overwrite !== true) {
+    const existingCode = fs.readFileSync(scriptPath, "utf8");
+    return {
+      scriptPath,
+      command: "node",
+      args: [scriptPath],
+      sourceCode: existingCode,
+    };
+  }
+
+  const sourceCode =
+    options.direction === "outbound"
+      ? buildOutboundScaffoldTemplate(trimmedName)
+      : buildInboundScaffoldTemplate(trimmedName);
+
+  const tmpCheckPath = path.join(
+    filtersDir,
+    `.world-scaffold-check-${process.pid}-${Date.now()}-${randomUUID().slice(0, 8)}.mjs`,
+  );
+  try {
+    fs.writeFileSync(tmpCheckPath, sourceCode, "utf8");
+    const syntaxRes = await runNodeSyntaxCheck(tmpCheckPath);
+    if (!syntaxRes.ok) {
+      throw new FilterSourceError(
+        500,
+        "scaffold_syntax_error",
+        `生成的过滤器模板语法校验失败：${syntaxRes.message ?? "未知错误"}`,
+      );
+    }
+  } finally {
+    try {
+      if (fs.existsSync(tmpCheckPath)) fs.unlinkSync(tmpCheckPath);
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
+
+  atomicWriteScriptFile(scriptPath, sourceCode);
+  return {
+    scriptPath,
+    command: "node",
+    args: [scriptPath],
+    sourceCode,
+  };
+}
 
 export function isSafeScriptPath(candidate: string): boolean {
   return candidate.trim() !== "" && !candidate.includes("\0");

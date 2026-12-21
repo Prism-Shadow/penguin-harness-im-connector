@@ -33,9 +33,12 @@ import {
   readFilterSource,
   resolveRuleScriptPath,
   runNodeSyntaxCheck,
+  scaffoldCustomWorldFilter,
   sha256Text,
   writeFilterSource,
   type FilterSourceDeps,
+  type ScaffoldCustomWorldFilterOptions,
+  type ScaffoldCustomWorldFilterResult,
   type WriteFilterSourceResult,
 } from "./filter-source.js";
 import {
@@ -55,9 +58,12 @@ export {
   readFilterSource,
   resolveRuleScriptPath,
   runNodeSyntaxCheck,
+  scaffoldCustomWorldFilter,
   sha256Text,
   writeFilterSource,
   type FilterSourceDeps,
+  type ScaffoldCustomWorldFilterOptions,
+  type ScaffoldCustomWorldFilterResult,
   type WriteFilterSourceResult,
 };
 

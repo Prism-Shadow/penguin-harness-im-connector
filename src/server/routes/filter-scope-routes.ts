@@ -12,10 +12,12 @@ import type { Context, Hono } from "hono";
 import { HttpError, type AppEnv } from "@prismshadow/penguin-server/plugin";
 import type { UpsertWorldInboundFilterInput } from "../../storage/index.js";
 import {
+  captureScriptSnapshotForRule,
   FilterSourceError,
   listWorldFilterPresets,
   materializeWorldFilterPreset,
   readFilterSource,
+  scaffoldCustomWorldFilter,
   writeFilterSource,
 } from "../../engine/index.js";
 import type {
@@ -265,11 +267,20 @@ export function registerFilterEndpoints(app: Hono<AppEnv>, deps: WorldRouteDeps)
     }
     const direction: WorldHookFilterDirection = rawDirection ?? "inbound";
     const bindingName = optionalString(body, "bindingName", { maxLen: 120 })?.trim() || undefined;
+    const scaffold = optionalBoolean(body, "scaffold") === true;
     const rawKind = (body as { kind?: unknown }).kind;
-    if (rawKind !== "debounce" && rawKind !== "command") {
-      throw badRequest('kind 必须为 "debounce" 或 "command"。');
+    let kind: WorldInboundFilterKind;
+    if (scaffold) {
+      if (rawKind !== undefined && rawKind !== "command") {
+        throw badRequest('scaffold=true 仅支持 "command" 脚本过滤器。');
+      }
+      kind = "command";
+    } else {
+      if (rawKind !== "debounce" && rawKind !== "command") {
+        throw badRequest('kind 必须为 "debounce" 或 "command"。');
+      }
+      kind = rawKind;
     }
-    const kind: WorldInboundFilterKind = rawKind;
     if (direction === "outbound" && kind === "debounce") {
       throw badRequest('出站过滤器（direction="outbound"）不支持 debounce 类型，仅支持 "command" 脚本。');
     }
@@ -277,12 +288,42 @@ export function registerFilterEndpoints(app: Hono<AppEnv>, deps: WorldRouteDeps)
     if (rawConfig !== undefined && (rawConfig === null || typeof rawConfig !== "object" || Array.isArray(rawConfig))) {
       throw badRequest("config 必须为 JSON 对象。");
     }
-    const config = (rawConfig as Record<string, unknown> | undefined) ?? {};
+    let config = (rawConfig as Record<string, unknown> | undefined) ?? {};
     const onError = validateFilterOnErrorForDirection(
       (body as { onError?: unknown }).onError,
       direction,
     );
     const enabled = optionalBoolean(body, "enabled") ?? true;
+
+    if (scaffold) {
+      let scaffolded: Awaited<ReturnType<typeof scaffoldCustomWorldFilter>>;
+      try {
+        scaffolded = await scaffoldCustomWorldFilter({
+          dataRoot: resolveWorldDataRoot(deps),
+          name,
+          direction,
+        });
+      } catch (err) {
+        rethrowFilterSourceError(err);
+      }
+      config = {
+        ...config,
+        command: scaffolded.command,
+        args: scaffolded.args,
+      };
+      const filter = persistFilterRule(deps, {
+        name,
+        scopeKey,
+        direction,
+        ...(bindingName ? { bindingName } : {}),
+        kind,
+        config,
+        ...(onError ? { onError } : {}),
+        enabled,
+      });
+      captureScriptSnapshotForRule(deps.worldState, filter, "scaffold");
+      return c.json({ ok: true, filter, scriptPath: scaffolded.scriptPath }, 201);
+    }
 
     const filter = persistFilterRule(deps, {
       name,
@@ -468,6 +509,24 @@ export function registerScopeHistoryEndpoints(app: Hono<AppEnv>, deps: WorldRout
       ? deps.controller.listTransportWatermarks(filter)
       : deps.worldState.listTransportWatermarks(filter);
     return c.json({ watermarks }, 200);
+  });
+
+  app.delete("/discovered-scopes", async (c) => {
+    const queryScopeKey = c.req.query("scopeKey")?.trim() || "";
+    const body = queryScopeKey ? {} : await readOptionalJson(c);
+    const bodyScopeKey = optionalString(body, "scopeKey", { maxLen: 240 })?.trim() || "";
+    const scopeKey = queryScopeKey || bodyScopeKey;
+    if (!scopeKey) {
+      throw badRequest("scopeKey 不能为空。");
+    }
+    const hasActiveBinding = deps.worldState.listBindings().some((b) => b.scopeKey === scopeKey);
+    if (hasActiveBinding) {
+      throw new HttpError(409, "scope_is_bound", "该空间当前存在绑定规则，请先解绑后再清理。");
+    }
+    const deleted = deps.controller
+      ? deps.controller.deleteDiscoveredScope(scopeKey)
+      : deps.worldState.deleteDiscoveredScope(scopeKey);
+    return c.json({ ok: true, scopeKey, deleted }, 200);
   });
 
   app.post("/scopes/:scopeKey/split-independent", async (c) => {

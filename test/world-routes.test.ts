@@ -3111,4 +3111,196 @@ describe("World Management HTTP API (/api/world/...)", () => {
     expect(boardBody.pipelineSteps).toHaveLength(8);
     expect(boardBody.pipelineSteps![7]!.state).toBe("failed");
   });
+
+  it("supports POST /filters with scaffold=true (auto-generates .mjs, records v1 snapshot, readable via GET /source) and DELETE /discovered-scopes", async () => {
+    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "world-scaffold-routes-"));
+    const stores = makeStores();
+    const messagingHistory = new MessagingHistoryRepo(stores.db);
+    const worldState = new WorldStateRepo(stores.db);
+    const controller = new WorldLiveController({
+      worldState,
+      messagingHistory,
+      runner: {
+        statusOf: () => "idle",
+        startTask: async (sessionId: string) => ({ sessionId, queued: false }),
+        keepLoaded: () => {},
+        ensureLoaded: async () => {},
+      },
+      channels: { get: () => ({ subscribe: () => () => {} }) },
+    });
+    await controller.start();
+    closers.push(async () => {
+      await controller.stopAsync();
+      stores.close();
+      fs.rmSync(dataRoot, { recursive: true, force: true });
+    });
+
+    const identities = new TestIdentities();
+    const user = identities.add("owner-scaffold", true);
+    const app = new Hono<AppEnv>();
+    app.onError(handleError);
+    app.use("*", identities.middleware());
+    app.route(
+      "/api/world",
+      worldRoutes({
+        worldState,
+        messagingHistory,
+        messagingRepo: stores.messagingRepo,
+        messaging: stubBridge(),
+        controller,
+        dataRoot,
+      }),
+    );
+    const client = testClient(app, user);
+
+    // 1. POST /filters with scaffold=true (omits kind and config.command) -> 201 + scriptPath + v1 revision + immediate GET /source
+    const createInRes = await client.post("/api/world/filters", {
+      name: "custom-in-guard",
+      scopeKey: "telegram/*",
+      direction: "inbound",
+      scaffold: true,
+    });
+    expect(createInRes.status).toBe(201);
+    const createInBody = (await createInRes.json()) as {
+      ok: boolean;
+      filter: WorldHookFilterRule;
+      scriptPath: string;
+    };
+    expect(createInBody.ok).toBe(true);
+    expect(createInBody.filter.name).toBe("custom-in-guard");
+    expect(createInBody.filter.kind).toBe("command");
+    expect(createInBody.filter.config.command).toBe("node");
+    expect(createInBody.filter.config.args).toEqual([createInBody.scriptPath]);
+    expect(fs.existsSync(createInBody.scriptPath)).toBe(true);
+    expect(path.dirname(createInBody.scriptPath)).toBe(path.join(path.resolve(dataRoot), "world-filters"));
+
+    const revRes = await client.get("/api/world/filters/custom-in-guard/revisions");
+    expect(revRes.status).toBe(200);
+    const revBody = (await revRes.json()) as { revisions: WorldFilterRevisionRecord[] };
+    expect(revBody.revisions).toHaveLength(1);
+    expect(revBody.revisions[0]!.revision).toBe(1);
+    expect(revBody.revisions[0]!.status).toBe("active");
+
+    const srcRes = await client.get("/api/world/filters/custom-in-guard/source");
+    expect(srcRes.status).toBe(200);
+    const srcBody = (await srcRes.json()) as { ok: boolean; source: WorldFilterSourceRecord };
+    expect(srcBody.ok).toBe(true);
+    expect(srcBody.source.scriptPath).toBe(createInBody.scriptPath);
+    expect(srcBody.source.currentRevision).toBe(1);
+    expect(srcBody.source.content).toContain("custom_mentioned_pass");
+
+    // 2. Also works for outbound scaffold without controller mounted (ensures snapshot still recorded!)
+    const noCtrlApp = new Hono<AppEnv>();
+    noCtrlApp.onError(handleError);
+    noCtrlApp.use("*", identities.middleware());
+    noCtrlApp.route(
+      "/api/world",
+      worldRoutes({
+        worldState,
+        messagingHistory,
+        messagingRepo: stores.messagingRepo,
+        messaging: stubBridge(),
+        dataRoot,
+      }),
+    );
+    const noCtrlClient = testClient(noCtrlApp, user);
+
+    const createOutRes = await noCtrlClient.post("/api/world/filters", {
+      name: "custom-out-guard",
+      scopeKey: "*",
+      direction: "outbound",
+      scaffold: true,
+    });
+    expect(createOutRes.status).toBe(201);
+    const createOutBody = (await createOutRes.json()) as {
+      ok: boolean;
+      filter: WorldHookFilterRule;
+      scriptPath: string;
+    };
+    expect(createOutBody.ok).toBe(true);
+    expect(createOutBody.filter.direction).toBe("outbound");
+    expect(fs.existsSync(createOutBody.scriptPath)).toBe(true);
+
+    const outSrcRes = await noCtrlClient.get("/api/world/filters/custom-out-guard/source");
+    expect(outSrcRes.status).toBe(200);
+    const outSrcBody = (await outSrcRes.json()) as { ok: boolean; source: WorldFilterSourceRecord };
+    expect(outSrcBody.source.currentRevision).toBe(1);
+    expect(outSrcBody.source.content).toContain("textOverride");
+
+    // 3. DELETE /discovered-scopes: deletes unbound scope via query and via JSON body, rejects bound scope with 409
+    const unboundQueryScope = "telegram/bot1/group/-1007771";
+    const unboundBodyScope = "feishu/bot2/group/oc_7772";
+    const boundScope = "discord/bot3/group/chan_7773";
+
+    for (const [scopeKey, platform, botId, chatLabel] of [
+      [unboundQueryScope, "telegram", "bot1", "待清理 TG 群"],
+      [unboundBodyScope, "feishu", "bot2", "待清理飞书群"],
+      [boundScope, "discord", "bot3", "已绑定 Discord 群"],
+    ] as const) {
+      worldState.upsertDiscoveredScope({
+        scopeKey,
+        platform,
+        botId,
+        chatKind: "group",
+        chatLabel,
+        whitelistHint: "hint",
+      });
+    }
+    worldState.upsertBinding({
+      name: "bound-discord-7773",
+      scopeKey: boundScope,
+      sessionId: "sess-bound",
+      botId: "bot3",
+      platform: "discord",
+      chatKind: "group",
+      chatLabel: "已绑定 Discord 群",
+    });
+
+    // Missing scopeKey -> 400
+    expect((await client.delete("/api/world/discovered-scopes")).status).toBe(400);
+
+    // Bound scope -> 409 scope_is_bound
+    const boundDelRes = await client.delete(
+      `/api/world/discovered-scopes?scopeKey=${encodeURIComponent(boundScope)}`,
+    );
+    expect(boundDelRes.status).toBe(409);
+    const boundDelBody = (await boundDelRes.json()) as { error: { code: string; message: string } };
+    expect(boundDelBody.error.code).toBe("scope_is_bound");
+    expect(boundDelBody.error.message).toBe("该空间当前存在绑定规则，请先解绑后再清理。");
+    expect(worldState.listDiscoveredScopes().some((d) => d.scopeKey === boundScope)).toBe(true);
+
+    // Unbound scope via query -> 200 deleted: true; repeat -> 200 deleted: false
+    const delQueryRes = await client.delete(
+      `/api/world/discovered-scopes?scopeKey=${encodeURIComponent(unboundQueryScope)}`,
+    );
+    expect(delQueryRes.status).toBe(200);
+    expect(await delQueryRes.json()).toEqual({
+      ok: true,
+      scopeKey: unboundQueryScope,
+      deleted: true,
+    });
+    expect(worldState.listDiscoveredScopes().some((d) => d.scopeKey === unboundQueryScope)).toBe(false);
+
+    const delRepeatRes = await client.delete(
+      `/api/world/discovered-scopes?scopeKey=${encodeURIComponent(unboundQueryScope)}`,
+    );
+    expect(delRepeatRes.status).toBe(200);
+    expect(await delRepeatRes.json()).toEqual({
+      ok: true,
+      scopeKey: unboundQueryScope,
+      deleted: false,
+    });
+
+    // Unbound scope via JSON body -> 200 deleted: true
+    const delBodyRes = await client.delete("/api/world/discovered-scopes", {
+      scopeKey: unboundBodyScope,
+    });
+    expect(delBodyRes.status).toBe(200);
+    expect(await delBodyRes.json()).toEqual({
+      ok: true,
+      scopeKey: unboundBodyScope,
+      deleted: true,
+    });
+    expect(worldState.listDiscoveredScopes().some((d) => d.scopeKey === unboundBodyScope)).toBe(false);
+  });
 });

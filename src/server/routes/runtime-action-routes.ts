@@ -2,15 +2,22 @@
  * World Live Runtime Status, Ingest, Explain, Delivery, Outbox, Activity & Action/Send HTTP routes:
  * - `GET /runtime/status`, `POST /runtime/ingest`, `POST /runtime/explain`
  * - `GET /runtime/deliveries`, `GET /runtime/outbox`, `GET /runtime/activity`
- * - `POST /runtime/action`, `POST /runtime/send`
+ * - `POST /runtime/action`, `POST /runtime/send`, `POST /runtime/upload`
  *
  * Strict DAG: imports ONLY `./shared.js` and lower layers.
  */
 import fs from "node:fs";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { HttpError, type AppEnv } from "@prismshadow/penguin-server/plugin";
 import { evaluateExplain } from "../../capabilities/index.js";
-import type { WorldProactiveSendAttachment } from "../../engine/index.js";
+import {
+  WORLD_UPLOAD_MAX_BYTES,
+  WorldMediaUploadError,
+  collapseReconnectActivities,
+  saveUploadedWorldMedia,
+  type WorldProactiveSendAttachment,
+  type WorldUploadedMediaInput,
+} from "../../engine/index.js";
 import type {
   WorldDeliveryState,
   WorldExplainRequest,
@@ -26,8 +33,63 @@ import {
   optionalString,
   readJson,
   requireString,
+  resolveWorldDataRoot,
   type WorldRouteDeps,
 } from "./shared.js";
+
+const DATA_URL_BASE64_RE = /^data:[^;]+;base64,/i;
+const STRICT_BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+async function parseMultipartUpload(c: Context<AppEnv>): Promise<WorldUploadedMediaInput> {
+  let form: Record<string, string | File | (string | File)[]>;
+  try {
+    form = await c.req.parseBody();
+  } catch {
+    throw badRequest("无法解析 multipart/form-data 上传内容。");
+  }
+  const rawFile = Array.isArray(form.file) ? form.file[0] : form.file;
+  if (!(rawFile instanceof Blob)) {
+    throw badRequest("请通过 file 字段上传文件。");
+  }
+  if (rawFile.size > WORLD_UPLOAD_MAX_BYTES) {
+    throw new HttpError(413, "file_too_large", "上传文件超过最大限制（20 MB）。");
+  }
+  const explicitName = typeof form.fileName === "string" ? form.fileName.trim() : "";
+  const blobName = rawFile instanceof File ? rawFile.name.trim() : "";
+  const fileName = blobName || explicitName;
+  if (!fileName) {
+    throw badRequest("上传文件缺少有效的文件名。");
+  }
+  const explicitMime = typeof form.mimeType === "string" ? form.mimeType.trim() : "";
+  const mimeType = rawFile.type?.trim() || explicitMime || undefined;
+  const bytes = new Uint8Array(await rawFile.arrayBuffer());
+  return { fileName, ...(mimeType ? { mimeType } : {}), bytes };
+}
+
+async function parseJsonUpload(c: Context<AppEnv>): Promise<WorldUploadedMediaInput> {
+  const body = await readJson(c);
+  const fileName = requireString(body, "fileName", { minLen: 1, maxLen: 512 }).trim();
+  const mimeType = optionalString(body, "mimeType", { maxLen: 200 })?.trim();
+  const rawBase64 = requireString(body, "dataBase64", { minLen: 1 }).trim();
+  const cleanB64 = rawBase64.replace(DATA_URL_BASE64_RE, "").replace(/\s+/g, "");
+  const estimatedBytes = Math.floor((cleanB64.length * 3) / 4);
+  if (estimatedBytes > WORLD_UPLOAD_MAX_BYTES + 3) {
+    throw new HttpError(413, "file_too_large", "上传文件超过最大限制（20 MB）。");
+  }
+  if (!cleanB64 || cleanB64.length % 4 !== 0 || !STRICT_BASE64_RE.test(cleanB64)) {
+    throw badRequest("dataBase64 必须为合法的 Base64 编码字符串。");
+  }
+  const bytes = new Uint8Array(Buffer.from(cleanB64, "base64"));
+  return { fileName, ...(mimeType ? { mimeType } : {}), bytes };
+}
+
+async function parseRuntimeUploadRequest(c: Context<AppEnv>): Promise<WorldUploadedMediaInput> {
+  const contentType = (c.req.header("content-type") ?? "").toLowerCase();
+  if (contentType.includes("multipart/form-data")) {
+    return parseMultipartUpload(c);
+  }
+  return parseJsonUpload(c);
+}
 
 function parseSendAttachments(body: Record<string, unknown>): WorldProactiveSendAttachment[] {
   const attachments: WorldProactiveSendAttachment[] = [];
@@ -278,12 +340,28 @@ function registerRuntimeInspectAndAction(app: Hono<AppEnv>, deps: WorldRouteDeps
     const limit = limitRaw !== undefined ? Number(limitRaw) : 50;
     if (!Number.isFinite(limit) || limit < 1) throw badRequest("limit 必须为正整数。");
 
-    const activities =
+    const cappedLimit = Math.min(100, Math.floor(limit));
+    const fetchLimit = Math.min(500, Math.max(cappedLimit * 4, 100));
+    const rawActivities =
       deps.controller?.getRecentActivity({
         ...(scopeKey ? { scopeKey } : {}),
-        limit: Math.min(100, Math.floor(limit)),
+        limit: fetchLimit,
       }) ?? [];
+    const activities = collapseReconnectActivities(rawActivities).slice(0, cappedLimit);
     return c.json({ activities, count: activities.length });
+  });
+
+  app.post("/runtime/upload", async (c) => {
+    const uploadInput = await parseRuntimeUploadRequest(c);
+    try {
+      const upload = saveUploadedWorldMedia(resolveWorldDataRoot(deps), uploadInput);
+      return c.json({ ok: true, upload }, 200);
+    } catch (err) {
+      if (err instanceof WorldMediaUploadError) {
+        throw new HttpError(err.statusCode, err.code, err.message);
+      }
+      throw err;
+    }
   });
 
   app.post("/runtime/action", async (c) => {

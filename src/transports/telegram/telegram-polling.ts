@@ -193,17 +193,19 @@ export class TelegramPollingController {
 
     while (drainedCount < maxUpdates) {
       const remaining = maxUpdates - drainedCount;
-      const res = await this.host.callMethod<unknown[]>(
-        "getUpdates",
-        {
-          timeout: 0,
-          limit: remaining,
-          allowed_updates: ["message", "callback_query"],
-          ...(this.nextOffset !== undefined ? { offset: this.nextOffset } : {}),
-        },
-        { signal: opts?.signal, timeoutMs: 10_000 },
-      );
-      if (!res.ok) break;
+      const res = await this.host
+        .callMethod<unknown[]>(
+          "getUpdates",
+          {
+            timeout: 0,
+            limit: remaining,
+            allowed_updates: ["message", "callback_query"],
+            ...(this.nextOffset !== undefined ? { offset: this.nextOffset } : {}),
+          },
+          { signal: opts?.signal, timeoutMs: 10_000 },
+        )
+        .catch(() => null);
+      if (!res?.ok) break;
       const updates = Array.isArray(res.result) ? res.result : [];
       if (updates.length === 0) break;
 

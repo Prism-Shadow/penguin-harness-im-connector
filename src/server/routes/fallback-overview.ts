@@ -1,7 +1,7 @@
 /**
  * Overview tree aggregation and pending owner claim computation for `GET /api/world/overview`.
  *
- * Strict DAG: imports ONLY `./shared.js` and lower layers (`../../shared/`, `../../storage/`, `../../capabilities/`).
+ * Strict DAG: imports ONLY `./shared.js` and lower layers (`../../shared/`, `../../storage/`, `../../capabilities/`, `../../engine/`).
  */
 import type { WorldState } from "../../storage/index.js";
 import {
@@ -10,6 +10,7 @@ import {
   getScopePromptExamples,
   getSetupGuides,
 } from "../../capabilities/index.js";
+import { collapseReconnectActivities } from "../../engine/index.js";
 import {
   normalizeWorldControllers,
   normalizeWorldGroupJoinPolicy,
@@ -572,7 +573,9 @@ export function buildOverview(
     setupGuides: deps.controller ? deps.controller.getSetupGuides() : getSetupGuides(),
     discoveredScopes,
     diagnosticsByBot,
-    recentActivity: deps.controller?.getRecentActivity({ limit: 25 }) ?? [],
+    recentActivity: collapseReconnectActivities(
+      deps.controller?.getRecentActivity({ limit: 100 }) ?? [],
+    ).slice(0, 25),
     cursors,
     pendingOwners: deps.controller
       ? deps.controller.listPendingOwnerClaims()
