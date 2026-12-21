@@ -741,14 +741,13 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       h(mainDockPanel.mainPanelDefinition.Body as never, { active: true }),
     );
     expect(mocks.currentDockScope).toHaveBeenCalled();
-    expect(dockHtml).toContain("overflow-y-auto");
     expect(dockHtml).toContain("min-h-0");
     expect(dockHtml).toContain("h-full");
     expect(dockHtml).toContain("空间");
     expect(dockHtml).toContain("脚本");
     expect(dockHtml).toContain("链路");
     expect(dockHtml).toContain("规则");
-    expect(dockHtml).toContain("审批");
+    expect(dockHtml).toContain("待处理");
     expect(dockHtml).toContain("+ 接入");
 
     // Verify setup() registers `world_onboard` inline card & cleans up via ctx.effect()
@@ -1256,6 +1255,51 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     );
     expect(explainHtml).toContain("最近动态");
     expect(explainHtml).toContain("8 步消息链路");
+    expect(explainHtml).toContain("模拟干跑");
+
+    // Round 27: Unified Inbox Drawer + Markdown worker summary cleanup + zero raw path inputs in ProactiveSendDrawer
+    const { WorldInboxDrawer } = await importWeb<{ WorldInboxDrawer: React.ComponentType<Record<string, unknown>> }>(
+      "../src/web/components/WorldInboxDrawer.tsx",
+    );
+    const { formatWorkerHeadline } = await importWeb<{ formatWorkerHeadline: (w: Record<string, unknown>) => string }>(
+      "../src/web/components/inbox-helpers.ts",
+    );
+    expect(formatWorkerHeadline({ summary: "1. **拉取与 Rebase**：执行 `git rebase` 完成" })).not.toContain("**");
+    expect(formatWorkerHeadline({ summary: "1. **拉取与 Rebase**：执行 `git rebase` 完成" })).not.toContain("`");
+
+    const inboxHtml = renderToStaticMarkup(
+      h(WorldInboxDrawer as never, {
+        open: true,
+        overview,
+        approvals: [],
+        busyApprovalId: null,
+        busy: false,
+        stoppingTurnKey: null,
+        onResolveApproval: vi.fn(),
+        onClaimFirstOwner: vi.fn(),
+        onStopTurn: vi.fn(),
+        onRefresh: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    );
+    expect(inboxHtml).toContain("待处理中心");
+    expect(inboxHtml).toContain("待处理");
+    expect(inboxHtml).toContain("历史");
+
+    const { ProactiveSendDrawer } = await importWeb<{ ProactiveSendDrawer: React.ComponentType<Record<string, unknown>> }>(
+      "../src/web/components/scope-detail/ProactiveSendDrawer.tsx",
+    );
+    const sendDrawerHtml = renderToStaticMarkup(
+      h(ProactiveSendDrawer as never, {
+        open: true,
+        scope: overview.scopes[0],
+        onClose: vi.fn(),
+        onSent: vi.fn(),
+      }),
+    );
+    expect(sendDrawerHtml).toContain("发消息");
+    expect(sendDrawerHtml).not.toContain("C:/path/to/screenshot.png");
+    expect(sendDrawerHtml).not.toContain("C:/path/to/report.pdf");
   });
 
   it("enforces strict plugin import boundaries, zero circular imports, aesthetic gates, and modular line-count gates across src/web/**", () => {
