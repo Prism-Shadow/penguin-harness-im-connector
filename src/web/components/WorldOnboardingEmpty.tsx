@@ -10,6 +10,7 @@ import type {
   WorldSessionGranularity,
 } from "../../shared/vocabulary.js";
 import { WorldChatComposer } from "./WorldChatComposer";
+import { WorldPlatformIcon } from "./WorldPlatformIcon";
 import { buildOnboardDraft, type OnboardScenarioKey } from "./WorldSimpleIntents";
 
 /** Preset passed when the user selects one of the onboarding scenarios. */
@@ -21,6 +22,8 @@ export interface OnboardingScenarioPreset {
 interface ScenarioItem {
   scenarioKey: OnboardScenarioKey;
   title: string;
+  description: string;
+  platforms: readonly WorldPlatform[];
   preset: OnboardingScenarioPreset;
 }
 
@@ -28,21 +31,29 @@ const ONBOARDING_SCENARIOS: readonly ScenarioItem[] = [
   {
     scenarioKey: "mobile-dm",
     title: "手机私聊随身助手",
+    description: "在手机上直接发消息指挥本机 AI 干活",
+    platforms: ["telegram", "feishu", "qq"],
     preset: { platform: "telegram" },
   },
   {
     scenarioKey: "work-group",
     title: "工作群与话题协同",
+    description: "群里 @ 才回复，支持过滤防刷屏与发图文",
+    platforms: ["feishu", "discord"],
     preset: { platform: "feishu" },
   },
   {
     scenarioKey: "github-repo",
     title: "GitHub 仓库维护与 PR 审查",
+    description: "自动审代码、看 CI 状态、本机确认后合并 PR",
+    platforms: ["github"],
     preset: { platform: "github" },
   },
   {
     scenarioKey: "multi-group-digest",
     title: "多群只读汇总播报",
+    description: "按未读进度合批整理多个群的重点讨论",
+    platforms: ["feishu", "wechat"],
     preset: { platform: "feishu", granularity: "per_account" },
   },
 ];
@@ -120,7 +131,15 @@ export function WorldOnboardingEmpty({
           {ONBOARDING_SCENARIOS.map((item) => (
             <ListRow
               key={item.scenarioKey}
+              leading={
+                <span className="inline-flex items-center gap-1">
+                  {item.platforms.map((p) => (
+                    <WorldPlatformIcon key={p} platform={p} size={15} />
+                  ))}
+                </span>
+              }
               title={item.title}
+              description={item.description}
               meta="填入"
               onClick={() => handlePickScenario(item)}
             />

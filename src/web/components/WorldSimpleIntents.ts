@@ -9,6 +9,7 @@ import type {
   WorldScopeNode,
 } from "../../shared/vocabulary.js";
 import type { PatchWorldBindingPayload } from "../api";
+import type { WorldIntentIconKey, WorldReplyModeIconKind } from "./WorldPlatformIcon";
 import { formatGitHubScopeDisplay, formatScopeHeaderTitle } from "./scope-detail/scope-helpers";
 
 export type OnboardScenarioKey =
@@ -20,12 +21,15 @@ export type OnboardScenarioKey =
 
 export interface SimpleChatIntent {
   id: string;
+  icon: WorldIntentIconKey;
   title: string;
+  example: string;
   prompt: string;
 }
 
 export interface PlainScopeStatus {
   label: string;
+  modeKind: WorldReplyModeIconKind;
   tone: "success" | "neutral";
 }
 
@@ -68,12 +72,12 @@ export function formatSimpleScopeRowTitle(scope: WorldScopeNode): string {
   return formatScopeHeaderTitle(scope);
 }
 
-/** Formats a friendly Chinese onboarding prompt for the given scenario. */
+/** Returns a friendly Chinese onboarding prompt for the given scenario. */
 export function buildOnboardDraft(scenario: OnboardScenarioKey = "general"): string {
   return ONBOARD_DRAFTS[scenario] ?? ONBOARD_DRAFTS.general;
 }
 
-/** Builds everyday-Chinese quick chat intents for a selected chat or repository scope. */
+/** Builds everyday-Chinese quick chat intents with icons & concrete usage references. */
 export function buildScopeIntents(scope: WorldScopeNode): SimpleChatIntent[] {
   const label = formatScopeHeaderTitle(scope);
 
@@ -81,28 +85,45 @@ export function buildScopeIntents(scope: WorldScopeNode): SimpleChatIntent[] {
     return [
       {
         id: "gh-review",
+        icon: "gitBranch",
         title: "审查代码改动或分析 Issue",
+        example: "拉取改动文件与讨论，梳理核心问题和修改建议",
         prompt: `请帮我查看「${label}」的最新代码改动或 Issue 内容，梳理核心问题并给出具体修改建议。`,
       },
       {
         id: "gh-ci",
+        icon: "checkCircle",
         title: "检查 CI 与可合并状态",
+        example: "核对检查项、冲突与阻塞条件",
         prompt: `请帮我检查「${label}」当前的 CI 检查结果和可合并状态，告诉我是否还有失败项或阻塞问题。`,
       },
       {
+        id: "gh-merge-approval",
+        icon: "shieldCheck",
+        title: "发起合并 PR 的本机审批",
+        example: "先核对状态，再弹窗由你点击批准后合并",
+        prompt: `请先确认「${label}」的 CI 和可合并状态；如果都正常，帮我发起合并审批请求，等我确认后再合并。`,
+      },
+      {
+        id: "gh-summary",
+        icon: "history",
+        title: "总结最近的评审讨论",
+        example: "提炼当前结论、争议点和待处理反馈",
+        prompt: `请帮我总结「${label}」最近的评论和评审讨论，用 3 条要点列出结论和待处理事项。`,
+      },
+      {
         id: "gh-reply-mode",
+        icon: "sliders",
         title: "调整自动回复方式",
+        example: "改成仅被提及时回复、暂停自动回复或过滤通知",
         prompt: `请帮我调整「${label}」的自动回复方式，比如改成仅在被提及时回复，或者先暂停自动回复。`,
       },
       {
         id: "gh-why-silent",
+        icon: "helpCircle",
         title: "查为什么刚才没回复",
+        example: "排查 Webhook、权限或过滤拦截原因",
         prompt: `「${label}」刚才有新消息或动态但你没有回复，请帮我查一下原因并告诉我怎么调整。`,
-      },
-      {
-        id: "gh-draft-reply",
-        title: "起草一条回复",
-        prompt: `请根据「${label}」当前的讨论进展，先帮我起草一条清晰友好的回复，我确认后再发出去。`,
       },
     ];
   }
@@ -110,28 +131,45 @@ export function buildScopeIntents(scope: WorldScopeNode): SimpleChatIntent[] {
   return [
     {
       id: "im-reply-mode",
+      icon: "sliders",
       title: "调整回复方式",
+      example: "改成仅 @ 回复、静音只看，或开启离线消息汇总",
       prompt: `请帮我调整「${label}」的回复方式，我想设置成仅在 @ 你的时候回复、自动回复所有消息，或者先暂停自动回复。`,
     },
     {
       id: "im-filter",
-      title: "加消息过滤或脱敏",
+      icon: "shieldCheck",
+      title: "加消息过滤或防泄密",
+      example: "屏蔽广告、30% 随机插嘴，或发出去前自动脱敏",
       prompt: `请帮我给「${label}」加一条消息过滤或隐私脱敏规则，比如忽略刷屏内容或在发回复前自动遮挡敏感信息。`,
     },
     {
       id: "im-why-silent",
+      icon: "helpCircle",
       title: "查为什么刚才没回复",
+      example: "用大白话排查是否被拦截、离线或权限受限",
       prompt: `刚才在「${label}」里发了消息但你没有回复，请帮我查一下原因并告诉我怎么调整。`,
     },
     {
       id: "im-summary",
+      icon: "history",
       title: "总结最近聊了什么",
+      example: "按未读进度拉取群聊重点，整理成几条要点",
       prompt: `请帮我看看「${label}」最近聊了什么，用几条简短要点总结给我。`,
     },
     {
       id: "im-draft-send",
-      title: "起草或代发一条消息",
-      prompt: `请帮我给「${label}」起草一条消息，先给我看一遍内容，我确认后再帮我发出去。`,
+      icon: "bubbleLines",
+      title: "起草或代发图文消息",
+      example: "结合上下文先拟草稿，确认后再发到群里",
+      prompt: `请结合「${label}」最近的聊天内容，先帮我起草一条合适的消息，我确认后再发出去。`,
+    },
+    {
+      id: "im-worker-relay",
+      icon: "robot",
+      title: "派独立助手或转群跟进",
+      example: "给当前群开独立上下文专职处理，或转接至其他群",
+      prompt: `请帮我为「${label}」安排独立对话来专职跟进当前任务（或者帮我说明怎么把这个任务转到另一个群继续）。`,
     },
   ];
 }
@@ -141,54 +179,83 @@ export function buildBotIntents(bot: WorldBotInfo): SimpleChatIntent[] {
   const name = bot.label;
   return [
     {
-      id: "bot-add-chat",
+      id: "bot-join-chat",
+      icon: "plug",
       title: "接入新群聊或私聊",
-      prompt: `请帮我给机器人「${name}」接入一个新的群聊或私聊，并设置好默认的回复方式。`,
+      example: "引导把机器人拉进群并自动绑定对话",
+      prompt: `我想让机器人「${name}」接入一个新的群聊或私聊，请告诉我具体步骤并帮我完成绑定。`,
     },
     {
-      id: "bot-check-conn",
-      title: "检查机器人连接状态",
-      prompt: `请帮我检查机器人「${name}」当前的连接状态和权限，看看有没有异常或需要补全的设置。`,
+      id: "bot-health",
+      icon: "checkCircle",
+      title: "检查机器人连接与权限",
+      example: "确认在线状态、可发消息与历史读取权限",
+      prompt: `请帮我检查机器人「${name}」目前的连接状态和各项权限是否正常，有问题请直接告诉我怎么修。`,
     },
     {
-      id: "bot-controllers",
+      id: "bot-owners",
+      icon: "users",
       title: "设置谁可以指挥我",
-      prompt: `请帮我查看机器人「${name}」现在哪些人可以直接指挥你，我想新增或移除可信联系人。`,
+      example: "查看或调整可信主人名单与群成员权限",
+      prompt: `请帮我查看并调整机器人「${name}」的可信主人名单，确认哪些人可以在外部群里指挥你执行操作。`,
+    },
+    {
+      id: "bot-offline",
+      icon: "clock",
+      title: "设置离线重连后的处理",
+      example: "重连后自动跳过旧消息、合批总结或补发最近几条",
+      prompt: `请帮我查看机器人「${name}」在断线重连后怎么处理漏掉的消息，并帮我调整成更合适的离线策略。`,
     },
     {
       id: "bot-troubleshoot",
+      icon: "helpCircle",
       title: "排查收发异常",
-      prompt: `机器人「${name}」最近收发消息不太顺畅，请帮我排查一下哪里出了问题并给出解决办法。`,
+      example: "检查断线重连、限流或未回复原因",
+      prompt: `机器人「${name}」最近收发消息有点异常，请帮我排查一下原因，用简单的话告诉我怎么恢复。`,
     },
   ];
 }
 
-/** Formats a scope's binding and wakeup state into plain Chinese status + dot tone. */
+/** Maps a scope + primary binding to a single everyday-Chinese status label, icon kind, and dot tone. */
 export function formatPlainScopeStatus(
   scope: WorldScopeNode,
   primaryBinding?: WorldBindingRecord,
 ): PlainScopeStatus {
   if (scope.discovered || scope.boundSessionIds.length === 0) {
-    return { label: "未启用", tone: "neutral" };
+    return { label: "未启用", modeKind: "unbound", tone: "neutral" };
   }
   if (primaryBinding && (!primaryBinding.enabled || primaryBinding.on === "off")) {
-    return { label: "已暂停", tone: "neutral" };
+    return { label: "已暂停", modeKind: "paused", tone: "neutral" };
   }
   if (primaryBinding?.on === "all" || (!primaryBinding && scope.capabilities.observeAll)) {
-    return { label: "自动回复", tone: "success" };
+    return { label: "自动回复", modeKind: "auto", tone: "success" };
   }
   if (primaryBinding?.on === "mention" || scope.capabilities.mentionOnly) {
-    return { label: "仅 @ 回复", tone: "success" };
+    return { label: "仅 @ 回复", modeKind: "mention", tone: "success" };
   }
-  return { label: "已连接", tone: "success" };
+  return { label: "已连接", modeKind: "auto", tone: "success" };
 }
 
-/** Returns whether a scope is actively bound to at least one session. */
+/** Maps a bot transport state to a plain Chinese status label and dot tone. */
+export function formatPlainBotStatus(bot: WorldBotInfo): PlainBotStatus {
+  if (bot.transportState === "error") {
+    return { label: "连接异常", tone: "danger", pulse: false };
+  }
+  if (bot.transportState === "reconnecting" || bot.transportState === "connecting") {
+    return { label: "重连中", tone: "attention", pulse: true };
+  }
+  if (bot.transportState === "connected" || bot.state === "connected") {
+    return { label: "在线", tone: "success", pulse: false };
+  }
+  return { label: "离线", tone: "neutral", pulse: false };
+}
+
+/** Returns true when a scope is actively bound (not merely discovered). */
 export function isBoundSimpleScope(scope: WorldScopeNode): boolean {
   return !scope.discovered && scope.boundSessionIds.length > 0;
 }
 
-/** Finds the primary binding record for a scope (preferring enabled bindings). */
+/** Finds the primary binding for a scope (preferring an enabled binding, else the first match). */
 export function findSimplePrimaryBinding(
   bindings: readonly WorldBindingRecord[],
   scopeKey: string,
@@ -199,27 +266,13 @@ export function findSimplePrimaryBinding(
   );
 }
 
-/** Picks the default selected scope key: first bound scope, otherwise first scope. */
+/** Picks the default selected scope key: first bound scope, otherwise first scope, else null. */
 export function resolveInitialSimpleScopeKey(overview: WorldOverviewResponse): string | null {
   const firstBound = overview.scopes.find(isBoundSimpleScope);
   return firstBound?.scopeKey ?? overview.scopes[0]?.scopeKey ?? null;
 }
 
-/** Formats a bot's live transport state into plain Chinese status + dot tone. */
-export function formatPlainBotStatus(bot: WorldBotInfo): PlainBotStatus {
-  if (bot.transportState === "connected") {
-    return { label: "已连接", tone: "success", pulse: false };
-  }
-  if (bot.transportState === "reconnecting" || bot.transportState === "connecting") {
-    return { label: "连接中", tone: "attention", pulse: true };
-  }
-  if (bot.transportState === "error") {
-    return { label: "连接异常", tone: "danger", pulse: false };
-  }
-  return { label: "待连接", tone: "neutral", pulse: false };
-}
-
-/** Finds any bound host session ID associated with the given bot. */
+/** Resolves the primary session ID associated with a bot (account session or first bound scope). */
 export function resolveBotPrimarySessionId(
   bot: WorldBotInfo,
   scopes: readonly WorldScopeNode[],
@@ -306,4 +359,3 @@ export function resolveActiveSimpleBot(
   }
   return bots.find((b) => `${b.platform}:${b.botId}` === selectedBotKey) ?? bots[0] ?? null;
 }
-

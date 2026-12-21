@@ -4,7 +4,7 @@
  * newline, IME composition safety, and quiet last-sent session feedback.
  */
 import { useEffect, useRef, type KeyboardEvent } from "react";
-import { Button, Dot, TextAction } from "@prismshadow/penguin-ui";
+import { Button, Dot, GlyphIcon, ICONS, TextAction } from "@prismshadow/penguin-ui";
 
 export interface WorldChatComposerProps {
   draft: string;
@@ -92,7 +92,8 @@ export function WorldChatComposer({
             disabled={!canSend}
             onClick={() => void onSend()}
           >
-            {sending ? "发送中…" : "发送给 AI"}
+            <GlyphIcon d={ICONS.paperPlane} size={13} />
+            <span>{sending ? "发送中…" : "发送给 AI"}</span>
           </Button>
         </div>
       </div>

@@ -13,7 +13,7 @@ import type {
   WorldScopeNode,
 } from "../../shared/vocabulary.js";
 import { getTransportBadgeMeta } from "../api-meta";
-import { getPlatformBadgeMeta } from "./WorldBotSettingsBar";
+import { WorldPlatformIcon } from "./WorldPlatformIcon";
 import { ScopeTreeRow } from "./ScopeTreeRow";
 import {
   formatGitHubScopeDisplay,
@@ -165,7 +165,6 @@ function BotTreeNode({
   onDeleteDiscoveredScope?: (scopeKey: string) => void | Promise<void>;
 }) {
   const transport = getTransportBadgeMeta(bot);
-  const platform = getPlatformBadgeMeta(bot.platform, bot.platformLabel);
   const scopeCount = chats.reduce((sum, c) => sum + c.scopes.length, 0);
 
   return (
@@ -191,12 +190,17 @@ function BotTreeNode({
           className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
         >
           <span className="flex min-w-0 items-center gap-1.5">
-            <Dot
-              tone={transport.tone}
-              pulse={bot.transportState === "reconnecting" || bot.transportState === "connecting"}
-            />
+            <span className="relative inline-flex shrink-0 items-center">
+              <WorldPlatformIcon platform={bot.platform} size={15} />
+              <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-surface p-[1px]">
+                <Dot
+                  tone={transport.tone}
+                  size="xs"
+                  pulse={bot.transportState === "reconnecting" || bot.transportState === "connecting"}
+                />
+              </span>
+            </span>
             <span className="truncate text-xs font-semibold text-fg">{bot.label}</span>
-            <span className="shrink-0 text-[11px] text-fg-muted">{platform.label}</span>
           </span>
           <Count n={scopeCount} />
         </button>

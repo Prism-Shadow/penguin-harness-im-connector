@@ -5,14 +5,19 @@
  * - Advanced mode: quiet `← 返回简洁视图` + 4 Penguin `Tabs` (`空间`, `规则`, `脚本`, `链路`)
  *   on the left; status `Dot`, `待处理`, manual `+ 接入`, and `···` CLI drawer on the right.
  */
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import {
   Button,
   CopyButton,
   Count,
   Dot,
   Drawer,
+  Dropdown,
+  GlyphIcon,
+  ICONS,
   ListRow,
+  Menu,
+  MenuItem,
   RuledSection,
   Tabs,
 } from "@prismshadow/penguin-ui";
@@ -242,25 +247,6 @@ export function WorldWorkspaceHeader({
 }: WorldWorkspaceHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [cliOpen, setCliOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [menuOpen]);
 
   const status = resolveRuntimeSummary(overview);
 
@@ -275,7 +261,8 @@ export function WorldWorkspaceHeader({
 
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="secondary" size="sm" onClick={onOpenInbox}>
-              待处理
+              <GlyphIcon d={ICONS.bell} size={13} />
+              <span>待处理</span>
               {inboxPendingCount > 0 && <Count n={inboxPendingCount} />}
             </Button>
 
@@ -284,11 +271,18 @@ export function WorldWorkspaceHeader({
               size="sm"
               onClick={() => (onStartChatOnboard ? onStartChatOnboard() : onOpenWizard())}
             >
-              + 接入
+              <GlyphIcon d={ICONS.plus} size={13} />
+              <span>接入</span>
             </Button>
 
-            <Button variant="ghost" size="sm" onClick={() => onEnterAdvanced?.()}>
-              高级视图
+            <Button
+              variant="ghost"
+              size="sm"
+              title="展开规则、脚本与链路排查"
+              onClick={() => onEnterAdvanced?.()}
+            >
+              <GlyphIcon d={ICONS.sliders} size={13} />
+              <span>高级视图</span>
             </Button>
           </div>
         </div>
@@ -301,11 +295,12 @@ export function WorldWorkspaceHeader({
   return (
     <header className="shrink-0">
       <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-2 border-b border-line">
-        <div className="flex min-w-0 items-end gap-2">
+        <div className="flex min-w-0 flex-wrap items-end gap-2">
           {onExitAdvanced && (
             <div className="pb-1.5">
               <Button variant="ghost" size="sm" onClick={onExitAdvanced}>
-                ← 返回简洁视图
+                <GlyphIcon d={ICONS.arrowLeft} size={13} />
+                <span>返回简洁视图</span>
               </Button>
             </div>
           )}
@@ -321,44 +316,45 @@ export function WorldWorkspaceHeader({
           </span>
 
           <Button variant="secondary" size="sm" onClick={onOpenInbox}>
-            待处理
+            <GlyphIcon d={ICONS.bell} size={13} />
+            <span>待处理</span>
             {inboxPendingCount > 0 && <Count n={inboxPendingCount} />}
           </Button>
 
           <Button variant="primary" size="sm" onClick={onOpenWizard}>
-            + 接入
+            <GlyphIcon d={ICONS.plus} size={13} />
+            <span>接入</span>
           </Button>
 
-          <div ref={menuRef} className="relative">
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label="更多操作"
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((prev) => !prev)}
-            >
-              ···
-            </Button>
-            {menuOpen && (
-              <div
-                role="menu"
-                className="absolute right-0 top-full z-20 mt-1 min-w-[128px] rounded-control border border-line bg-surface p-1 shadow-md"
+          <Dropdown
+            open={menuOpen}
+            setOpen={setMenuOpen}
+            portal={{ direction: "down", align: "right" }}
+            menuClass="w-40"
+            button={
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label="更多操作"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                onClick={() => setMenuOpen((prev) => !prev)}
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="flex w-full items-center rounded-sm px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface-muted"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    setCliOpen(true);
-                  }}
-                >
-                  CLI 命令
-                </button>
-              </div>
-            )}
-          </div>
+                <GlyphIcon d={ICONS.ellipsis} size={14} />
+              </Button>
+            }
+          >
+            <Menu label="更多操作" density="sm">
+              <MenuItem
+                label="CLI 命令"
+                glyph={ICONS.terminalWindow}
+                onSelect={() => {
+                  setMenuOpen(false);
+                  setCliOpen(true);
+                }}
+              />
+            </Menu>
+          </Dropdown>
         </div>
       </div>
 

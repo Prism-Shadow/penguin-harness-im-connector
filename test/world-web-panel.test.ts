@@ -234,7 +234,42 @@ vi.mock("@prismshadow/penguin-web-plugin", () => ({
 }));
 
 vi.mock("@prismshadow/penguin-ui", () => ({
-  ICONS: { paperPlane: "M22 2 11 13M22 2l-7 20-4-9-9-4z" },
+  ICONS: {
+    paperPlane: "M22 2 11 13M22 2l-7 20-4-9-9-4z",
+    users: "M16 21v-2",
+    user: "M20 21v-2",
+    hash: "M4 9h16",
+    gitBranch: "M6 3v12",
+    zap: "M13 2 3 14h9l-1 8 10-12h-9z",
+    pause: "M6 4h4v16H6z",
+    play: "M5 3l14 9-14 9z",
+    eyeOff: "M2 12s3.5-6.5 10-6.5",
+    sliders: "M4 21v-7",
+    shieldCheck: "M20 13c0 5-3.5 7.5-7.66 8.95",
+    helpCircle: "M12 22a10 10 0 1 0 0-20",
+    history: "M3 12a9 9 0 1 0 9-9",
+    bubbleLines: "M21 15a2 2 0 0 1-2 2H7l-4 4V5",
+    robot: "M12 8V4H8",
+    checkCircle: "M22 11.08V12",
+    plug: "M12 22v-5",
+    sparkles: "M12 3l1.5 4.5",
+    clock: "M12 6v6l4 2",
+    bell: "M18 8A6 6 0 0 0 6 8",
+    plus: "M12 5v14M5 12h14",
+    arrowLeft: "M19 12H5",
+    ellipsis: "M12 12h.01",
+    terminalWindow: "M3 5h18v14H3z",
+    externalLink: "M18 13v6",
+    image: "M3 3h18v18H3z",
+    refresh: "M21 12a9 9 0 1 1-3-6.7",
+  },
+  GlyphIcon: ({ d }: { d?: string }) => h("svg", { "data-ui": "glyph-icon", "data-path": d ?? "" }),
+  Dropdown: ({ button, open, children }: { button?: unknown; open?: boolean; children?: unknown }) =>
+    h("div", { "data-ui": "dropdown" }, button as never, open ? h("div", { "data-ui": "dropdown-menu" }, children as never) : null),
+  Menu: ({ label, children }: { label?: string; children?: unknown }) =>
+    h("div", { role: "menu", "aria-label": label }, children as never),
+  MenuItem: ({ label, onSelect }: { label?: unknown; onSelect?: () => void }) =>
+    h("button", { type: "button", role: "menuitem", onClick: onSelect }, label as never),
   Badge: ({ children }: { children?: unknown }) => h("span", { "data-ui": "badge" }, children as never),
   Button: ({
     children,
@@ -756,7 +791,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(dockHtml).toContain("min-h-0");
     expect(dockHtml).toContain("h-full");
     expect(dockHtml).toContain("待处理");
-    expect(dockHtml).toContain("+ 接入");
+    expect(dockHtml).toContain("接入");
     expect(dockHtml).toContain("高级视图");
     expect(dockHtml).not.toContain(">脚本<");
     expect(dockHtml).not.toContain(">链路<");
@@ -1361,9 +1396,9 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       }),
     );
     expect(simpleHeaderHtml).toContain("待处理");
-    expect(simpleHeaderHtml).toContain("+ 接入");
+    expect(simpleHeaderHtml).toContain("接入");
     expect(simpleHeaderHtml).toContain("高级视图");
-    expect(simpleHeaderHtml).not.toContain("← 返回简洁视图");
+    expect(simpleHeaderHtml).not.toContain("返回简洁视图");
     expect(simpleHeaderHtml).not.toContain('data-ui="tabs"');
 
     const advancedHeaderHtml = renderToStaticMarkup(
@@ -1380,7 +1415,8 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
         onExitAdvanced: vi.fn(),
       }),
     );
-    expect(advancedHeaderHtml).toContain("← 返回简洁视图");
+    expect(advancedHeaderHtml).toContain("返回简洁视图");
+    expect(advancedHeaderHtml).toContain('data-ui="dropdown"');
     expect(advancedHeaderHtml).toContain("空间");
     expect(advancedHeaderHtml).toContain("规则");
     expect(advancedHeaderHtml).toContain("脚本");
@@ -1413,6 +1449,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       }),
     );
     expect(simpleHtml).toContain("核心研发群");
+    expect(simpleHtml).toContain('data-platform-icon="telegram"');
     expect(simpleHtml).toContain("自动回复");
     expect(simpleHtml).toContain("未启用的群聊");
     expect(simpleHtml).not.toContain("未启用发现群");
@@ -1422,6 +1459,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(simpleHtml).toContain("跟 AI 说一声");
     expect(simpleHtml).toContain("发送给 AI");
     expect(simpleHtml).toContain("调整回复方式");
+    expect(simpleHtml).toContain("派独立助手或转群跟进");
     expect(simpleHtml).toContain("查为什么刚才没回复");
     expect(simpleHtml).toContain("查看底层配置与链路排查 →");
     expect(simpleHtml).not.toContain("Router-Worker");
@@ -1535,6 +1573,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       "components/WorldOfflineCatchUpSection.tsx",
       "api-chat.ts",
       "components/WorldChatComposer.tsx",
+      "components/WorldPlatformIcon.tsx",
       "components/WorldSimpleIntents.ts",
       "components/WorldSimpleView.tsx",
     ]) {

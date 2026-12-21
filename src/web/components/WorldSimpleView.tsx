@@ -5,7 +5,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Button, Chevron, Count, Dot, EmptyState, EntityHeader, ListRow,
+  Button, Chevron, Count, Dot, EmptyState, EntityHeader, GlyphIcon, ICONS, ListRow,
   RuledSection, SearchInput, SplitPane, TextAction, toastError, toastSuccess,
 } from "@prismshadow/penguin-ui";
 import type {
@@ -15,6 +15,12 @@ import { testWorldAccountConnection, type PatchWorldBindingPayload } from "../ap
 import { friendlyWorldError } from "../api-meta";
 import { getPlatformBadgeMeta } from "./WorldBotSettingsBar";
 import { WorldChatComposer } from "./WorldChatComposer";
+import {
+  WorldIntentIcon,
+  WorldPlatformIcon,
+  WorldReplyModeIcon,
+  WorldScopeKindIcon,
+} from "./WorldPlatformIcon";
 import {
   buildBotIntents, buildFilteredSimpleBotGroups, buildOnboardDraft, buildScopeIntents,
   buildTogglePausePatch, findSimplePrimaryBinding, formatPlainBotStatus, formatPlainScopeStatus,
@@ -157,14 +163,14 @@ function SimpleScopeRow({ scope, primaryBinding, selected, onSelect }: {
   const status = formatPlainScopeStatus(scope, primaryBinding);
   return (
     <button
-      type="button" onClick={onSelect} aria-current={selected ? "true" : undefined} title={fullTitle}
+      type="button" onClick={onSelect} aria-current={selected ? "true" : undefined} title={`${fullTitle} · ${status.label}`}
       className={`flex w-full items-center gap-2 py-1.5 pl-6 pr-2.5 text-left transition-colors duration-150 ${
         selected ? "bg-surface-muted font-medium text-fg" : "text-fg hover:bg-surface-muted/60"
       }`}
     >
-      <Dot tone={status.tone} />
+      <WorldScopeKindIcon scope={scope} size={13} className={selected ? "text-fg" : "text-fg-muted"} />
       <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
-      <span className="shrink-0 whitespace-nowrap text-xs text-fg-muted">{status.label}</span>
+      <WorldReplyModeIcon kind={status.modeKind} label={status.label} />
     </button>
   );
 }
@@ -177,7 +183,6 @@ function SimpleBotGroup({ group, bindings, st, hasSearch }: {
   const unboundOpen = hasSearch || Boolean(st.expandedUnbound[botKey]);
   const botSelected = st.selectedScope === null && st.activeBotKey === botKey;
   const botStatus = formatPlainBotStatus(bot);
-  const platform = getPlatformBadgeMeta(bot.platform, bot.platformLabel);
   const totalCount = enabledScopes.length + unboundScopes.length;
 
   return (
@@ -190,11 +195,20 @@ function SimpleBotGroup({ group, bindings, st, hasSearch }: {
         >
           <Chevron open={botOpen} size={12} />
         </button>
-        <button type="button" onClick={() => st.selectBot(botKey)} className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left">
+        <button
+          type="button"
+          onClick={() => st.selectBot(botKey)}
+          title={`${bot.label} · ${botStatus.label}`}
+          className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left"
+        >
           <span className="flex min-w-0 items-center gap-1.5">
-            <Dot tone={botStatus.tone} pulse={botStatus.pulse} />
+            <span className="relative inline-flex shrink-0 items-center">
+              <WorldPlatformIcon platform={bot.platform} size={16} />
+              <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-surface p-[1px]">
+                <Dot tone={botStatus.tone} size="xs" pulse={botStatus.pulse} />
+              </span>
+            </span>
             <span className="truncate text-xs font-semibold text-fg">{bot.label}</span>
-            <span className="shrink-0 text-[11px] text-fg-muted">{platform.label}</span>
           </span>
           <Count n={totalCount} />
         </button>
@@ -232,16 +246,22 @@ function SimpleDetailActions({ props, st }: { props: WorldSimpleViewProps; st: S
     const isPaused = st.primaryBinding ? !st.primaryBinding.enabled || st.primaryBinding.on === "off" : false;
     return (
       <div className="flex flex-wrap items-center gap-2 border-b border-line-muted pb-4">
-        <span className="mr-1 text-xs text-fg-muted">常用操作</span>
         {primarySessionId && props.onOpenSession && (
-          <Button variant="secondary" size="sm" onClick={() => props.onOpenSession!(primarySessionId)}>打开对话</Button>
+          <Button variant="secondary" size="sm" onClick={() => props.onOpenSession!(primarySessionId)}>
+            <GlyphIcon d={ICONS.externalLink} size={13} />
+            <span>打开对话</span>
+          </Button>
         )}
         {st.primaryBinding && props.onPatchBinding && (
           <Button variant="secondary" size="sm" disabled={props.busy || st.togglingBinding} onClick={() => void st.togglePause()}>
-            {isPaused ? "恢复回复" : "暂停回复"}
+            <GlyphIcon d={isPaused ? ICONS.play : ICONS.pause} size={13} />
+            <span>{isPaused ? "恢复回复" : "暂停回复"}</span>
           </Button>
         )}
-        <Button variant="secondary" size="sm" onClick={() => st.setSendDrawerOpen(true)}>发消息 / 传图</Button>
+        <Button variant="secondary" size="sm" onClick={() => st.setSendDrawerOpen(true)}>
+          <GlyphIcon d={ICONS.image} size={13} />
+          <span>发消息 / 传图</span>
+        </Button>
       </div>
     );
   }
@@ -250,12 +270,15 @@ function SimpleDetailActions({ props, st }: { props: WorldSimpleViewProps; st: S
   const testing = st.testingBotKey !== null && st.testingBotKey === st.activeBotKey;
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-line-muted pb-4">
-      <span className="mr-1 text-xs text-fg-muted">常用操作</span>
       <Button variant="secondary" size="sm" disabled={testing} onClick={() => void st.testBot(st.activeBot!)}>
-        {testing ? "检测中…" : "检测连接"}
+        <GlyphIcon d={ICONS.refresh} size={13} />
+        <span>{testing ? "检测中…" : "检测连接"}</span>
       </Button>
       {botSessionId && props.onOpenSession && (
-        <Button variant="secondary" size="sm" onClick={() => props.onOpenSession!(botSessionId)}>打开对话</Button>
+        <Button variant="secondary" size="sm" onClick={() => props.onOpenSession!(botSessionId)}>
+          <GlyphIcon d={ICONS.externalLink} size={13} />
+          <span>打开对话</span>
+        </Button>
       )}
     </div>
   );
@@ -267,6 +290,7 @@ function SimpleRightPane({ props, st, isNarrow }: {
   const scopeStatus = st.selectedScope ? formatPlainScopeStatus(st.selectedScope, st.primaryBinding) : null;
   const botStatus = st.activeBot ? formatPlainBotStatus(st.activeBot) : null;
   const headerName = st.selectedScope ? formatScopeHeaderTitle(st.selectedScope) : (st.activeBot?.label ?? "");
+  const headerPlatformKind = st.selectedScope?.platform ?? st.activeBot?.platform;
   const headerPlatform = st.selectedScope
     ? getPlatformBadgeMeta(st.selectedScope.platform, st.selectedScope.platformLabel).label
     : st.activeBot ? getPlatformBadgeMeta(st.activeBot.platform, st.activeBot.platformLabel).label : "";
@@ -284,7 +308,14 @@ function SimpleRightPane({ props, st, isNarrow }: {
             <TextAction onClick={() => st.setMobileShowDetail(false)}>← 返回列表</TextAction>
           </div>
         )}
-        {headerName && <EntityHeader name={headerName} level={2} meta={headerMeta} />}
+        {headerName && (
+          <EntityHeader
+            media={headerPlatformKind ? <WorldPlatformIcon platform={headerPlatformKind} size={24} showTitle={false} /> : undefined}
+            name={headerName}
+            level={2}
+            meta={headerMeta}
+          />
+        )}
         <SimpleDetailActions props={props} st={st} />
         <RuledSection title="跟 AI 说一声" level={2}>
           <WorldChatComposer
@@ -296,7 +327,14 @@ function SimpleRightPane({ props, st, isNarrow }: {
           {st.intents.length > 0 && (
             <div className="mt-3 divide-y divide-line-muted border-t border-line-muted">
               {st.intents.map((item) => (
-                <ListRow key={item.id} title={item.title} meta="填入" onClick={() => st.fillIntent(item.prompt)} />
+                <ListRow
+                  key={item.id}
+                  leading={<WorldIntentIcon icon={item.icon} size={15} />}
+                  title={item.title}
+                  description={item.example}
+                  meta="填入"
+                  onClick={() => st.fillIntent(item.prompt)}
+                />
               ))}
             </div>
           )}
