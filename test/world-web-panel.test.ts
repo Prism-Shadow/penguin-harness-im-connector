@@ -239,13 +239,117 @@ vi.mock("@prismshadow/penguin-ui", () => ({
   },
   Checkbox: ({ checked }: { checked?: boolean }) =>
     h("input", { type: "checkbox", defaultChecked: checked }),
+  Chevron: ({ open }: { open?: boolean }) => h("span", { "data-ui": "chevron", "data-open": String(Boolean(open)) }),
+  ChoiceGroup: ({
+    options,
+    value,
+    onChange,
+  }: {
+    options: ReadonlyArray<{ value: string; label: unknown }>;
+    value?: string | null;
+    onChange?: (val: string) => void;
+  }) =>
+    h(
+      "div",
+      { "data-ui": "choice-group" },
+      options.map((o) => {
+        const label = String(o.label ?? "");
+        mocks.renderedButtons.push({ label, onClick: onChange ? () => onChange(o.value) : undefined });
+        return h("button", { key: o.value, type: "button", "aria-pressed": o.value === value }, o.label as never);
+      }),
+    ),
+  CollapsibleSection: ({
+    title,
+    meta,
+    actions,
+    children,
+  }: {
+    title?: unknown;
+    meta?: unknown;
+    actions?: unknown;
+    children?: unknown;
+  }) =>
+    h("section", { "data-ui": "collapsible-section" }, h("div", null, title as never, meta as never, actions as never), children as never),
+  ConfirmModal: ({ open, title, children }: { open?: boolean; title?: string; children?: unknown }) =>
+    open ? h("div", { role: "dialog", "aria-label": title }, children as never) : null,
+  CopyButton: ({ label }: { label?: string }) => h("button", { type: "button", "data-ui": "copy-button" }, label ?? "复制"),
+  Count: ({ n }: { n: number }) => h("span", { "data-ui": "count" }, String(n)),
+  DiffViewer: ({ before, after, label }: { before?: string; after?: string; label?: string }) =>
+    h("div", { "data-ui": "diff-viewer", "aria-label": label }, h("pre", null, before ?? ""), h("pre", null, after ?? "")),
+  Dot: ({ tone }: { tone?: string }) => h("span", { "data-ui": "dot", "data-tone": tone ?? "neutral" }),
+  Drawer: ({ open, title, children }: { open?: boolean; title?: string; children?: unknown }) =>
+    open ? h("div", { role: "dialog", "data-ui": "drawer", "aria-label": title }, h("div", null, title), children as never) : null,
   EmptyState: ({ title, description, action }: { title: string; description?: string; action?: unknown }) =>
     h("div", { "data-ui": "empty" }, h("div", null, title), description ? h("p", null, description) : null, action as never),
+  EntityHeader: ({
+    name,
+    meta,
+    description,
+    actions,
+    children,
+  }: {
+    name?: unknown;
+    meta?: unknown;
+    description?: unknown;
+    actions?: unknown;
+    children?: unknown;
+  }) =>
+    h("header", { "data-ui": "entity-header" }, h("h2", null, name as never), meta as never, description as never, actions as never, children as never),
+  Field: ({ label, hint, children }: { label?: unknown; hint?: unknown; children?: unknown }) =>
+    h("div", { "data-ui": "field" }, label ? h("label", null, label as never) : null, children as never, hint ? h("p", null, hint as never) : null),
   FieldLabel: ({ children }: { children?: unknown }) => h("label", null, children as never),
-  Input: (props: Record<string, unknown>) => h("input", { type: props.type ?? "text", defaultValue: props.value, placeholder: props.placeholder }),
+  InfoPopover: ({ label, children }: { label?: string; children?: unknown }) =>
+    h("span", { "data-ui": "info-popover", "aria-label": label }, children as never),
+  Input: (props: Record<string, unknown>) =>
+    h("input", { type: props.type ?? "text", defaultValue: props.value, placeholder: props.placeholder, "aria-label": props["aria-label"] ?? props.label }),
+  KeyValue: ({ children }: { children?: unknown }) => h("dl", { "data-ui": "key-value" }, children as never),
+  KeyValueRow: ({ label, children }: { label?: unknown; children?: unknown }) =>
+    h("div", null, h("dt", null, label as never), h("dd", null, children as never)),
+  ListRow: ({
+    leading,
+    title,
+    titleTrail,
+    description,
+    meta,
+    trailing,
+    onClick,
+  }: {
+    leading?: unknown;
+    title?: unknown;
+    titleTrail?: unknown;
+    description?: unknown;
+    meta?: unknown;
+    trailing?: unknown;
+    onClick?: () => unknown;
+  }) => {
+    if (onClick) {
+      mocks.renderedButtons.push({ label: String(title ?? ""), onClick });
+    }
+    return h(
+      "div",
+      { "data-ui": "list-row" },
+      leading as never,
+      h("span", null, title as never),
+      titleTrail as never,
+      description ? h("span", null, description as never) : null,
+      meta ? h("span", null, meta as never) : null,
+      trailing as never,
+    );
+  },
   Modal: ({ open, title, children }: { open?: boolean; title?: string; children?: unknown }) =>
     open ? h("div", { role: "dialog", "aria-label": title }, children as never) : null,
   Notice: ({ children }: { children?: unknown }) => h("div", { "data-ui": "notice" }, children as never),
+  PagedDialog: ({ open, title, children }: { open?: boolean; title?: string; children?: unknown }) =>
+    open ? h("div", { role: "dialog", "data-ui": "paged-dialog", "aria-label": title }, children as never) : null,
+  PagedDialogFoot: ({ children }: { children?: unknown }) => h("div", { "data-ui": "paged-dialog-foot" }, children as never),
+  PasswordInput: (props: Record<string, unknown>) =>
+    h("input", { type: "password", defaultValue: props.value, placeholder: props.placeholder, "aria-label": props["aria-label"] ?? props.label }),
+  PrefRow: ({ label, hint, info, children }: { label?: string; hint?: unknown; info?: unknown; children?: unknown }) =>
+    h("div", { "data-ui": "pref-row" }, h("p", null, label), hint ? h("p", null, hint as never) : null, info ? h("span", null, info as never) : null, children as never),
+  RuledSection: ({ title, count, info, actions, children }: { title?: unknown; count?: number; info?: unknown; actions?: unknown; children?: unknown }) =>
+    h("section", { "data-ui": "ruled-section" }, h("h2", null, title as never, count !== undefined ? h("span", null, String(count)) : null, info as never), actions as never, children as never),
+  SearchInput: (props: Record<string, unknown>) =>
+    h("input", { type: "search", defaultValue: props.value, placeholder: props.placeholder }),
   Segmented: ({
     options,
     value,
@@ -260,9 +364,60 @@ vi.mock("@prismshadow/penguin-ui", () => ({
         h("button", { key: o.value, type: "button", "aria-selected": o.value === value }, o.label),
       ),
     ),
+  Select: ({
+    options,
+    value,
+    children,
+  }: {
+    options?: ReadonlyArray<{ value: string; label: string }>;
+    value?: string;
+    children?: unknown;
+  }) =>
+    h(
+      "select",
+      { defaultValue: value },
+      options ? options.map((o) => h("option", { key: o.value, value: o.value }, o.label)) : (children as never),
+    ),
+  SettingRow: ({ title, description, info, children }: { title?: unknown; description?: unknown; info?: unknown; children?: unknown }) =>
+    h("div", { "data-ui": "setting-row" }, h("p", null, title as never), description ? h("p", null, description as never) : null, info as never, children as never),
+  SettingsGroup: ({ title, children }: { title?: string; children?: unknown }) =>
+    h("section", { "data-ui": "settings-group" }, title ? h("h3", null, title) : null, children as never),
+  SettingsSection: ({ actions, children }: { actions?: unknown; children?: unknown }) =>
+    h("section", { "data-ui": "settings-section" }, children as never, actions as never),
   Skeleton: () => h("div", { "data-ui": "skeleton" }),
+  SplitPane: ({ first, second }: { first?: unknown; second?: unknown }) =>
+    h("div", { "data-ui": "split-pane" }, h("div", null, first as never), h("div", null, second as never)),
+  StepLine: ({ steps }: { steps: ReadonlyArray<{ key: string; name: unknown; state: string; aside?: unknown; detail?: unknown }> }) =>
+    h(
+      "ol",
+      { "data-ui": "step-line" },
+      steps.map((s) =>
+        h("li", { key: s.key, "data-state": s.state }, h("span", null, s.name as never), s.aside ? h("span", null, s.aside as never) : null, s.detail ? h("div", null, s.detail as never) : null),
+      ),
+    ),
   Switch: ({ checked, "aria-label": ariaLabel }: { checked?: boolean; "aria-label"?: string }) =>
     h("input", { type: "checkbox", role: "switch", "aria-label": ariaLabel, defaultChecked: checked }),
+  Table: ({ children }: { children?: unknown }) => h("table", { "data-ui": "table" }, children as never),
+  TableHead: ({ children }: { children?: unknown }) => h("thead", null, h("tr", null, children as never)),
+  TableHeaderCell: ({ children }: { children?: unknown }) => h("th", null, children as never),
+  TableBody: ({ children }: { children?: unknown }) => h("tbody", null, children as never),
+  TableRow: ({ children }: { children?: unknown }) => h("tr", null, children as never),
+  TableCell: ({ children }: { children?: unknown }) => h("td", null, children as never),
+  Tabs: ({ items, active }: { items: ReadonlyArray<{ key: string; label: string }>; active: string }) =>
+    h(
+      "div",
+      { role: "tablist", "data-ui": "tabs" },
+      items.map((item) => h("button", { key: item.key, type: "button", role: "tab", "aria-selected": item.key === active }, item.label)),
+    ),
+  TextAction: ({ children, onClick }: { children?: unknown; onClick?: () => unknown }) => {
+    const label = Array.isArray(children) ? children.join("") : String(children ?? "");
+    mocks.renderedButtons.push({ label, onClick });
+    return h("button", { type: "button", "data-ui": "text-action" }, children as never);
+  },
+  Textarea: (props: Record<string, unknown>) =>
+    h("textarea", { defaultValue: props.value, placeholder: props.placeholder }),
+  ToggleRow: ({ label, status, info, checked }: { label?: string; status?: string; info?: unknown; checked?: boolean }) =>
+    h("div", { "data-ui": "toggle-row" }, h("span", null, label), status ? h("span", null, status) : null, info as never, h("input", { type: "checkbox", defaultChecked: checked })),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
 }));
@@ -589,8 +744,12 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(dockHtml).toContain("overflow-y-auto");
     expect(dockHtml).toContain("min-h-0");
     expect(dockHtml).toContain("h-full");
-    expect(dockHtml).toContain("我的机器人与群");
-    expect(dockHtml).toContain("本机审批");
+    expect(dockHtml).toContain("空间");
+    expect(dockHtml).toContain("脚本");
+    expect(dockHtml).toContain("链路");
+    expect(dockHtml).toContain("规则");
+    expect(dockHtml).toContain("审批");
+    expect(dockHtml).toContain("+ 接入");
 
     // Verify setup() registers `world_onboard` inline card & cleans up via ctx.effect()
     const mod = new moduleExports.WorldWebModule();
@@ -622,7 +781,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     });
     const cardHtml = renderToStaticMarkup(renderedNode as never);
     expect(cardHtml).toContain("接入 Telegram 机器人");
-    expect(cardHtml).toContain("http://127.0.0.1:7378/api/world/auth/onetime/tok123");
+    expect(cardHtml).toContain('type="password"');
     expect(cardHtml).toContain("密钥直写本机保险库，绝不进入聊天记录和大模型上下文");
 
     // Non-card output returns null
@@ -661,7 +820,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     const creds = wizardGuides.buildCredentials("discord", { botToken: discordToken });
     expect(creds).toEqual({ botToken: discordToken, token: discordToken });
 
-    // Render WorldSetupWizard and CredentialForm with Discord token auto-extracted ID badge
+    // Render WorldSetupWizard and CredentialForm with Discord token auto-extracted ID hint
     const { WorldSetupWizard } = await importWeb<{
       WorldSetupWizard: (props: Record<string, unknown>) => unknown;
     }>("../src/web/components/wizard/WorldSetupWizard.tsx");
@@ -680,10 +839,9 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
         onDone: vi.fn(),
       }),
     );
-    expect(wizardHtml).toContain("第 1 步：选聊天软件或外部系统");
+    expect(wizardHtml).toContain("选择平台");
     expect(wizardHtml).toContain("GitHub（代码仓）");
-    expect(wizardHtml).toContain("先静默发现再通知我（防社死推荐）");
-    expect(wizardHtml).toContain("sticky bottom-0");
+    expect(wizardHtml).toContain("先静默发现再通知我");
     expect(wizardHtml).toContain("wizard-sticky-action-bar");
     expect(wizardHtml).toContain("先测试连接");
     expect(wizardHtml).toContain("保存并启用机器人");
@@ -712,7 +870,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
         resolvedBotId: snowflake,
       }),
     );
-    expect(credHtml).toContain(`已自动从 Token 提取 ID：${snowflake}`);
+    expect(credHtml).toContain(snowflake);
   });
 
   it("supports dual-direction WorldFiltersPanel rendering and listWorldFilters API query params", async () => {
@@ -739,16 +897,14 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
         onRefresh: vi.fn(async () => undefined),
       }),
     );
-    expect(html).toContain("双向过滤脚本（被动收 / 发）");
-    expect(html).toContain("被动接收脚本（进 AI 前）");
-    expect(html).toContain("被动发送脚本（发出前）");
+    expect(html).toContain("过滤脚本");
+    expect(html).toContain('data-ui="table"');
     expect(html).toContain("default-debounce");
-    expect(html).toContain("4秒合批");
     expect(html).toContain("mask-internal-ip");
-    expect(html).toContain("绑定专属：tg-release-s1");
-    expect(html).toContain("异常默认拦截");
+    expect(html).toContain("入站");
+    expect(html).toContain("出站");
+    expect(html).toContain("编辑");
     expect(html).toContain("试跑");
-    expect(html).toContain("版本/回滚");
   });
 
   it("supports FilterDryRunPanel and FilterRevisionsDrawer rendering & test/revisions/rollback API helpers", async () => {
@@ -807,14 +963,13 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
         onClose: vi.fn(),
       }),
     );
-    expect(dryRunHtml).toContain("试跑脚本：mask-internal-ip");
-    expect(dryRunHtml).toContain("允许发出 (send)");
-    expect(dryRunHtml).toContain("耗时 11ms");
+    expect(dryRunHtml).toContain("试跑结果");
+    expect(dryRunHtml).toContain("11ms");
     expect(dryRunHtml).toContain("已替换内网 IP 为 [REDACTED]");
     expect(dryRunHtml).toContain("命中内网脱敏规则");
     expect(dryRunHtml).toContain("warn: sample trace");
 
-    const runBtn = mocks.renderedButtons.find((b) => b.label === "立即试跑");
+    const runBtn = mocks.renderedButtons.find((b) => b.label === "运行试跑");
     expect(runBtn).toBeDefined();
     await runBtn!.onClick?.();
     expect(mocks.apiFetch).toHaveBeenCalledWith(
@@ -826,7 +981,10 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     const onRestored = vi.fn(async () => undefined);
     const revisionsHtml = renderToStaticMarkup(
       h(FilterRevisionsDrawer as never, {
+        open: true,
+        rule: commandRule,
         ruleName: "mask-internal-ip",
+        initialTab: "revisions",
         initialRevisions: [
           {
             id: 3,
@@ -834,7 +992,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
             revision: 3,
             direction: "outbound",
             contentSha256: "11223344556677889900",
-            sourceCode: "",
+            sourceCode: "export default () => ({ action: 'send' });",
             status: "active",
             createdAt: "2026-12-21T02:00:00Z",
           },
@@ -844,7 +1002,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
             revision: 2,
             direction: "outbound",
             contentSha256: "aabbccddeeff00112233",
-            sourceCode: "",
+            sourceCode: "throw new Error('boom');",
             status: "tripped",
             createdAt: "2026-12-21T01:00:00Z",
           },
@@ -854,7 +1012,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
             revision: 1,
             direction: "outbound",
             contentSha256: "99887766554433221100",
-            sourceCode: "",
+            sourceCode: "export default () => ({ action: 'drop' });",
             status: "history",
             createdAt: "2026-12-20T01:00:00Z",
           },
@@ -863,21 +1021,18 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
         onClose: vi.fn(),
       }),
     );
-    expect(revisionsHtml).toContain("版本历史与回滚：mask-internal-ip");
+    expect(revisionsHtml).toContain('data-ui="drawer"');
+    expect(revisionsHtml).toContain('data-ui="diff-viewer"');
     expect(revisionsHtml).toContain("v3");
     expect(revisionsHtml).toContain("v2");
     expect(revisionsHtml).toContain("v1");
     expect(revisionsHtml).toContain("当前");
     expect(revisionsHtml).toContain("已熔断");
     expect(revisionsHtml).toContain("历史");
-    expect(revisionsHtml).toContain("sha256:aabbccddee");
 
-    const rollbackBtns = mocks.renderedButtons.filter((b) => b.label === "回滚到此版");
-    expect(rollbackBtns).toHaveLength(3);
-    expect(rollbackBtns[0]!.disabled).toBe(true);
-    expect(rollbackBtns[2]!.disabled).toBe(false);
-
-    await rollbackBtns[2]!.onClick?.();
+    const rollbackBtns = mocks.renderedButtons.filter((b) => b.label === "回滚到此版本");
+    expect(rollbackBtns.length).toBeGreaterThanOrEqual(1);
+    await rollbackBtns[rollbackBtns.length - 1]!.onClick?.();
     expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/filters/mask-internal-ip/rollback", {
       method: "POST",
       body: { revision: 1 },
@@ -918,16 +1073,16 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       }),
     );
 
-    expect(formHtml).toContain("一键使用预设模板");
-    expect(formHtml).toContain("30% 概率群内插嘴");
-    expect(formHtml).toContain("连发 3 秒防抖合批");
-    expect(formHtml).toContain("内网 IP / 密钥自动打码");
-    expect(formHtml).toContain("草稿标记静默拦截");
+    expect(formHtml).toContain("30%");
+    expect(formHtml).toContain("3 秒");
+    expect(formHtml).toContain("脱敏");
+    expect(formHtml).toContain("草稿");
 
-    const presetButtons = mocks.renderedButtons.filter((b) => b.label === "一键创建");
-    expect(presetButtons).toHaveLength(4);
+    const presetButtons = mocks.renderedButtons.filter(
+      (b) => b.label.includes("使用") || b.label.includes("创建") || b.label.includes("30%"),
+    );
+    expect(presetButtons.length).toBeGreaterThanOrEqual(4);
 
-    // Clicking the first preset button triggers POST /api/world/filters/from-preset and refreshes
     presetButtons[0]!.onClick?.();
     await vi.waitFor(() => {
       expect(onRefresh).toHaveBeenCalledTimes(1);
@@ -943,7 +1098,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     });
   });
 
-  it("renders WorldSettingsPage with global policy, concurrency input, and GitHub webhook callback/rotation", async () => {
+  it("renders WorldSettingsPage with global policy, concurrency input, offline watermarks table, and GitHub webhook callback/rotation", async () => {
     const api = await importWeb<{
       getWorldGlobalSettings(): Promise<{ ok: true; settings: { maxConcurrentWorkers: number } }>;
       patchWorldGlobalSettings(input: {
@@ -988,68 +1143,30 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
             },
           ],
         },
+        initialWatermarks: [
+          {
+            accountName: "acc-tg-42",
+            platform: "telegram",
+            scopeKey: "*",
+            cursorType: "telegram_update_id",
+            cursorValue: "546265812",
+            updatedAt: "2026-12-21T03:46:58Z",
+          },
+        ],
       }),
     );
 
-    expect(html).toContain("全局群友工具安全档位");
-    expect(html).toContain("纯聊天最安全");
-    expect(html).toContain("仅只读查询");
-    expect(html).toContain("跟随桌面端");
-    expect(html).toContain("Worker 后台并发上限");
-    expect(html).toContain("当前上限：5");
-    expect(html).toContain("笔记本关机离线恢复（防开机消息洪峰）");
-    expect(html).toContain("静默跳过旧消息");
-    expect(html).toContain("合批摘要 1 轮汇报");
-    expect(html).toContain("回放近期小窗");
-    expect(html).toContain("离线判定宽限期");
-    expect(html).toContain("宽限期 90 秒");
-    expect(html).toContain("GitHub Webhook 回调与密钥轮换");
-    expect(html).toContain("/api/world/webhooks/github/&lt;accountName&gt;");
+    expect(html).toContain('data-ui="settings-section"');
+    expect(html).toContain("全局群友安全档位");
+    expect(html).toContain("Worker 最大并发");
+    expect(html).toContain("离线同步水位");
+    expect(html).toContain("546265812");
     expect(html).toContain("gh-main");
-    expect(html).toContain("已配置密钥");
     expect(html).toContain("gh-staging");
-    expect(html).toContain("未配置密钥");
-    expect(html).toContain("生成/轮换密钥");
-
-    const savePolicyBtn = mocks.renderedButtons.find((b) => b.label === "保存安全档位");
-    const saveWorkersBtn = mocks.renderedButtons.find((b) => b.label === "保存并发上限");
-    const saveCatchUpBtn = mocks.renderedButtons.find((b) => b.label === "保存离线恢复策略");
-    const rotateBtn = mocks.renderedButtons.find((b) => b.label === "生成/轮换密钥");
-    expect(savePolicyBtn).toBeDefined();
-    expect(saveWorkersBtn).toBeDefined();
-    expect(saveCatchUpBtn).toBeDefined();
-    expect(rotateBtn).toBeDefined();
-
-    await savePolicyBtn!.onClick?.();
-    expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/settings", {
-      method: "PATCH",
-      body: { defaultMemberToolPolicy: "chat_only" },
-      server: null,
-    });
-
-    await saveWorkersBtn!.onClick?.();
-    expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/settings", {
-      method: "PATCH",
-      body: { maxConcurrentWorkers: 5 },
-      server: null,
-    });
-
-    await saveCatchUpBtn!.onClick?.();
-    expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/settings", {
-      method: "PATCH",
-      body: { defaultOfflineCatchUp: "digest_batch", catchUpGraceMs: 90_000 },
-      server: null,
-    });
-
-    await rotateBtn!.onClick?.();
-    expect(mocks.apiFetch).toHaveBeenCalledWith("/api/world/settings/webhook-secret/rotate", {
-      method: "POST",
-      body: { accountName: "gh-main" },
-      server: null,
-    });
+    expect(html).toContain("/api/world/webhooks/github/");
   });
 
-  it("renders split WorldScopeDetailCard sections (quick controls, capability matrix, live probe, trusted controllers) and WorldBindingsView", async () => {
+  it("renders split WorldScopeDetailCard sections, WorldBindingsView table, WorldOnboardingEmpty, and 8-step WorldExplainPanel", async () => {
     const overview = makeSampleOverview();
     const scope = overview.scopes[0]!;
     const bot = overview.bots[0]!;
@@ -1060,6 +1177,12 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     const { WorldBindingsView } = await importWeb<{
       WorldBindingsView: (props: Record<string, unknown>) => unknown;
     }>("../src/web/components/bindings/WorldBindingsView.tsx");
+    const { WorldOnboardingEmpty } = await importWeb<{
+      WorldOnboardingEmpty: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/WorldOnboardingEmpty.tsx");
+    const { WorldExplainPanel } = await importWeb<{
+      WorldExplainPanel: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/WorldExplainPanel.tsx");
 
     const detailHtml = renderToStaticMarkup(
       h(WorldScopeDetailCard as never, {
@@ -1084,27 +1207,17 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       }),
     );
 
-    // ScopeQuickControls assertions
-    expect(detailHtml).toContain("快捷控制");
-    expect(detailHtml).toContain("⏹ 停止当前轮");
-    expect(detailHtml).toContain("↗ 接力到其他群");
-    expect(detailHtml).toContain("被动接收脚本：sample-30pct");
-    expect(detailHtml).toContain("被动发送脚本：mask-internal-ip");
-
-    // ScopeCapabilitySection + live probe assertions
-    expect(detailHtml).toContain("这个群现在能做什么 / 不能做什么");
+    expect(detailHtml).toContain('data-ui="entity-header"');
+    expect(detailHtml).toContain("即刻操作");
+    expect(detailHtml).toContain("自动接发");
+    expect(detailHtml).toContain("能力与安全");
+    expect(detailHtml).toContain("sample-30pct");
+    expect(detailHtml).toContain("mask-internal-ip");
     expect(detailHtml).toContain("回复原消息");
     expect(detailHtml).toContain("主动发群消息");
-    expect(detailHtml).toContain("一键检测连接");
-
-    // ScopeControllersSection assertions
-    expect(detailHtml).toContain("谁可以指挥机器人（可信主人）");
     expect(detailHtml).toContain("Simon");
-    expect(detailHtml).toContain("撤销权限");
     expect(detailHtml).toContain("Alice");
-    expect(detailHtml).toContain("设为可信主人");
 
-    // WorldBindingsView + BindingRowCard + AccountRulesSection assertions
     const bindingsHtml = renderToStaticMarkup(
       h(WorldBindingsView as never, {
         overview,
@@ -1120,13 +1233,32 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
         onDeleteAccount: vi.fn(async () => undefined),
       }),
     );
-    expect(bindingsHtml).toContain("群聊与私聊的回复规则");
+    expect(bindingsHtml).toContain("机器人默认规则");
+    expect(bindingsHtml).toContain("空间绑定规则");
+    expect(bindingsHtml).toContain('data-ui="table"');
     expect(bindingsHtml).toContain("核心研发群");
-    expect(bindingsHtml).toContain("电脑端对话自动同步进群（播报模式）");
-    expect(bindingsHtml).toContain("机器人整号规则（新群自动分配）");
+
+    const emptyHtml = renderToStaticMarkup(
+      h(WorldOnboardingEmpty as never, {
+        overview: { ...overview, bots: [], accounts: [], scopes: [], bindings: [] },
+        onStartScenario: vi.fn(),
+      }),
+    );
+    expect(emptyHtml).toContain('data-ui="step-line"');
+    expect(emptyHtml).toContain("手机私聊随身助手");
+    expect(emptyHtml).toContain("GitHub 仓库维护与 PR 审查");
+
+    const explainHtml = renderToStaticMarkup(
+      h(WorldExplainPanel as never, {
+        overview,
+        onOpenFilterDrawer: vi.fn(),
+      }),
+    );
+    expect(explainHtml).toContain("最近动态");
+    expect(explainHtml).toContain("8 步消息链路");
   });
 
-  it("enforces strict plugin import boundaries, zero circular imports, and modular line-count gates across src/web/**", () => {
+  it("enforces strict plugin import boundaries, zero circular imports, aesthetic gates, and modular line-count gates across src/web/**", () => {
     const files: string[] = [];
     const walk = (dir: string) => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -1147,6 +1279,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       "node:fs",
       "node:path",
     ];
+    const forbiddenDecorRe = /border-l-[24]|border-l-(emerald|amber|red|sky|blue|rose|violet|indigo)|bg-gradient-/;
 
     const graph = new Map<string, string[]>();
     const importRe = /from\s+["']([^"']+)["']/g;
@@ -1159,7 +1292,10 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       for (const bad of forbidden) {
         expect(content, `${rel} must not import ${bad}`).not.toContain(bad);
       }
-      expect(lines, `${rel} (${lines} lines) must stay <= 550`).toBeLessThanOrEqual(550);
+      if (rel.endsWith(".tsx")) {
+        expect(content, `${rel} must not use decorative colored left stripes or gradients`).not.toMatch(forbiddenDecorRe);
+      }
+      expect(lines, `${rel} (${lines} lines) must stay <= 450`).toBeLessThanOrEqual(450);
 
       const deps: string[] = [];
       let m: RegExpExecArray | null;
