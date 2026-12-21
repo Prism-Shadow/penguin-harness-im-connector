@@ -8,7 +8,7 @@
  */
 import { Bind, Module, type ClassCtx } from "@prismshadow/penguin-core/kernel";
 import { registerWorldOnboardInlineCard } from "./components/WorldOnboardCard";
-import { mainPanelDefinition } from "./main-dock-panel";
+import { mainPanelDefinition, worldDockScopeListener } from "./main-dock-panel";
 import { worldSettingsPage } from "./settings-page";
 import { worldRowAction } from "./world-row-action";
 
@@ -19,6 +19,9 @@ import { worldRowAction } from "./world-row-action";
     ],
     "SessionListModule.rowActions": [
       { id: "world.binding", order: 10 },
+    ],
+    "DockModule.scopeListeners": [
+      { id: "world.scope", order: 50 },
     ],
     "DockModule.panels": [
       {
@@ -45,6 +48,7 @@ import { worldRowAction } from "./world-row-action";
 })
 export class WorldWebModule {
   @Bind("world.binding") binding = worldRowAction;
+  @Bind("world.scope") scopeListener = worldDockScopeListener;
   @Bind("world.panel") panel = { mainDefinitions: [mainPanelDefinition] };
   @Bind("world.settings") settingsPage = worldSettingsPage;
 

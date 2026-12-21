@@ -756,6 +756,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(typeof indexExports.default.api.patchWorldGlobalSettings).toBe("function");
     expect(typeof indexExports.default.api.rotateWorldWebhookSecret).toBe("function");
     expect(recordedBinds).toContainEqual({ id: "world.binding", field: "binding" });
+    expect(recordedBinds).toContainEqual({ id: "world.scope", field: "scopeListener" });
     expect(recordedBinds).toContainEqual({ id: "world.panel", field: "panel" });
     expect(recordedBinds).toContainEqual({ id: "world.settings", field: "settingsPage" });
 
@@ -768,6 +769,9 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     ]);
     expect(meta?.contributes["SessionListModule.rowActions"]).toEqual([
       { id: "world.binding", order: 10 },
+    ]);
+    expect(meta?.contributes["DockModule.scopeListeners"]).toEqual([
+      { id: "world.scope", order: 50 },
     ]);
     expect(meta?.contributes["DockModule.panels"]).toEqual([
       {

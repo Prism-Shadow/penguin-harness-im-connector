@@ -39,6 +39,7 @@ import {
 } from "./api";
 import { friendlyWorldError } from "./api-meta";
 import { WorldPlatformIcon } from "./components/WorldPlatformIcon";
+import { focusWorldPanelScope } from "./hooks/workspace-helpers";
 
 const RELAY_EVENT = "world:bindings-changed";
 const CACHE_TTL_MS = 15_000;
@@ -227,7 +228,9 @@ export function WorldSessionBindingDialog({
     }
   };
 
-  const handleOpenFullPanel = () => {
+  const handleOpenFullPanel = (targetScopeKey?: string) => {
+    const focusKey = targetScopeKey ?? bound[0]?.scopeKey;
+    if (focusKey) focusWorldPanelScope(focusKey);
     try {
       navigate(`/chat/${encodeURIComponent(session.sessionId)}`);
       openPanel("world");
@@ -248,7 +251,7 @@ export function WorldSessionBindingDialog({
       widthClass="sm:max-w-lg"
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Button variant="primary" size="sm" onClick={handleOpenFullPanel}>
+          <Button variant="primary" size="sm" onClick={() => handleOpenFullPanel()}>
             <GlyphIcon d={ICONS.paperPlane} size={13} />
             <span>{isEn ? "Open Remote control panel" : "打开完整远程控制面板"}</span>
           </Button>
@@ -285,6 +288,7 @@ export function WorldSessionBindingDialog({
                     leading={<WorldPlatformIcon platform={b.platform} size={16} />}
                     title={b.chatLabel || b.scopeKey}
                     description={b.topicLabel || undefined}
+                    onClick={() => handleOpenFullPanel(b.scopeKey)}
                     meta={
                       <span className="inline-flex items-center gap-1.5">
                         <Dot tone={active ? "success" : "neutral"} size="xs" />

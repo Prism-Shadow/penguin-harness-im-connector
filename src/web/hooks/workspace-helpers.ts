@@ -1,9 +1,55 @@
 /**
  * Pure helper utilities for `useWorldWorkspace` (approval outcome parsing and guide persistence).
  */
-import type { WorldApprovalEffect, WorldApprovalKind } from "../../shared/vocabulary.js";
+import type {
+  WorldApprovalEffect,
+  WorldApprovalKind,
+  WorldOverviewResponse,
+} from "../../shared/vocabulary.js";
 
 const GUIDE_STORAGE_KEY = "penguin.world.guide.dismissed";
+export const WORLD_FOCUS_SCOPE_EVENT = "world:focus-scope";
+let pendingFocusScopeKey: string | null = null;
+
+/** Requests the World panel to focus a specific `scopeKey` (immediately or on next mount). */
+export function focusWorldPanelScope(scopeKey: string | null | undefined): void {
+  const trimmed = scopeKey?.trim() || "";
+  if (!trimmed) return;
+  pendingFocusScopeKey = trimmed;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(WORLD_FOCUS_SCOPE_EVENT, { detail: trimmed }));
+  }
+}
+
+/** Consumes any pending `focusWorldPanelScope` request. */
+export function consumePendingFocusScope(): string | null {
+  const val = pendingFocusScopeKey;
+  pendingFocusScopeKey = null;
+  return val;
+}
+
+/**
+ * Resolves the primary World `scopeKey` bound to `sessionId`, preferring active bindings
+ * whose scope is present in `overview.scopes`.
+ */
+export function resolveScopeKeyForSession(
+  overview: WorldOverviewResponse | null,
+  sessionId: string | null | undefined,
+): string | null {
+  const sid = sessionId?.trim() ?? "";
+  if (!overview || !sid) return null;
+  const scopeKeys = new Set(overview.scopes.map((s) => s.scopeKey));
+  const activeBinding = overview.bindings.find(
+    (b) => b.sessionId === sid && b.enabled && b.on !== "off" && scopeKeys.has(b.scopeKey),
+  );
+  if (activeBinding) return activeBinding.scopeKey;
+  const anyBinding = overview.bindings.find(
+    (b) => b.sessionId === sid && scopeKeys.has(b.scopeKey),
+  );
+  if (anyBinding) return anyBinding.scopeKey;
+  const directScope = overview.scopes.find((s) => s.boundSessionIds.includes(sid));
+  return directScope?.scopeKey ?? null;
+}
 const GITHUB_MERGE_PERMISSION_HINT =
   "请前往 GitHub App 设置 → Permissions & events → Repository permissions，将「Contents」设为「Read and write」（并确保「Pull requests」为「Read and write」），保存并在安装页面同意新权限后再试。";
 

@@ -4,7 +4,7 @@
  * setup wizard & unified inbox drawer state, filter drawer deep-linking,
  * approval state, turn cancellation, and CRUD handlers.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toastError, toastSuccess } from "@prismshadow/penguin-ui";
 import { navigate } from "@prismshadow/penguin-web-plugin";
 import type {
@@ -24,9 +24,12 @@ import { sendMessageToAiChat } from "../api-chat";
 import { friendlyWorldError } from "../api-meta";
 import { useWorldApprovals, useWorldMutations } from "./use-world-mutations";
 import {
+  consumePendingFocusScope,
   extractMergedSha,
   readGuideDismissed,
   resolveGitHubMergePermissionHint,
+  resolveScopeKeyForSession,
+  WORLD_FOCUS_SCOPE_EVENT,
   writeGuideDismissed,
 } from "./workspace-helpers";
 
@@ -351,6 +354,34 @@ export function useWorldWorkspace({
     void refreshHostContext();
   }, [refreshHostContext]);
 
+  const lastSyncedSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!overview) return;
+    const pendingFocus = consumePendingFocusScope();
+    if (pendingFocus && overview.scopes.some((s) => s.scopeKey === pendingFocus)) {
+      lastSyncedSessionRef.current = sessionId;
+      nav.setSelectedScopeKey(pendingFocus);
+      return;
+    }
+    if (!sessionId || lastSyncedSessionRef.current === sessionId) return;
+    lastSyncedSessionRef.current = sessionId;
+    const boundScopeKey = resolveScopeKeyForSession(overview, sessionId);
+    if (boundScopeKey) nav.setSelectedScopeKey(boundScopeKey);
+  }, [nav.setSelectedScopeKey, overview, sessionId]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onFocus = (ev: Event) => {
+      const target = (ev as CustomEvent<string>).detail;
+      if (typeof target === "string" && target.trim()) {
+        consumePendingFocusScope();
+        nav.setSelectedScopeKey(target.trim());
+      }
+    };
+    window.addEventListener(WORLD_FOCUS_SCOPE_EVENT, onFocus);
+    return () => window.removeEventListener(WORLD_FOCUS_SCOPE_EVENT, onFocus);
+  }, [nav.setSelectedScopeKey]);
+
   const approvals = useWorldApprovals(overview, refresh, refreshHostContext);
   const mutations = useWorldMutations({
     sessionId,
@@ -382,6 +413,7 @@ export function useWorldWorkspace({
 
   return {
     ...nav,
+    selectedScopeKey: nav.selectedScopeKey ?? resolveScopeKeyForSession(overview, sessionId),
     overview,
     loading,
     loadError,

@@ -78,6 +78,11 @@ function useSimpleViewState(props: WorldSimpleViewProps) {
   const [selectedScopeKey, setSelectedScopeKey] = useState<string | null>(
     () => props.initialSelectedScopeKey ?? resolveInitialSimpleScopeKey(overview),
   );
+  useEffect(() => {
+    if (!props.initialSelectedScopeKey) return;
+    setSelectedScopeKey(props.initialSelectedScopeKey);
+    setInspectBotMode(false);
+  }, [props.initialSelectedScopeKey]);
   const [selectedBotKey, setSelectedBotKey] = useState<string | null>(() =>
     overview.bots[0] ? `${overview.bots[0].platform}:${overview.bots[0].botId}` : null,
   );
