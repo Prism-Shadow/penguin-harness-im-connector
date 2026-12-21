@@ -1,12 +1,14 @@
 /**
  * Pipeline View ("链路"):
- * - Top `RuledSection("最近动态")`: filterable live activity feed (`ChoiceGroup` + `ListRow`).
- * - Bottom `RuledSection("8 步消息链路")`: compact dry-run simulator + Penguin native `StepLine`.
+ * - Wide-screen 2-column split:
+ *   - Left `RuledSection("最近动态")`: noise-collapsed live activity feed driving the tracer.
+ *   - Right `RuledSection("8 步消息链路")`: collapsible dry-run bar + Penguin native `StepLine`.
  */
 import { useMemo, useState } from "react";
 import {
   Button,
   ChoiceGroup,
+  CollapsibleSection,
   Dot,
   EmptyState,
   Input,
@@ -19,7 +21,6 @@ import {
   type StepLineStep,
 } from "@prismshadow/penguin-ui";
 import type {
-  WorldActivityEntry,
   WorldExplainPipelineStep,
   WorldExplainPreset,
   WorldExplainResponse,
@@ -30,13 +31,16 @@ import { explainWorldRouting } from "../api";
 import { friendlyWorldError, WORLD_PLATFORM_META } from "../api-meta";
 import {
   activityDotTone,
+  collapseActivityStream,
   formatShortTime,
   IDLE_PIPELINE_STEPS,
   matchesStatusFilter,
+  pickDefaultActivity,
   STEP_STATE_TAG,
   synthesizeStepsFromActivity,
   synthesizeStepsFromResponse,
   type ActivityStatusFilter,
+  type CollapsedActivityItem,
 } from "./explain-pipeline-helpers";
 
 type ScenarioChoice = "plain_group" | "mention_group" | "channel_button";
@@ -93,7 +97,7 @@ function toStepLineItems(
 }
 
 function RecentActivitySection({
-  filteredActivity,
+  collapsedActivity,
   activePlatforms,
   statusFilter,
   platformFilter,
@@ -102,7 +106,7 @@ function RecentActivitySection({
   onChangePlatform,
   onSelectActivity,
 }: {
-  filteredActivity: readonly WorldActivityEntry[];
+  collapsedActivity: readonly CollapsedActivityItem[];
   activePlatforms: readonly WorldPlatform[];
   statusFilter: ActivityStatusFilter;
   platformFilter: string;
@@ -123,7 +127,7 @@ function RecentActivitySection({
   );
 
   return (
-    <RuledSection title="最近动态" count={filteredActivity.length}>
+    <RuledSection title="最近动态" count={collapsedActivity.length}>
       <div className="mb-2.5 flex flex-wrap items-center gap-2">
         <ChoiceGroup
           shape="chip"
@@ -145,20 +149,22 @@ function RecentActivitySection({
         )}
       </div>
 
-      {filteredActivity.length === 0 ? (
+      {collapsedActivity.length === 0 ? (
         <EmptyState title="暂无匹配动态" description="机器人收发消息或触发拦截后将在此显示。" />
       ) : (
-        <div className="max-h-56 divide-y divide-line-muted overflow-y-auto">
-          {filteredActivity.map((entry) => {
+        <div className="max-h-[460px] divide-y divide-line-muted overflow-y-auto">
+          {collapsedActivity.map(({ entry, count }) => {
             const pLabel = entry.platform ? WORLD_PLATFORM_META[entry.platform]?.label : undefined;
             const desc = [pLabel, entry.chatLabel, entry.detail].filter(Boolean).join(" · ");
+            const timeLabel = formatShortTime(entry.at);
+            const meta = count > 1 ? `${timeLabel} · ×${count}` : timeLabel;
             return (
               <ListRow
                 key={entry.id}
                 leading={<Dot tone={activityDotTone(entry)} />}
                 title={entry.summary}
                 description={desc || undefined}
-                meta={formatShortTime(entry.at)}
+                meta={meta}
                 marked={selectedActivityId === entry.id}
                 onClick={() => onSelectActivity(entry.id)}
               />
@@ -192,7 +198,7 @@ function PipelineControlsBar({
   onRun: () => void;
 }) {
   return (
-    <div className="mb-3 flex flex-wrap items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2 p-3">
       <div className="min-w-[140px] max-w-[220px] flex-1">
         <Select size="sm" aria-label="选择空间" value={selectedScopeKey} onChange={(e) => onSelectScope(e.target.value)}>
           <option value="">全部空间</option>
@@ -231,11 +237,13 @@ function PipelineControlsBar({
   );
 }
 
-/** Pipeline view combining live activity filtering with the 8-step `StepLine` tracer. */
+type PipelineSourceChoice = { kind: "activity"; id: string } | { kind: "dryrun" } | null;
+
+/** Pipeline view combining noise-collapsed live activity with the 8-step `StepLine` tracer. */
 export function WorldExplainPanel({ overview, onOpenFilterDrawer }: WorldExplainPanelProps) {
   const [statusFilter, setStatusFilter] = useState<ActivityStatusFilter>("all");
   const [platformFilter, setPlatformFilter] = useState<string>("all");
-  const [selectedActivityId, setSelectedActivityId] = useState<string | null>(null);
+  const [sourceChoice, setSourceChoice] = useState<PipelineSourceChoice>(null);
   const [selectedScopeKey, setSelectedScopeKey] = useState<string>(overview.scopes[0]?.scopeKey ?? "");
   const [scenario, setScenario] = useState<ScenarioChoice>("mention_group");
   const [customText, setCustomText] = useState("");
@@ -252,25 +260,33 @@ export function WorldExplainPanel({ overview, onOpenFilterDrawer }: WorldExplain
     return [...set];
   }, [overview.bots, overview.scopes, activities]);
 
-  const filteredActivity = useMemo(
+  const collapsedActivity = useMemo(
     () =>
-      activities.filter(
-        (entry) =>
-          matchesStatusFilter(entry, statusFilter) &&
-          (platformFilter === "all" || entry.platform === platformFilter),
+      collapseActivityStream(
+        activities.filter(
+          (entry) =>
+            matchesStatusFilter(entry, statusFilter) &&
+            (platformFilter === "all" || entry.platform === platformFilter),
+        ),
       ),
     [activities, statusFilter, platformFilter],
   );
-  const selectedActivity = useMemo(
-    () => activities.find((a) => a.id === selectedActivityId) ?? null,
-    [activities, selectedActivityId],
-  );
+
+  const activeActivity = useMemo(() => {
+    if (sourceChoice?.kind === "dryrun" && result) return null;
+    if (sourceChoice?.kind === "activity") {
+      const explicit = activities.find((a) => a.id === sourceChoice.id);
+      if (explicit) return explicit;
+    }
+    return pickDefaultActivity(collapsedActivity) ?? activities[0] ?? null;
+  }, [sourceChoice, result, activities, collapsedActivity]);
+
   const selectedScope = overview.scopes.find((s) => s.scopeKey === selectedScopeKey) ?? null;
 
   const runExplain = async () => {
     setRunning(true);
     setError(null);
-    setSelectedActivityId(null);
+    setSourceChoice({ kind: "dryrun" });
     try {
       const preset: WorldExplainPreset = scenario;
       const effectivePlatform = selectedScope?.platform ?? overview.bots[0]?.platform ?? "discord";
@@ -290,12 +306,12 @@ export function WorldExplainPanel({ overview, onOpenFilterDrawer }: WorldExplain
   };
 
   const activePipelineSteps = useMemo<readonly WorldExplainPipelineStep[]>(() => {
-    if (selectedActivity) return synthesizeStepsFromActivity(selectedActivity, overview);
+    if (activeActivity) return synthesizeStepsFromActivity(activeActivity, overview);
     if (result) {
       return result.pipelineSteps?.length ? result.pipelineSteps : synthesizeStepsFromResponse(result);
     }
     return IDLE_PIPELINE_STEPS;
-  }, [selectedActivity, result, overview]);
+  }, [activeActivity, result, overview]);
 
   const stepLineItems = useMemo(
     () => toStepLineItems(activePipelineSteps, onOpenFilterDrawer),
@@ -303,36 +319,55 @@ export function WorldExplainPanel({ overview, onOpenFilterDrawer }: WorldExplain
   );
 
   return (
-    <div className="space-y-5">
-      <RecentActivitySection
-        filteredActivity={filteredActivity}
-        activePlatforms={activePlatforms}
-        statusFilter={statusFilter}
-        platformFilter={platformFilter}
-        selectedActivityId={selectedActivityId}
-        onChangeStatus={setStatusFilter}
-        onChangePlatform={setPlatformFilter}
-        onSelectActivity={(id) => {
-          setSelectedActivityId(id);
-          setError(null);
-        }}
-      />
-
-      <RuledSection title="8 步消息链路" info="输入模拟消息或点选上方真实动态，逐步查看每一关的处理结果">
-        <PipelineControlsBar
-          scopes={overview.scopes}
-          selectedScopeKey={selectedScopeKey}
-          scenario={scenario}
-          customText={customText}
-          running={running}
-          onSelectScope={setSelectedScopeKey}
-          onChangeScenario={setScenario}
-          onChangeText={setCustomText}
-          onRun={() => void runExplain()}
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(280px,38%)_minmax(0,1fr)]">
+      <div className="min-w-0">
+        <RecentActivitySection
+          collapsedActivity={collapsedActivity}
+          activePlatforms={activePlatforms}
+          statusFilter={statusFilter}
+          platformFilter={platformFilter}
+          selectedActivityId={activeActivity?.id ?? null}
+          onChangeStatus={setStatusFilter}
+          onChangePlatform={setPlatformFilter}
+          onSelectActivity={(id) => {
+            setSourceChoice({ kind: "activity", id });
+            setError(null);
+          }}
         />
-        {error && <div className="mb-3"><Notice tone="danger">{error}</Notice></div>}
-        <StepLine label="8 步消息链路" steps={stepLineItems} />
-      </RuledSection>
+      </div>
+
+      <div className="min-w-0 lg:border-l lg:border-line-muted lg:pl-5">
+        <RuledSection
+          title="8 步消息链路"
+          info="点选左侧真实动态或展开模拟干跑，逐步查看每一关的处理结果"
+          actions={
+            sourceChoice?.kind === "dryrun" && collapsedActivity.length > 0 ? (
+              <TextAction onClick={() => setSourceChoice(null)}>回到最新动态</TextAction>
+            ) : undefined
+          }
+        >
+          <CollapsibleSection
+            title="模拟干跑"
+            meta={sourceChoice?.kind === "dryrun" && result ? "当前展示模拟结果" : "模拟测试"}
+            defaultOpen={false}
+            className="mb-3"
+          >
+            <PipelineControlsBar
+              scopes={overview.scopes}
+              selectedScopeKey={selectedScopeKey}
+              scenario={scenario}
+              customText={customText}
+              running={running}
+              onSelectScope={setSelectedScopeKey}
+              onChangeScenario={setScenario}
+              onChangeText={setCustomText}
+              onRun={() => void runExplain()}
+            />
+          </CollapsibleSection>
+          {error && <div className="mb-3"><Notice tone="danger">{error}</Notice></div>}
+          <StepLine label="8 步消息链路" steps={stepLineItems} />
+        </RuledSection>
+      </div>
     </div>
   );
 }

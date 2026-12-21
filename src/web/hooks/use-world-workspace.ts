@@ -1,9 +1,11 @@
 /**
  * Primary workspace state hook for `WorldWorkspacePanel`.
  * Coordinates periodic overview polling, host project/agent/session discovery,
- * setup wizard modal state, filter drawer deep-linking, approval state, and CRUD handlers.
+ * setup wizard & unified inbox drawer state, filter drawer deep-linking,
+ * approval state, turn cancellation, and CRUD handlers.
  */
 import { useCallback, useEffect, useState } from "react";
+import { toastError, toastSuccess } from "@prismshadow/penguin-ui";
 import { navigate } from "@prismshadow/penguin-web-plugin";
 import type {
   WorldOverviewResponse,
@@ -11,10 +13,12 @@ import type {
   WorldSessionGranularity,
 } from "../../shared/vocabulary.js";
 import {
+  deleteDiscoveredWorldScope,
   getWorldOverview,
   listHostAgents,
   listHostProjects,
   listHostSessions,
+  stopWorldScopeTurn,
 } from "../api";
 import { friendlyWorldError } from "../api-meta";
 import { useWorldApprovals, useWorldMutations } from "./use-world-mutations";
@@ -56,7 +60,7 @@ function useWorldWorkspaceNav() {
   const [guideDismissed, setGuideDismissed] = useState<boolean>(() => readGuideDismissed());
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardPreset, setWizardPreset] = useState<WorldWizardPreset | null>(null);
-  const [activeFilterName, setActiveFilterName] = useState<string | null>(null);
+  const [pendingDrawerFilterName, setPendingDrawerFilterName] = useState<string | null>(null);
 
   const openWizard = useCallback((preset?: WorldWizardPreset) => {
     setWizardPreset(preset ?? null);
@@ -79,13 +83,14 @@ function useWorldWorkspaceNav() {
     [openWizard],
   );
 
-  const openFilterDrawer = useCallback((name?: string) => {
-    setActiveFilterName(name ?? null);
+  const openFilterDrawer = useCallback((filterName?: string) => {
+    const normalized = filterName?.trim() || null;
+    setPendingDrawerFilterName(normalized);
     setSubViewState("scripts");
   }, []);
 
   const clearActiveFilterName = useCallback(() => {
-    setActiveFilterName(null);
+    setPendingDrawerFilterName(null);
   }, []);
 
   const openSession = useCallback((targetSessionId: string) => {
@@ -123,11 +128,56 @@ function useWorldWorkspaceNav() {
     wizardPreset,
     openWizard,
     closeWizard,
-    activeFilterName,
+    activeFilterName: pendingDrawerFilterName,
+    pendingDrawerFilterName,
     openFilterDrawer,
     clearActiveFilterName,
     openSession,
   };
+}
+
+function useWorldRuntimeActions(
+  refresh: () => Promise<void>,
+  setBusy: (value: boolean) => void,
+) {
+  const [stoppingTurnKey, setStoppingTurnKey] = useState<string | null>(null);
+
+  const handleStopTurn = useCallback(
+    async (scopeKey: string, targetSessionId?: string) => {
+      const stopKey = `${scopeKey}:${targetSessionId ?? ""}`;
+      setStoppingTurnKey(stopKey);
+      try {
+        const res = await stopWorldScopeTurn(scopeKey, targetSessionId);
+        toastSuccess(
+          res.summary || (res.aborted ? "已停止当前轮任务。" : "当前没有正在运行的任务。"),
+        );
+        await refresh();
+      } catch (err) {
+        toastError(friendlyWorldError(err, "停止当前轮失败，请稍后重试。"));
+      } finally {
+        setStoppingTurnKey(null);
+      }
+    },
+    [refresh],
+  );
+
+  const handleDeleteDiscoveredScope = useCallback(
+    async (scopeKey: string) => {
+      setBusy(true);
+      try {
+        await deleteDiscoveredWorldScope(scopeKey);
+        toastSuccess("已移除未绑定发现空间");
+        await refresh();
+      } catch (err) {
+        toastError(friendlyWorldError(err, "移除发现空间失败，请稍后重试。"));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refresh, setBusy],
+  );
+
+  return { stoppingTurnKey, handleStopTurn, handleDeleteDiscoveredScope };
 }
 
 /**
@@ -220,6 +270,15 @@ export function useWorldWorkspace({
     refresh,
     refreshHostContext,
   });
+  const runtimeActions = useWorldRuntimeActions(refresh, setBusy);
+
+  const inboxOpen = approvals.approvalOpen;
+  const openInbox = useCallback(() => {
+    approvals.setApprovalOpen(true);
+  }, [approvals.setApprovalOpen]);
+  const closeInbox = useCallback(() => {
+    approvals.setApprovalOpen(false);
+  }, [approvals.setApprovalOpen]);
 
   return {
     ...nav,
@@ -231,6 +290,11 @@ export function useWorldWorkspace({
     defaultAgentId,
     availableSessions,
     refresh,
+    inboxOpen,
+    openInbox,
+    closeInbox,
+    approvalModalOpen: inboxOpen,
+    ...runtimeActions,
     ...approvals,
     ...mutations,
   };

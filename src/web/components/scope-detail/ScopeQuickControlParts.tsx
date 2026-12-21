@@ -5,12 +5,10 @@
  * - `InlineRelayForm`: Compact hairline target picker for session relay
  * - `DiscoveredScopeBanner`: Hairline bind prompt for newly discovered unbound spaces
  */
-import { useState } from "react";
-import { apiFetch } from "@prismshadow/penguin-web-plugin";
 import {
   Button,
   ChoiceGroup,
-  Drawer,
+  CollapsibleSection,
   Input,
   PrefRow,
   Select,
@@ -18,8 +16,6 @@ import {
   SettingsGroup,
   TextAction,
   ToggleRow,
-  toastError,
-  toastSuccess,
 } from "@prismshadow/penguin-ui";
 import type {
   WorldBackMode,
@@ -30,8 +26,8 @@ import type {
   WorldScopeNode,
 } from "../../../shared/vocabulary.js";
 import type { PatchWorldBindingPayload } from "../../api";
-import { friendlyWorldError } from "../../api-meta";
-import { formatScopeHeaderTitle } from "./scope-helpers";
+
+export { ProactiveSendDrawer } from "./ProactiveSendDrawer";
 
 const TRIGGER_OPTIONS = [
   { value: "off", label: "关闭" },
@@ -50,121 +46,27 @@ const CATCHUP_OPTIONS = [
   { value: "replay_recent", label: "回放最近" },
 ] as const;
 
-interface ProactiveSendResponse {
-  ok: boolean;
-  reason?: string;
-  summary?: string;
+const CATCHUP_SUMMARY: Readonly<Record<WorldOfflineCatchUpMode, string>> = {
+  skip_to_now: "跳过离线",
+  digest_batch: "离线摘要",
+  replay_recent: "回放离线",
+};
+
+function buildAdvancedPolicyMeta(
+  inboundCount: number,
+  outboundCount: number,
+  isolation: WorldScopeIsolationInfo | undefined,
+  catchUpValue: WorldOfflineCatchUpMode,
+): string {
+  const parts: string[] = [];
+  if (inboundCount > 0) parts.push(`入站脚本 ${inboundCount}`);
+  if (outboundCount > 0) parts.push(`出站脚本 ${outboundCount}`);
+  parts.push(isolation?.mode === "shared" ? "共享对话" : "独立对话");
+  if (parts.length < 3) parts.push(CATCHUP_SUMMARY[catchUpValue]);
+  return parts.join(" · ");
 }
 
-/** Right-side Drawer for Active Push: send text and optional local image/file path to a space. */
-export function ProactiveSendDrawer({
-  open,
-  scope,
-  onClose,
-  onSent,
-}: {
-  open: boolean;
-  scope: WorldScopeNode;
-  onClose: () => void;
-  onSent: () => Promise<void>;
-}) {
-  const [text, setText] = useState("");
-  const [imagePath, setImagePath] = useState("");
-  const [filePath, setFilePath] = useState("");
-  const [sending, setSending] = useState(false);
-
-  const canSend = Boolean(text.trim() || imagePath.trim() || filePath.trim());
-
-  const handleSend = async () => {
-    if (!canSend || sending) return;
-    setSending(true);
-    try {
-      const images = imagePath.trim() ? [imagePath.trim()] : [];
-      const files = filePath.trim() ? [filePath.trim()] : [];
-      const res = await apiFetch<ProactiveSendResponse>("/api/world/runtime/send", {
-        method: "POST",
-        body: {
-          scopeKey: scope.scopeKey,
-          text: text.trim(),
-          allowUnbound: true,
-          ...(images.length > 0 ? { images } : {}),
-          ...(files.length > 0 ? { files } : {}),
-        },
-        server: null,
-      });
-      if (!res.ok) {
-        toastError(res.reason || "发送失败，请检查机器人连接与目标权限。");
-        return;
-      }
-      toastSuccess(res.summary || "消息已发出");
-      setText("");
-      setImagePath("");
-      setFilePath("");
-      onClose();
-      await onSent();
-    } catch (err) {
-      toastError(friendlyWorldError(err, "主动发送失败，请稍后重试。"));
-    } finally {
-      setSending(false);
-    }
-  };
-
-  return (
-    <Drawer open={open} side="right" title="发消息" onClose={onClose} widthClass="max-w-md">
-      <div className="space-y-4 p-4">
-        <div className="border-b border-line pb-2 text-xs text-fg-muted">
-          发送目标：<span className="font-medium text-fg">{formatScopeHeaderTitle(scope)}</span>
-        </div>
-
-        <div className="space-y-1.5">
-          <label htmlFor="world-proactive-text" className="block text-xs font-medium text-fg">
-            消息正文
-          </label>
-          <textarea
-            id="world-proactive-text"
-            rows={5}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="输入要直接发往该空间的内容…"
-            className="w-full rounded-control border border-line bg-control px-3 py-2 text-sm text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
-          />
-        </div>
-
-        <Input
-          label="本地图片路径（可选）"
-          size="sm"
-          value={imagePath}
-          onChange={(e) => setImagePath(e.target.value)}
-          placeholder="例如 C:/path/to/screenshot.png"
-        />
-
-        <Input
-          label="本地文件路径（可选）"
-          size="sm"
-          value={filePath}
-          onChange={(e) => setFilePath(e.target.value)}
-          placeholder="例如 C:/path/to/report.pdf"
-        />
-
-        <div className="flex items-center justify-end gap-2 border-t border-line pt-3">
-          <Button variant="secondary" size="sm" disabled={sending} onClick={onClose}>
-            取消
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={sending || !canSend}
-            onClick={() => void handleSend()}
-          >
-            {sending ? "发送中…" : "立即发送"}
-          </Button>
-        </div>
-      </div>
-    </Drawer>
-  );
-}
-
-/** Passive auto-routing settings built strictly on SettingsGroup + PrefRow + ToggleRow + ChoiceGroup. */
+/** Passive auto-routing settings: 2 frequent controls at top + 5 advanced controls folded. */
 export function QuickBindingTogglesBar({
   binding,
   attachedFilters,
@@ -193,122 +95,136 @@ export function QuickBindingTogglesBar({
     isolation?.mode === "shared"
       ? `与 ${isolation.sharedWith.length || 1} 个群共享`
       : "独立对话";
+  const advancedMeta = buildAdvancedPolicyMeta(
+    inboundNames.length,
+    outboundNames.length,
+    isolation,
+    catchUpValue,
+  );
 
   return (
-    <SettingsGroup>
-      <PrefRow
-        label="触发方式"
-        info="决定收到消息时是否唤醒 AI：关闭仅旁听、仅 @ 需提及机器人、全量逐条触发。"
-        wrapControl
-      >
-        <ChoiceGroup
-          shape="chip"
-          size="sm"
-          aria-label="触发方式"
-          value={binding.on}
-          disabled={busy}
-          options={TRIGGER_OPTIONS}
-          onChange={(v) => void onPatchBinding(binding.name, { on: v as WorldOnMode })}
-        />
-      </PrefRow>
+    <div className="space-y-4">
+      <SettingsGroup>
+        <PrefRow
+          label="触发方式"
+          info="决定收到消息时是否唤醒 AI：关闭仅旁听、仅 @ 需提及机器人、全量逐条触发。"
+          wrapControl
+        >
+          <ChoiceGroup
+            shape="chip"
+            size="sm"
+            aria-label="触发方式"
+            value={binding.on}
+            disabled={busy}
+            options={TRIGGER_OPTIONS}
+            onChange={(v) => void onPatchBinding(binding.name, { on: v as WorldOnMode })}
+          />
+        </PrefRow>
 
-      <PrefRow
-        label="发回方式"
-        hint={binding.back === "off" ? "当前已关闭自动发回" : undefined}
-        info="原处回复会引用触发消息；主动发送直接向群聊发出新消息。"
-        wrapControl
-      >
-        <ChoiceGroup
-          shape="chip"
-          size="sm"
-          aria-label="发回方式"
-          value={binding.back === "off" ? null : binding.back}
-          disabled={busy}
-          options={BACK_OPTIONS}
-          onChange={(v) => void onPatchBinding(binding.name, { back: v as WorldBackMode })}
-        />
-      </PrefRow>
+        <PrefRow
+          label="发回方式"
+          hint={binding.back === "off" ? "当前已关闭自动发回" : undefined}
+          info="原处回复会引用触发消息；主动发送直接向群聊发出新消息。"
+          wrapControl
+        >
+          <ChoiceGroup
+            shape="chip"
+            size="sm"
+            aria-label="发回方式"
+            value={binding.back === "off" ? null : binding.back}
+            disabled={busy}
+            options={BACK_OPTIONS}
+            onChange={(v) => void onPatchBinding(binding.name, { back: v as WorldBackMode })}
+          />
+        </PrefRow>
+      </SettingsGroup>
 
-      <PrefRow
-        label="入站脚本"
-        info="消息进入 AI 之前运行的被动过滤或防抖脚本，可丢弃噪音或合批连发消息。"
-      >
-        <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
-          <span className="text-fg-muted">
-            {inboundNames.length > 0 ? inboundNames.join("、") : "未挂载"}
-          </span>
-          {onOpenFilterDrawer && (
-            <TextAction onClick={() => onOpenFilterDrawer(inboundNames[0])}>
-              {inboundNames.length > 0 ? "编辑 / 试跑" : "添加脚本"}
-            </TextAction>
-          )}
+      <CollapsibleSection title="高级策略" defaultOpen={false} meta={advancedMeta}>
+        <div className="p-3">
+          <SettingsGroup>
+            <PrefRow
+              label="入站脚本"
+              info="消息进入 AI 之前运行的被动过滤或防抖脚本，可丢弃噪音或合批连发消息。"
+            >
+              <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
+                <span className="text-fg-muted">
+                  {inboundNames.length > 0 ? inboundNames.join("、") : "未挂载"}
+                </span>
+                {onOpenFilterDrawer && (
+                  <TextAction onClick={() => onOpenFilterDrawer(inboundNames[0])}>
+                    {inboundNames.length > 0 ? "编辑 / 试跑" : "添加脚本"}
+                  </TextAction>
+                )}
+              </div>
+            </PrefRow>
+
+            <PrefRow
+              label="出站把关"
+              info="AI 回复自动发回群聊前运行的被动审核或脱敏脚本，不影响手动主动发消息。"
+            >
+              <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
+                <span className="text-fg-muted">
+                  {outboundNames.length > 0 ? outboundNames.join("、") : "未挂载"}
+                </span>
+                {onOpenFilterDrawer && (
+                  <TextAction onClick={() => onOpenFilterDrawer(outboundNames[0])}>
+                    {outboundNames.length > 0 ? "编辑 / 试跑" : "添加脚本"}
+                  </TextAction>
+                )}
+              </div>
+            </PrefRow>
+
+            <PrefRow
+              label="离线重连"
+              info="程序离线后重新上线时，对断线期间积压消息的处理策略。"
+              wrapControl
+            >
+              <ChoiceGroup
+                shape="chip"
+                size="sm"
+                aria-label="离线重连"
+                value={catchUpValue}
+                disabled={busy}
+                options={CATCHUP_OPTIONS}
+                onChange={(v) =>
+                  void onPatchBinding(binding.name, {
+                    offlineCatchUp: v as WorldOfflineCatchUpMode,
+                  })
+                }
+              />
+            </PrefRow>
+
+            <ToggleRow
+              label="保存本机记录"
+              info="开启后聊天消息仅缓存在本机数据库用于查历史，关闭后不落盘。"
+              checked={binding.retainHistory}
+              disabled={busy}
+              onChange={(retainHistory) => void onPatchBinding(binding.name, { retainHistory })}
+            />
+
+            <PrefRow
+              label="共享状态"
+              hint={sessionLabel ? `对话：${sessionLabel}` : undefined}
+              info="独立对话仅当前空间可见；跨群共享后多个空间共用同一份 AI 上下文记忆。"
+            >
+              <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
+                <span className="text-fg-muted">{shareFact}</span>
+                {isolation?.mode === "shared" && onSplitIndependent && (
+                  <TextAction disabled={busy} onClick={onSplitIndependent}>
+                    拆回独立
+                  </TextAction>
+                )}
+                {onOpenSessionsDrawer && (
+                  <TextAction disabled={busy} onClick={onOpenSessionsDrawer}>
+                    {isolation?.mode === "shared" ? "管理对话" : "跨群共享"}
+                  </TextAction>
+                )}
+              </div>
+            </PrefRow>
+          </SettingsGroup>
         </div>
-      </PrefRow>
-
-      <PrefRow
-        label="出站把关"
-        info="AI 回复自动发回群聊前运行的被动审核或脱敏脚本，不影响手动主动发消息。"
-      >
-        <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
-          <span className="text-fg-muted">
-            {outboundNames.length > 0 ? outboundNames.join("、") : "未挂载"}
-          </span>
-          {onOpenFilterDrawer && (
-            <TextAction onClick={() => onOpenFilterDrawer(outboundNames[0])}>
-              {outboundNames.length > 0 ? "编辑 / 试跑" : "添加脚本"}
-            </TextAction>
-          )}
-        </div>
-      </PrefRow>
-
-      <PrefRow
-        label="离线重连"
-        info="程序离线后重新上线时，对断线期间积压消息的处理策略。"
-        wrapControl
-      >
-        <ChoiceGroup
-          shape="chip"
-          size="sm"
-          aria-label="离线重连"
-          value={catchUpValue}
-          disabled={busy}
-          options={CATCHUP_OPTIONS}
-          onChange={(v) =>
-            void onPatchBinding(binding.name, {
-              offlineCatchUp: v as WorldOfflineCatchUpMode,
-            })
-          }
-        />
-      </PrefRow>
-
-      <ToggleRow
-        label="保存本机记录"
-        info="开启后聊天消息仅缓存在本机数据库用于查历史，关闭后不落盘。"
-        checked={binding.retainHistory}
-        disabled={busy}
-        onChange={(retainHistory) => void onPatchBinding(binding.name, { retainHistory })}
-      />
-
-      <PrefRow
-        label="共享状态"
-        hint={sessionLabel ? `对话：${sessionLabel}` : undefined}
-        info="独立对话仅当前空间可见；跨群共享后多个空间共用同一份 AI 上下文记忆。"
-      >
-        <div className="flex flex-wrap items-center justify-end gap-2 text-xs">
-          <span className="text-fg-muted">{shareFact}</span>
-          {isolation?.mode === "shared" && onSplitIndependent && (
-            <TextAction disabled={busy} onClick={onSplitIndependent}>
-              拆回独立
-            </TextAction>
-          )}
-          {onOpenSessionsDrawer && (
-            <TextAction disabled={busy} onClick={onOpenSessionsDrawer}>
-              {isolation?.mode === "shared" ? "管理对话" : "跨群共享"}
-            </TextAction>
-          )}
-        </div>
-      </PrefRow>
-    </SettingsGroup>
+      </CollapsibleSection>
+    </div>
   );
 }
 

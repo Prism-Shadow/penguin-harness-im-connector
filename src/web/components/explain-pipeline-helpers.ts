@@ -9,6 +9,11 @@ import { WORLD_PLATFORM_META } from "../api-meta";
 
 export type ActivityStatusFilter = "all" | "blocked" | "error" | "offline";
 
+export interface CollapsedActivityItem {
+  entry: WorldActivityEntry;
+  count: number;
+}
+
 export const STEP_STATE_TAG: Readonly<Record<WorldExplainPipelineStep["state"], string>> = {
   done: "通过",
   stopped: "拦截",
@@ -79,6 +84,37 @@ export function matchesStatusFilter(
     return entry.status === "error" || /失败|异常|出错|错误|error|expired/i.test(hay);
   }
   return /离线|恢复|水位|catch.?up|replay|digest|重连/i.test(hay);
+}
+
+/** Collapses consecutive identical activity entries so repetitive noise stays compact. */
+export function collapseActivityStream(
+  entries: readonly WorldActivityEntry[],
+): CollapsedActivityItem[] {
+  const collapsed: CollapsedActivityItem[] = [];
+  for (const entry of entries) {
+    const prev = collapsed[collapsed.length - 1];
+    const sameAsPrev =
+      prev !== undefined &&
+      prev.entry.kind === entry.kind &&
+      prev.entry.status === entry.status &&
+      (prev.entry.platform ?? "") === (entry.platform ?? "") &&
+      (prev.entry.scopeKey ?? "") === (entry.scopeKey ?? "") &&
+      prev.entry.summary === entry.summary;
+    if (sameAsPrev) {
+      prev.count += 1;
+    } else {
+      collapsed.push({ entry, count: 1 });
+    }
+  }
+  return collapsed;
+}
+
+/** Picks the newest real routing/message activity item to drive the initial 8-step view. */
+export function pickDefaultActivity(
+  items: readonly CollapsedActivityItem[],
+): WorldActivityEntry | null {
+  const real = items.find((item) => item.entry.kind !== "transport");
+  return (real ?? items[0])?.entry ?? null;
 }
 
 export function synthesizeStepsFromActivity(

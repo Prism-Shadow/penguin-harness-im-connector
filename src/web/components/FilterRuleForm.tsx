@@ -1,6 +1,7 @@
 /**
- * Drawer form for creating or updating a dual-direction hook filter rule.
- * Supports one-click presets as well as custom debounce and command scripts.
+ * Drawer form for creating a dual-direction hook filter rule.
+ * Top section offers 4 one-click zero-code presets; bottom section defaults to a
+ * minimal 3-field custom script scaffolder (`scaffold: true`) with engineering options collapsed.
  */
 import { useEffect, useState } from "react";
 import { Button, toastError, toastSuccess } from "@prismshadow/penguin-ui";
@@ -9,6 +10,7 @@ import type {
   WorldHookFilterDirection,
   WorldHookFilterOnError,
   WorldInboundFilterKind,
+  WorldScopeNode,
 } from "../../shared/vocabulary.js";
 import {
   createWorldFilterFromPreset,
@@ -28,6 +30,7 @@ import {
 /** Props for `FilterRuleForm`. */
 export interface FilterRuleFormProps {
   bindings: readonly WorldBindingRecord[];
+  scopes?: readonly WorldScopeNode[];
   defaultScopeKey: string;
   busy: boolean;
   onSubmit: (input: UpsertWorldFilterInput) => Promise<void>;
@@ -36,33 +39,39 @@ export interface FilterRuleFormProps {
   onPresetCreated?: (res: CreateWorldFilterFromPresetResponse) => Promise<void> | void;
 }
 
-/** Validates and constructs the `config` object for either a debounce or command filter rule. */
-function buildFilterConfig(
+/** Builds config & optional `scaffold: true` flag for debounce, scaffolded script, or manual command. */
+function buildFilterSubmission(
   kind: WorldInboundFilterKind,
   debounceMs: string,
   command: string,
   argsText: string,
   timeoutMs: string,
-): Record<string, unknown> | null {
+): { config?: Record<string, unknown>; scaffold?: boolean } {
   if (kind === "debounce") {
     const parsedWindow = Number(debounceMs);
     const windowMs =
       Number.isFinite(parsedWindow) && parsedWindow >= 200 ? Math.round(parsedWindow) : 4000;
-    return { windowMs };
+    return { config: { windowMs } };
   }
+  const parsedTimeout = Number(timeoutMs);
+  const timeoutPart =
+    Number.isFinite(parsedTimeout) && parsedTimeout > 0
+      ? { timeoutMs: Math.round(parsedTimeout) }
+      : {};
   const trimmedCommand = command.trim();
   if (!trimmedCommand) {
-    toastError("请先填写脚本命令。");
-    return null;
+    return {
+      scaffold: true,
+      ...(Object.keys(timeoutPart).length > 0 ? { config: timeoutPart } : {}),
+    };
   }
   const args = argsText.trim() ? argsText.trim().split(/\s+/) : [];
-  const parsedTimeout = Number(timeoutMs);
   return {
-    command: trimmedCommand,
-    ...(args.length > 0 ? { args } : {}),
-    ...(Number.isFinite(parsedTimeout) && parsedTimeout > 0
-      ? { timeoutMs: Math.round(parsedTimeout) }
-      : {}),
+    config: {
+      command: trimmedCommand,
+      ...(args.length > 0 ? { args } : {}),
+      ...timeoutPart,
+    },
   };
 }
 
@@ -116,9 +125,10 @@ function useFilterPresets(
   return { presets, creatingPresetId, presetFeedback, handleCreatePreset };
 }
 
-/** Renders the preset template picker and custom filter rule editor inside a Drawer. */
+/** Renders the preset template picker and custom filter script form inside a Drawer. */
 export function FilterRuleForm({
   bindings,
+  scopes,
   defaultScopeKey,
   busy,
   onSubmit,
@@ -163,8 +173,13 @@ export function FilterRuleForm({
       return;
     }
     const effectiveKind: WorldInboundFilterKind = direction === "outbound" ? "command" : kind;
-    const config = buildFilterConfig(effectiveKind, debounceMs, command, argsText, timeoutMs);
-    if (!config) return;
+    const { config, scaffold } = buildFilterSubmission(
+      effectiveKind,
+      debounceMs,
+      command,
+      argsText,
+      timeoutMs,
+    );
 
     await onSubmit({
       name: trimmedName,
@@ -172,14 +187,15 @@ export function FilterRuleForm({
       direction,
       ...(bindingName.trim() ? { bindingName: bindingName.trim() } : {}),
       kind: effectiveKind,
-      config,
+      ...(config ? { config } : {}),
+      ...(scaffold ? { scaffold: true } : {}),
       onError,
       enabled: true,
     });
   };
 
-  const saveDisabled =
-    busy || !name.trim() || ((direction === "outbound" || kind === "command") && !command.trim());
+  const isScaffoldSubmit = (direction === "outbound" || kind === "command") && !command.trim();
+  const saveDisabled = busy || !name.trim();
 
   return (
     <div className="space-y-6 p-4">
@@ -194,6 +210,7 @@ export function FilterRuleForm({
 
       <FilterCustomFields
         bindings={bindings}
+        scopes={scopes}
         direction={direction}
         name={name}
         bindingName={bindingName}
@@ -221,7 +238,7 @@ export function FilterRuleForm({
           取消
         </Button>
         <Button variant="primary" size="sm" disabled={saveDisabled} onClick={() => void handleSave()}>
-          {busy ? "保存中…" : "保存"}
+          {busy ? "保存中…" : isScaffoldSubmit ? "保存并编辑" : "保存"}
         </Button>
       </div>
     </div>

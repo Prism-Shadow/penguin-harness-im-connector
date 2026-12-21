@@ -39,10 +39,12 @@ export interface BotTreeSectionProps {
   deliveriesByScope: ReadonlyMap<string, WorldDeliveryRecord[]>;
   selectedScopeKey: string | null;
   selectedBotKey?: string | null;
+  deletingScopeKey?: string | null;
   onToggleBot: (botKey: string, nextOpen: boolean) => void;
   onSelectBot?: (botKey: string) => void;
   onToggleChat: (chatKey: string, nextOpen: boolean) => void;
   onSelectScope: (scopeKey: string) => void;
+  onDeleteDiscoveredScope?: (scopeKey: string) => void | Promise<void>;
 }
 
 function findPrimaryBindingOn(
@@ -58,16 +60,20 @@ function BotChatGroupNode({
   chatOpen,
   deliveriesByScope,
   selectedScopeKey,
+  deletingScopeKey,
   onToggleChat,
   onSelectScope,
+  onDeleteDiscoveredScope,
 }: {
   chat: BotTreeChatGroup;
   overview: WorldOverviewResponse;
   chatOpen: boolean;
   deliveriesByScope: ReadonlyMap<string, WorldDeliveryRecord[]>;
   selectedScopeKey: string | null;
+  deletingScopeKey?: string | null;
   onToggleChat: (chatKey: string, nextOpen: boolean) => void;
   onSelectScope: (scopeKey: string) => void;
+  onDeleteDiscoveredScope?: (scopeKey: string) => void | Promise<void>;
 }) {
   const hasTopics = chat.scopes.some((s) =>
     s.platform === "github" ? Boolean(formatGitHubScopeDisplay(s).itemLabel) : Boolean(s.topicLabel),
@@ -83,7 +89,9 @@ function BotChatGroupNode({
         bindingOn={findPrimaryBindingOn(overview, scope.scopeKey)}
         latestDelivery={deliveriesByScope.get(scope.scopeKey)?.[0]}
         selected={selectedScopeKey === scope.scopeKey}
+        deleting={deletingScopeKey === scope.scopeKey}
         onSelect={() => onSelectScope(scope.scopeKey)}
+        onDeleteDiscovered={onDeleteDiscoveredScope}
       />
     );
   }
@@ -114,7 +122,9 @@ function BotChatGroupNode({
               latestDelivery={deliveriesByScope.get(scope.scopeKey)?.[0]}
               nestedTopic
               selected={selectedScopeKey === scope.scopeKey}
+              deleting={deletingScopeKey === scope.scopeKey}
               onSelect={() => onSelectScope(scope.scopeKey)}
+              onDeleteDiscovered={onDeleteDiscoveredScope}
             />
           ))}
         </div>
@@ -132,10 +142,12 @@ function BotTreeNode({
   expandedChats,
   deliveriesByScope,
   selectedScopeKey,
+  deletingScopeKey,
   onToggleBot,
   onSelectBot,
   onToggleChat,
   onSelectScope,
+  onDeleteDiscoveredScope,
 }: {
   bot: WorldBotInfo;
   chats: BotTreeChatGroup[];
@@ -145,10 +157,12 @@ function BotTreeNode({
   expandedChats: Readonly<Record<string, boolean>>;
   deliveriesByScope: ReadonlyMap<string, WorldDeliveryRecord[]>;
   selectedScopeKey: string | null;
+  deletingScopeKey?: string | null;
   onToggleBot: () => void;
   onSelectBot?: () => void;
   onToggleChat: (chatKey: string, nextOpen: boolean) => void;
   onSelectScope: (scopeKey: string) => void;
+  onDeleteDiscoveredScope?: (scopeKey: string) => void | Promise<void>;
 }) {
   const transport = getTransportBadgeMeta(bot);
   const platform = getPlatformBadgeMeta(bot.platform, bot.platformLabel);
@@ -207,8 +221,10 @@ function BotTreeNode({
                 chatOpen={expandedChats[chat.chatKey] ?? true}
                 deliveriesByScope={deliveriesByScope}
                 selectedScopeKey={selectedScopeKey}
+                deletingScopeKey={deletingScopeKey}
                 onToggleChat={onToggleChat}
                 onSelectScope={onSelectScope}
+                onDeleteDiscoveredScope={onDeleteDiscoveredScope}
               />
             ))
           )}
@@ -226,10 +242,12 @@ export function BotTreeSection({
   deliveriesByScope,
   selectedScopeKey,
   selectedBotKey,
+  deletingScopeKey,
   onToggleBot,
   onSelectBot,
   onToggleChat,
   onSelectScope,
+  onDeleteDiscoveredScope,
 }: BotTreeSectionProps) {
   return (
     <div>
@@ -247,10 +265,12 @@ export function BotTreeSection({
             expandedChats={expandedChats}
             deliveriesByScope={deliveriesByScope}
             selectedScopeKey={selectedScopeKey}
+            deletingScopeKey={deletingScopeKey}
             onToggleBot={() => onToggleBot(bKey, !botOpen)}
             onSelectBot={onSelectBot ? () => onSelectBot(bKey) : undefined}
             onToggleChat={onToggleChat}
             onSelectScope={onSelectScope}
+            onDeleteDiscoveredScope={onDeleteDiscoveredScope}
           />
         );
       })}

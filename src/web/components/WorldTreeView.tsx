@@ -1,7 +1,7 @@
 /**
  * Responsive SplitPane Spaces Workbench ("空间"):
- * - Top hairline alert strips ONLY when active (pending owners, questions, workers)
- * - Wide (>= 680px): Penguin native SplitPane (left tree + right 3-section inspector)
+ * - Full-height adaptive SplitPane immediately at the top with zero status-strip clutter
+ * - Wide (>= 680px): Penguin native SplitPane (left tree + right inspector)
  * - Narrow (< 680px): Single-column master/detail toggle with "← 返回空间列表"
  */
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -23,6 +23,7 @@ import type {
   WorldSessionGranularity,
 } from "../../shared/vocabulary.js";
 import {
+  deleteDiscoveredWorldScope,
   stopWorldScopeTurn,
   testWorldAccountConnection,
   type ClaimWorldFirstOwnerResponse,
@@ -34,18 +35,15 @@ import {
 import { friendlyWorldError } from "../api-meta";
 import { BotTreeSection } from "./BotTreeSection";
 import { WorldBotFallbackCard } from "./WorldBotSettingsBar";
-import { WorldPendingOwnersBanner } from "./WorldPendingOwnersBanner";
-import { WorldQuestionsStrip } from "./WorldQuestionsStrip";
 import { WorldScopeDetailCard } from "./scope-detail/WorldScopeDetailCard";
 import {
   buildBotTree,
   buildDeliveriesByScope,
-  buildScopeLabelMap,
   filterBotTree,
   resolveActiveBot,
   WorldTreeToolbar,
+  type WorldScopeFilter,
 } from "./WorldTreeToolbar";
-import { WorldWorkerStrip } from "./WorldWorkerStrip";
 
 const NARROW_BREAKPOINT_PX = 680;
 const DEFAULT_PANE_WIDTH_PX = 250;
@@ -72,6 +70,7 @@ export interface WorldTreeViewProps {
   onPrefillComposer?: (prompt: string) => void;
   onSelectScopeKey?: (scopeKey: string | null) => void;
   onOpenSession?: (sessionId: string) => void;
+  onDeleteDiscoveredScope?: (scopeKey: string) => Promise<void>;
   onRefresh: () => Promise<void>;
   onOpenWizard: (preset?: {
     platform?: WorldPlatform;
@@ -100,61 +99,15 @@ function useContainerNarrow(ref: React.RefObject<HTMLDivElement | null>): boolea
   return narrow;
 }
 
-function TreeStatusStrips({
-  overview,
-  scopeLabelByKey,
-  busy,
-  stoppingKey,
-  onClaimFirstOwner,
-  onStopTurn,
-  onOpenSession,
-  onRefresh,
-}: {
-  overview: WorldOverviewResponse;
-  scopeLabelByKey: Map<string, string>;
-  busy: boolean;
-  stoppingKey: string | null;
-  onClaimFirstOwner?: WorldTreeViewProps["onClaimFirstOwner"];
-  onStopTurn: (scopeKey: string, sessionId?: string) => Promise<void>;
-  onOpenSession?: (sessionId: string) => void;
-  onRefresh: () => Promise<void>;
-}) {
-  return (
-    <>
-      <WorldPendingOwnersBanner
-        pendingOwners={overview.pendingOwners ?? []}
-        busy={busy}
-        onClaimFirstOwner={onClaimFirstOwner}
-        onOpenSession={onOpenSession}
-        onRefresh={onRefresh}
-      />
-      <WorldQuestionsStrip
-        questions={overview.questions ?? []}
-        scopeLabelByKey={scopeLabelByKey}
-        busy={busy}
-        onRefresh={onRefresh}
-      />
-      <WorldWorkerStrip
-        workers={overview.workers ?? []}
-        activeWorkerCount={overview.runtime?.activeWorkerCount}
-        maxConcurrentWorkers={overview.runtime?.maxConcurrentWorkers}
-        queuedDispatchCount={overview.runtime?.queuedDispatchCount}
-        busy={busy}
-        stoppingKey={stoppingKey}
-        onStopTurn={onStopTurn}
-        onOpenSession={onOpenSession}
-      />
-    </>
-  );
-}
-
 function useWorldTreeState(
   overview: WorldOverviewResponse,
   onSelectScopeKey: ((scopeKey: string | null) => void) | undefined,
+  onDeleteDiscoveredScope: ((scopeKey: string) => Promise<void>) | undefined,
   onRefresh: () => Promise<void>,
 ) {
   const [paneWidth, setPaneWidth] = useState(DEFAULT_PANE_WIDTH_PX);
   const [searchQuery, setSearchQuery] = useState("");
+  const [scopeFilter, setScopeFilter] = useState<WorldScopeFilter>("all");
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
   const [expandedBots, setExpandedBots] = useState<Record<string, boolean>>({});
   const [expandedChats, setExpandedChats] = useState<Record<string, boolean>>({});
@@ -166,6 +119,7 @@ function useWorldTreeState(
     overview.bots[0] ? `${overview.bots[0].platform}:${overview.bots[0].botId}` : null,
   );
   const [testingBotKey, setTestingBotKey] = useState<string | null>(null);
+  const [deletingScopeKey, setDeletingScopeKey] = useState<string | null>(null);
   const [localDiagnostics, setLocalDiagnostics] = useState<Record<string, WorldDiagnosticResult>>(
     {},
   );
@@ -199,11 +153,10 @@ function useWorldTreeState(
     () => buildDeliveriesByScope(overview.deliveries ?? []),
     [overview.deliveries],
   );
-  const scopeLabelByKey = useMemo(() => buildScopeLabelMap(overview), [overview]);
   const fullTree = useMemo(() => buildBotTree(overview), [overview]);
   const filteredTree = useMemo(
-    () => filterBotTree(fullTree, searchQuery),
-    [fullTree, searchQuery],
+    () => filterBotTree(fullTree, searchQuery, scopeFilter),
+    [fullTree, searchQuery, scopeFilter],
   );
 
   const handleSelectScope = (scopeKey: string) => {
@@ -216,6 +169,23 @@ function useWorldTreeState(
     setSelectedBotKey(botKey);
     setInspectBotMode(true);
     setMobileShowDetail(true);
+  };
+
+  const handleDeleteDiscoveredScope = async (scopeKey: string) => {
+    setDeletingScopeKey(scopeKey);
+    try {
+      if (onDeleteDiscoveredScope) {
+        await onDeleteDiscoveredScope(scopeKey);
+      } else {
+        await deleteDiscoveredWorldScope(scopeKey);
+        toastSuccess("已清理未绑定空间");
+        await onRefresh();
+      }
+    } catch (err) {
+      toastError(friendlyWorldError(err, "清理未绑定空间失败，请稍后重试。"));
+    } finally {
+      setDeletingScopeKey(null);
+    }
   };
 
   const handleTestBot = async (bot: WorldBotInfo) => {
@@ -261,6 +231,8 @@ function useWorldTreeState(
     setPaneWidth,
     searchQuery,
     setSearchQuery,
+    scopeFilter,
+    setScopeFilter,
     mobileShowDetail,
     setMobileShowDetail,
     expandedBots,
@@ -272,15 +244,16 @@ function useWorldTreeState(
     activeBotKey,
     activeDiagnostic,
     testingBotKey,
+    deletingScopeKey,
     localDiagnostics,
     stoppingKey,
     stopFeedback,
     setStopFeedback,
     deliveriesByScope,
-    scopeLabelByKey,
     filteredTree,
     handleSelectScope,
     handleSelectBot,
+    handleDeleteDiscoveredScope,
     handleTestBot,
     handleStopTurn,
   };
@@ -290,35 +263,24 @@ export function WorldTreeView(props: WorldTreeViewProps) {
   const { overview, currentSessionId, availableSessions, busy, onRefresh, onOpenWizard } = props;
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isNarrow = useContainerNarrow(containerRef);
-  const st = useWorldTreeState(overview, props.onSelectScopeKey, onRefresh);
-
-  const strips = (
-    <TreeStatusStrips
-      overview={overview}
-      scopeLabelByKey={st.scopeLabelByKey}
-      busy={busy}
-      stoppingKey={st.stoppingKey}
-      onClaimFirstOwner={props.onClaimFirstOwner}
-      onStopTurn={st.handleStopTurn}
-      onOpenSession={props.onOpenSession}
-      onRefresh={onRefresh}
-    />
+  const st = useWorldTreeState(
+    overview,
+    props.onSelectScopeKey,
+    props.onDeleteDiscoveredScope,
+    onRefresh,
   );
 
   if (overview.bots.length === 0) {
     return (
-      <div className="space-y-4">
-        {strips}
-        <EmptyState
-          title="还没有接入任何机器人"
-          description="添加 QQ、微信、飞书、Telegram、Discord 或 GitHub 机器人后，空间会自动出现在这里。"
-          action={
-            <Button variant="primary" size="sm" onClick={() => onOpenWizard()}>
-              + 添加第一个机器人
-            </Button>
-          }
-        />
-      </div>
+      <EmptyState
+        title="还没有接入任何机器人"
+        description="添加 QQ、微信、飞书、Telegram、Discord 或 GitHub 机器人后，空间会自动出现在这里。"
+        action={
+          <Button variant="primary" size="sm" onClick={() => onOpenWizard()}>
+            + 添加第一个机器人
+          </Button>
+        }
+      />
     );
   }
 
@@ -327,11 +289,17 @@ export function WorldTreeView(props: WorldTreeViewProps) {
       <WorldTreeToolbar
         query={st.searchQuery}
         onQueryChange={st.setSearchQuery}
+        scopeFilter={st.scopeFilter}
+        onScopeFilterChange={st.setScopeFilter}
         onOpenWizard={onOpenWizard}
       />
       <div className="min-h-0 flex-1 overflow-y-auto">
         {st.filteredTree.length === 0 ? (
-          <div className="p-4 text-center text-xs text-fg-muted">没有匹配的空间</div>
+          <div className="p-4 text-center text-xs text-fg-muted">
+            {st.scopeFilter === "bound" && !st.searchQuery.trim()
+              ? "暂无已绑定空间"
+              : "没有匹配的空间"}
+          </div>
         ) : (
           <BotTreeSection
             tree={st.filteredTree}
@@ -342,6 +310,7 @@ export function WorldTreeView(props: WorldTreeViewProps) {
             deliveriesByScope={st.deliveriesByScope}
             selectedScopeKey={st.selectedScope?.scopeKey ?? null}
             selectedBotKey={st.activeBotKey}
+            deletingScopeKey={st.deletingScopeKey}
             onToggleBot={(bKey, nextOpen) =>
               st.setExpandedBots((p) => ({ ...p, [bKey]: nextOpen }))
             }
@@ -350,6 +319,7 @@ export function WorldTreeView(props: WorldTreeViewProps) {
               st.setExpandedChats((p) => ({ ...p, [chatKey]: nextOpen }))
             }
             onSelectScope={st.handleSelectScope}
+            onDeleteDiscoveredScope={st.handleDeleteDiscoveredScope}
           />
         )}
       </div>
@@ -414,17 +384,13 @@ export function WorldTreeView(props: WorldTreeViewProps) {
   );
 
   return (
-    <div ref={containerRef} className="flex min-h-0 flex-1 flex-col gap-3">
-      {strips}
+    <div ref={containerRef} className="flex min-h-0 flex-1 flex-col">
       {isNarrow ? (
-        <div className="min-h-[380px] flex-1 border-t border-line">
+        <div className="flex min-h-[380px] flex-1 flex-col border-t border-line">
           {st.mobileShowDetail && detailContent ? detailColumn : treeColumn}
         </div>
       ) : (
-        <div
-          style={{ height: "clamp(360px, 56vh, 560px)" }}
-          className="flex min-h-0 w-full overflow-hidden border-t border-line"
-        >
+        <div className="flex min-h-[380px] flex-1 w-full overflow-hidden border-t border-line">
           <SplitPane
             size={st.paneWidth}
             min={220}

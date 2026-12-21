@@ -1,11 +1,12 @@
 /**
  * Rules View ("规则"):
- * - Top `RuledSection("机器人默认规则")`: per-bot defaults via `AccountRulesSection`.
- * - Bottom `RuledSection("空间绑定规则")`: crisp Penguin `Table` with edit modal & confirm delete.
+ * - Top `RuledSection("空间绑定规则")`: crisp 5-column `table-fixed` Penguin `Table`.
+ * - Bottom default-closed `CollapsibleSection("机器人默认规则")`: per-bot defaults via `AccountRulesSection`.
  */
 import { useMemo, useState } from "react";
 import {
   Button,
+  CollapsibleSection,
   ConfirmModal,
   Dot,
   EmptyState,
@@ -143,7 +144,7 @@ function BindingsRulesTable({
                 </div>
               </TableCell>
               <TableCell align="right">
-                <div className="inline-flex items-center justify-end gap-1.5">
+                <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
                   <TextAction onClick={() => onEdit(b.name)}>编辑</TextAction>
                   <Switch
                     checked={b.enabled}
@@ -203,15 +204,6 @@ export function WorldBindingsView({
 
   return (
     <div className="space-y-6">
-      <AccountRulesSection
-        accounts={overview.accounts}
-        agents={agents}
-        defaultAgentId={defaultAgentId}
-        busy={busy}
-        onCreateAccount={onCreateAccount}
-        onDeleteAccount={onDeleteAccount}
-      />
-
       <RuledSection
         title="空间绑定规则"
         count={visibleBindings.length}
@@ -248,6 +240,24 @@ export function WorldBindingsView({
           />
         )}
       </RuledSection>
+
+      <CollapsibleSection
+        title="机器人默认规则"
+        meta={`${overview.accounts.length} 个账号`}
+        defaultOpen={false}
+      >
+        <div className="p-3">
+          <AccountRulesSection
+            accounts={overview.accounts}
+            agents={agents}
+            defaultAgentId={defaultAgentId}
+            busy={busy}
+            embedded
+            onCreateAccount={onCreateAccount}
+            onDeleteAccount={onDeleteAccount}
+          />
+        </div>
+      </CollapsibleSection>
 
       {addingScope && (
         <BindingEditorModal

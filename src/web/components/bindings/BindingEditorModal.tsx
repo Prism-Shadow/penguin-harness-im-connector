@@ -4,23 +4,11 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import {
-  Button,
-  Field,
-  Input,
-  KeyValue,
-  KeyValueRow,
-  Modal,
-  Notice,
-  PrefRow,
-  Select,
-  SettingsGroup,
-  TextAction,
+  Button, CollapsibleSection, Field, Input, KeyValue, KeyValueRow,
+  Modal, Notice, PrefRow, Select, SettingsGroup, TextAction,
 } from "@prismshadow/penguin-ui";
 import type {
-  WorldBindingRecord,
-  WorldChatKind,
-  WorldOverviewResponse,
-  WorldPlatform,
+  WorldBindingRecord, WorldChatKind, WorldOverviewResponse, WorldPlatform,
 } from "../../../shared/vocabulary.js";
 import type { CreateWorldBindingPayload, PatchWorldBindingPayload } from "../../api";
 import {
@@ -204,34 +192,22 @@ function EditBindingBody({
         onPatchBinding={onPatchBinding}
       />
 
-      <KeyValue size="xs" className="border-t border-line-muted pt-3">
-        <KeyValueRow label="规则名" mono>{b.name}</KeyValueRow>
-        <KeyValueRow label="空间键" mono>{b.scopeKey}</KeyValueRow>
-        <KeyValueRow label="会话 ID" mono>{b.sessionId}</KeyValueRow>
-        {b.inboundFilter && <KeyValueRow label="入站脚本" mono>{b.inboundFilter}</KeyValueRow>}
-        {b.outboundFilter && <KeyValueRow label="出站脚本" mono>{b.outboundFilter}</KeyValueRow>}
-      </KeyValue>
+      <CollapsibleSection title="技术标识" defaultOpen={false}>
+        <div className="p-3">
+          <KeyValue size="xs">
+            <KeyValueRow label="规则名" mono>{b.name}</KeyValueRow>
+            <KeyValueRow label="空间键" mono>{b.scopeKey}</KeyValueRow>
+            <KeyValueRow label="会话 ID" mono>{b.sessionId}</KeyValueRow>
+            {b.inboundFilter && <KeyValueRow label="入站脚本" mono>{b.inboundFilter}</KeyValueRow>}
+            {b.outboundFilter && <KeyValueRow label="出站脚本" mono>{b.outboundFilter}</KeyValueRow>}
+          </KeyValue>
+        </div>
+      </CollapsibleSection>
     </div>
   );
 }
 
-function CreateBindingFormFields({
-  pickableScopes,
-  selectedKey,
-  platform,
-  chatKind,
-  botId,
-  chatLabel,
-  chatId,
-  topicLabel,
-  onSelectPickable,
-  onChangePlatform,
-  onChangeChatKind,
-  onChangeBotId,
-  onChangeChatLabel,
-  onChangeChatId,
-  onChangeTopicLabel,
-}: {
+interface CreateBindingFormFieldsProps {
   pickableScopes: readonly PickableScopeItem[];
   selectedKey: string;
   platform: WorldPlatform;
@@ -247,12 +223,18 @@ function CreateBindingFormFields({
   onChangeChatLabel: (next: string) => void;
   onChangeChatId: (next: string) => void;
   onChangeTopicLabel: (next: string) => void;
-}) {
+}
+
+function CreateBindingFormFields(props: CreateBindingFormFieldsProps) {
+  const { pickableScopes, selectedKey, platform, chatKind, botId, chatLabel, chatId, topicLabel } = props;
+  const [manualOpen, setManualOpen] = useState(selectedKey === "");
+  useEffect(() => setManualOpen(selectedKey === ""), [selectedKey]);
+
   return (
     <div className="space-y-3">
       {pickableScopes.length > 0 && (
         <Field label="从已发现空间选择">
-          <Select size="sm" aria-label="从已发现空间选择" value={selectedKey} onChange={(e) => onSelectPickable(e.target.value)}>
+          <Select size="sm" aria-label="从已发现空间选择" value={selectedKey} onChange={(e) => props.onSelectPickable(e.target.value)}>
             <option value="">手动填写</option>
             {pickableScopes.map((s) => {
               const shortId = extractChatIdFromScopeKey(s.scopeKey);
@@ -271,40 +253,45 @@ function CreateBindingFormFields({
 
       <div className="grid grid-cols-2 gap-3">
         <Field label="平台">
-          <Select size="sm" aria-label="平台" value={platform} onChange={(e) => onChangePlatform(e.target.value as WorldPlatform)}>
-            <option value="qq">QQ</option>
-            <option value="feishu">飞书</option>
-            <option value="telegram">Telegram</option>
-            <option value="discord">Discord</option>
-            <option value="wechat">微信</option>
-            <option value="github">GitHub</option>
+          <Select size="sm" aria-label="平台" value={platform} onChange={(e) => props.onChangePlatform(e.target.value as WorldPlatform)}>
+            {(Object.entries(BINDING_PLATFORM_LABELS) as [WorldPlatform, string][]).map(([val, label]) => (
+              <option key={val} value={val}>{label}</option>
+            ))}
           </Select>
         </Field>
         <Field label="类型">
-          <Select size="sm" aria-label="类型" value={chatKind} onChange={(e) => onChangeChatKind(e.target.value as WorldChatKind)}>
+          <Select size="sm" aria-label="类型" value={chatKind} onChange={(e) => props.onChangeChatKind(e.target.value as WorldChatKind)}>
             <option value="group">群聊 / 频道</option>
             <option value="private">私聊</option>
           </Select>
         </Field>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Field label="机器人 ID">
-          <Input size="sm" value={botId} onChange={(e) => onChangeBotId(e.target.value)} placeholder="App ID / Bot ID" />
-        </Field>
-        <Field label="显示名称" required>
-          <Input size="sm" value={chatLabel} onChange={(e) => onChangeChatLabel(e.target.value)} placeholder="例如：研发群" />
-        </Field>
-      </div>
+      <Field label="显示名称" required>
+        <Input size="sm" value={chatLabel} onChange={(e) => props.onChangeChatLabel(e.target.value)} placeholder="例如：研发群" />
+      </Field>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Field label="真实空间 ID">
-          <Input size="sm" value={chatId} onChange={(e) => onChangeChatId(e.target.value)} placeholder={PLATFORM_CHAT_ID_PLACEHOLDERS[platform]} />
-        </Field>
-        <Field label="话题 / 子线程">
-          <Input size="sm" value={topicLabel} onChange={(e) => onChangeTopicLabel(e.target.value)} placeholder="可选" />
-        </Field>
-      </div>
+      <CollapsibleSection
+        title="手动填写标识"
+        meta={selectedKey !== "" ? "已自动填充" : undefined}
+        defaultOpen={false}
+        open={manualOpen}
+        onOpenChange={setManualOpen}
+      >
+        <div className="space-y-3 p-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="机器人 ID">
+              <Input size="sm" value={botId} onChange={(e) => props.onChangeBotId(e.target.value)} placeholder="App ID / Bot ID" />
+            </Field>
+            <Field label="真实空间 ID">
+              <Input size="sm" value={chatId} onChange={(e) => props.onChangeChatId(e.target.value)} placeholder={PLATFORM_CHAT_ID_PLACEHOLDERS[platform]} />
+            </Field>
+          </div>
+          <Field label="话题 / 子线程">
+            <Input size="sm" value={topicLabel} onChange={(e) => props.onChangeTopicLabel(e.target.value)} placeholder="可选" />
+          </Field>
+        </div>
+      </CollapsibleSection>
     </div>
   );
 }

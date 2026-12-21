@@ -153,6 +153,16 @@ function ScopeInstantActionsSection({
       title="即刻操作"
       level={2}
       info="无需绑定对话，直接对该空间执行主动动作（主动发消息、查历史、转群接力或停止当前轮），不受被动过滤脚本拦截。"
+      actions={
+        isBound ? (
+          <TextAction
+            disabled={busy || relay.relayBusy}
+            onClick={() => relay.setRelayOpen((v) => !v)}
+          >
+            {relay.relayOpen ? "收起接力" : "转群接力"}
+          </TextAction>
+        ) : undefined
+      }
     >
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="secondary" size="sm" disabled={busy} onClick={onOpenSendDrawer}>
@@ -162,18 +172,6 @@ function ScopeInstantActionsSection({
         {props.onOpenHistoryDrawer && (
           <Button variant="secondary" size="sm" onClick={props.onOpenHistoryDrawer}>
             {historyCount > 0 ? `看历史 (${historyCount})` : "看历史"}
-          </Button>
-        )}
-
-        {isBound && (
-          <Button
-            variant={relay.relayOpen ? "primary" : "secondary"}
-            size="sm"
-            aria-expanded={relay.relayOpen}
-            disabled={busy || relay.relayBusy}
-            onClick={() => relay.setRelayOpen((v) => !v)}
-          >
-            转群接力
           </Button>
         )}
 

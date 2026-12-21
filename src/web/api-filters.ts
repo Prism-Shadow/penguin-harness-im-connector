@@ -8,6 +8,10 @@ import type {
   WorldFilterRevisionStatus,
   WorldFilterSourceRecord,
   WorldFilterTestResult,
+  WorldHookFilterDirection,
+  WorldHookFilterOnError,
+  WorldHookFilterRule,
+  WorldInboundFilterKind,
 } from "../shared/vocabulary.js";
 
 export type {
@@ -16,6 +20,48 @@ export type {
   WorldFilterSourceRecord,
   WorldFilterTestResult,
 };
+
+/** Payload for creating or updating a passive hook filter rule (with optional local script scaffolding). */
+export interface UpsertWorldFilterInput {
+  name: string;
+  scopeKey: string;
+  direction?: WorldHookFilterDirection;
+  bindingName?: string;
+  kind?: WorldInboundFilterKind;
+  config?: Record<string, unknown>;
+  onError?: WorldHookFilterOnError;
+  enabled?: boolean;
+  scaffold?: boolean;
+}
+
+/** Response envelope returned by `POST /api/world/filters`. */
+export interface UpsertWorldFilterResponse {
+  ok?: boolean;
+  filter: WorldHookFilterRule;
+  filters?: WorldHookFilterRule[];
+  scriptPath?: string;
+}
+
+/** Creates or updates a passive inbound/outbound hook filter rule. */
+export function upsertWorldFilter(
+  input: UpsertWorldFilterInput,
+): Promise<UpsertWorldFilterResponse> {
+  return apiFetch<UpsertWorldFilterResponse>("/api/world/filters", {
+    method: "POST",
+    body: {
+      name: input.name,
+      scopeKey: input.scopeKey,
+      ...(input.direction !== undefined ? { direction: input.direction } : {}),
+      ...(input.bindingName ? { bindingName: input.bindingName } : {}),
+      ...(input.kind !== undefined ? { kind: input.kind } : {}),
+      ...(input.config !== undefined ? { config: input.config } : {}),
+      ...(input.onError !== undefined ? { onError: input.onError } : {}),
+      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+      ...(input.scaffold !== undefined ? { scaffold: input.scaffold } : {}),
+    },
+    server: null,
+  });
+}
 
 /** Request body for dry-running a persisted filter rule without side effects. */
 export interface TestWorldFilterPayload {

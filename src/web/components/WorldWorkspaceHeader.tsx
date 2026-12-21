@@ -1,22 +1,21 @@
 /**
  * Minimal top header strip for `WorldWorkspacePanel`:
- * Renders Penguin `Tabs` navigation, factual runtime status `Dot`, approval / connect triggers,
- * and expandable activity & CLI drawers with zero slogans or card nesting.
+ * Left: 4 Penguin `Tabs` (`空间`, `规则`, `脚本`, `链路`).
+ * Right: factual runtime status `Dot`, unified `待处理` inbox trigger, primary `+ 接入`,
+ * and a quiet `···` menu holding the developer `CLI 命令` right-side Drawer.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Button,
   CopyButton,
   Count,
   Dot,
-  EmptyState,
+  Drawer,
   ListRow,
   RuledSection,
   Tabs,
-  TextAction,
 } from "@prismshadow/penguin-ui";
 import type {
-  WorldActivityEntry,
   WorldOverviewResponse,
   WorldRuntimeStatus,
   WorldScopeNode,
@@ -25,19 +24,10 @@ import type { WorldSubView } from "../hooks/use-world-workspace";
 
 const SUB_VIEW_TABS: ReadonlyArray<{ key: WorldSubView; label: string }> = [
   { key: "tree", label: "空间" },
+  { key: "bindings", label: "规则" },
   { key: "scripts", label: "脚本" },
   { key: "explain", label: "链路" },
-  { key: "bindings", label: "规则" },
 ];
-
-const ACTIVITY_DOT_TONE: Readonly<
-  Record<WorldActivityEntry["status"], "success" | "info" | "attention" | "danger">
-> = {
-  ok: "success",
-  info: "info",
-  warning: "attention",
-  error: "danger",
-};
 
 interface CliCommandEntry {
   id: string;
@@ -168,38 +158,17 @@ function buildWorkspaceCliCommands(
   ];
 }
 
-/** Expandable live activity drawer built with borderless `ListRow`s. */
-function HeaderActivityDrawer({ recentActivity }: { recentActivity: readonly WorldActivityEntry[] }) {
-  return (
-    <RuledSection title="最近动态" count={recentActivity.length} level={3} className="pt-2">
-      {recentActivity.length === 0 ? (
-        <EmptyState dashed title="暂无运行动态" />
-      ) : (
-        <div className="max-h-52 overflow-y-auto">
-          {recentActivity.slice(0, 15).map((entry) => (
-            <ListRow
-              key={entry.id}
-              leading={<Dot tone={ACTIVITY_DOT_TONE[entry.status] ?? "neutral"} size="xs" />}
-              title={entry.summary}
-              description={entry.detail}
-              meta={[entry.chatLabel, new Date(entry.at).toLocaleTimeString()]
-                .filter(Boolean)
-                .join(" · ")}
-            />
-          ))}
-        </div>
-      )}
-    </RuledSection>
-  );
-}
-
-/** Expandable protocol summary and copyable CLI commands drawer. */
+/** Copyable protocol summary and developer CLI commands rendered inside a right-side `Drawer`. */
 function HeaderCliDrawer({
+  open,
   runtime,
   cliCommands,
+  onClose,
 }: {
+  open: boolean;
   runtime?: WorldRuntimeStatus;
   cliCommands: readonly CliCommandEntry[];
+  onClose: () => void;
 }) {
   const allCommandsText = cliCommands.map((item) => item.cmd).join("\n");
   const runtimeFacts = [
@@ -209,29 +178,32 @@ function HeaderCliDrawer({
   ].join(" · ");
 
   return (
-    <RuledSection
-      title="CLI 命令"
-      count={cliCommands.length}
-      level={3}
-      info="本机开发与排障用命令，点击右侧图标可直接复制。"
-      actions={
-        <div className="flex items-center gap-2 text-xs text-fg-muted">
-          <span>{runtimeFacts}</span>
-          <CopyButton text={allCommandsText} label="复制全部命令" size="sm" />
-        </div>
-      }
-      className="pt-2"
-    >
-      <div className="max-h-56 overflow-y-auto">
-        {cliCommands.map((item) => (
-          <ListRow
-            key={item.id}
-            title={<code className="font-mono text-xs">{item.cmd}</code>}
-            trailing={<CopyButton text={item.cmd} label={`复制 ${item.id}`} size="sm" />}
-          />
-        ))}
+    <Drawer open={open} side="right" title="CLI 命令" widthClass="max-w-lg" onClose={onClose}>
+      <div className="p-4">
+        <RuledSection
+          title="常用开发命令"
+          count={cliCommands.length}
+          level={3}
+          info="本机开发与排障用命令，点击右侧图标可直接复制。"
+          actions={
+            <div className="flex items-center gap-2 text-xs text-fg-muted">
+              <span>{runtimeFacts}</span>
+              <CopyButton text={allCommandsText} label="复制全部命令" size="sm" />
+            </div>
+          }
+        >
+          <div>
+            {cliCommands.map((item) => (
+              <ListRow
+                key={item.id}
+                title={<code className="font-mono text-xs">{item.cmd}</code>}
+                trailing={<CopyButton text={item.cmd} label={`复制 ${item.id}`} size="sm" />}
+              />
+            ))}
+          </div>
+        </RuledSection>
       </div>
-    </RuledSection>
+    </Drawer>
   );
 }
 
@@ -240,38 +212,52 @@ export interface WorldWorkspaceHeaderProps {
   overview: WorldOverviewResponse | null;
   selectedScopeKey: string | null;
   subView: WorldSubView;
-  pendingApprovalCount: number;
+  inboxPendingCount: number;
   onChangeSubView: (next: WorldSubView) => void;
-  onOpenApprovals: () => void;
+  onOpenInbox: () => void;
   onOpenWizard: () => void;
 }
 
 /**
- * Renders the single-line top navigation & status header strip plus expandable
- * activity and CLI drawers for `WorldWorkspacePanel`.
+ * Renders the focused top navigation & status header strip plus quiet overflow CLI drawer
+ * for `WorldWorkspacePanel`.
  */
 export function WorldWorkspaceHeader({
   overview,
   selectedScopeKey,
   subView,
-  pendingApprovalCount,
+  inboxPendingCount,
   onChangeSubView,
-  onOpenApprovals,
+  onOpenInbox,
   onOpenWizard,
 }: WorldWorkspaceHeaderProps) {
-  const [drawer, setDrawer] = useState<"none" | "activity" | "cli">("none");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [cliOpen, setCliOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
 
-  const recentActivity = overview?.recentActivity ?? [];
-  const runtime = overview?.runtime;
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+
   const status = resolveRuntimeSummary(overview);
   const cliCommands = buildWorkspaceCliCommands(overview, selectedScopeKey);
 
-  const toggleDrawer = (target: "activity" | "cli") => {
-    setDrawer((cur) => (cur === target ? "none" : target));
-  };
-
   return (
-    <header className="space-y-2">
+    <header className="shrink-0">
       <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-2 border-b border-line">
         <div className="-mb-px min-w-0">
           <Tabs<WorldSubView> items={SUB_VIEW_TABS} active={subView} onChange={onChangeSubView} />
@@ -283,30 +269,54 @@ export function WorldWorkspaceHeader({
             <span>{status.label}</span>
           </span>
 
-          <TextAction
-            className="text-xs text-fg-muted"
-            onClick={() => toggleDrawer("activity")}
-          >
-            {drawer === "activity" ? "收起动态" : `动态 ${recentActivity.length}`}
-          </TextAction>
-
-          <TextAction className="text-xs text-fg-muted" onClick={() => toggleDrawer("cli")}>
-            {drawer === "cli" ? "收起 CLI" : "CLI"}
-          </TextAction>
-
-          <Button variant="secondary" size="sm" onClick={onOpenApprovals}>
-            审批
-            {pendingApprovalCount > 0 && <Count n={pendingApprovalCount} />}
+          <Button variant="secondary" size="sm" onClick={onOpenInbox}>
+            待处理
+            {inboxPendingCount > 0 && <Count n={inboxPendingCount} />}
           </Button>
 
           <Button variant="primary" size="sm" onClick={onOpenWizard}>
             + 接入
           </Button>
+
+          <div ref={menuRef} className="relative">
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label="更多操作"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((prev) => !prev)}
+            >
+              ···
+            </Button>
+            {menuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full z-20 mt-1 min-w-[128px] rounded-control border border-line bg-surface p-1 shadow-md"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="flex w-full items-center rounded-sm px-2.5 py-1.5 text-left text-xs text-fg hover:bg-surface-muted"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setCliOpen(true);
+                  }}
+                >
+                  CLI 命令
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {drawer === "activity" && <HeaderActivityDrawer recentActivity={recentActivity} />}
-      {drawer === "cli" && <HeaderCliDrawer runtime={runtime} cliCommands={cliCommands} />}
+      <HeaderCliDrawer
+        open={cliOpen}
+        runtime={overview?.runtime}
+        cliCommands={cliCommands}
+        onClose={() => setCliOpen(false)}
+      />
     </header>
   );
 }

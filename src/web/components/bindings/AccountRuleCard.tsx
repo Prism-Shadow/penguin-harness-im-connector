@@ -5,32 +5,14 @@
  */
 import { useState } from "react";
 import {
-  Button,
-  ChoiceGroup,
-  ConfirmModal,
-  Dot,
-  EmptyState,
-  Field,
-  Input,
-  ListRow,
-  PrefRow,
-  RuledSection,
-  Select,
-  SettingsGroup,
-  TextAction,
-  ToggleRow,
-  toastError,
-  toastSuccess,
+  Button, ChoiceGroup, ConfirmModal, Dot, EmptyState, Field, InfoPopover,
+  Input, ListRow, PrefRow, RuledSection, Select, SettingsGroup, TextAction,
+  ToggleRow, toastError, toastSuccess,
 } from "@prismshadow/penguin-ui";
 import type {
-  WorldAccountRecord,
-  WorldBackMode,
-  WorldGroupJoinPolicy,
-  WorldOfflineCatchUpMode,
-  WorldOnMode,
-  WorldPlatform,
-  WorldSessionGranularity,
-  WorldTurnProgressMode,
+  WorldAccountRecord, WorldBackMode, WorldGroupJoinPolicy,
+  WorldOfflineCatchUpMode, WorldOnMode, WorldPlatform,
+  WorldSessionGranularity, WorldTurnProgressMode,
 } from "../../../shared/vocabulary.js";
 import { updateWorldAccountSecurity, type CreateWorldAccountPayload } from "../../api";
 import { friendlyWorldError } from "../../api-meta";
@@ -82,6 +64,8 @@ export interface AccountRulesSectionProps {
   agents: ReadonlyArray<{ agentId: string; name?: string | null }>;
   defaultAgentId: string;
   busy: boolean;
+  /** When true, omits the outer `RuledSection` wrapper (used inside `CollapsibleSection`). */
+  embedded?: boolean;
   onCreateAccount: (payload: CreateWorldAccountPayload) => Promise<void>;
   onDeleteAccount: (name: string) => Promise<void>;
 }
@@ -164,12 +148,9 @@ function NewAccountRuleForm({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label="平台">
           <Select size="sm" aria-label="平台" value={platform} onChange={(e) => setPlatform(e.target.value as WorldPlatform)}>
-            <option value="qq">QQ</option>
-            <option value="feishu">飞书</option>
-            <option value="telegram">Telegram</option>
-            <option value="discord">Discord</option>
-            <option value="wechat">微信</option>
-            <option value="github">GitHub</option>
+            {(Object.entries(BINDING_PLATFORM_LABELS) as [WorldPlatform, string][]).map(([val, label]) => (
+              <option key={val} value={val}>{label}</option>
+            ))}
           </Select>
         </Field>
         <Field label="AI 助手" required>
@@ -350,6 +331,7 @@ export function AccountRulesSection({
   agents,
   defaultAgentId,
   busy,
+  embedded = false,
   onCreateAccount,
   onDeleteAccount,
 }: AccountRulesSectionProps) {
@@ -378,17 +360,21 @@ export function AccountRulesSection({
     });
   };
 
-  return (
-    <RuledSection
-      title="机器人默认规则"
-      count={accounts.length}
-      info="每个机器人账号的默认会话隔离、触发、发回、进度反馈与离线重连策略；可被下方空间规则覆盖。"
-      actions={
-        <Button variant="secondary" size="sm" onClick={() => setAddingAccount((v) => !v)}>
-          {addingAccount ? "收起" : "+ 添加默认规则"}
-        </Button>
-      }
-    >
+  const infoText = "每个机器人账号的默认会话隔离、触发、发回、进度反馈与离线重连策略；可被上方空间规则覆盖。";
+  const addButton = (
+    <Button variant="secondary" size="sm" onClick={() => setAddingAccount((v) => !v)}>
+      {addingAccount ? "收起" : "+ 添加默认规则"}
+    </Button>
+  );
+
+  const body = (
+    <>
+      {embedded && (
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <InfoPopover label="机器人默认规则说明">{infoText}</InfoPopover>
+          {addButton}
+        </div>
+      )}
       {addingAccount && (
         <NewAccountRuleForm
           agents={agents}
@@ -398,7 +384,6 @@ export function AccountRulesSection({
           onCancel={() => setAddingAccount(false)}
         />
       )}
-
       {accounts.length === 0 ? (
         <EmptyState title="暂无机器人默认规则" description="添加机器人后会自动生成默认规则。" />
       ) : (
@@ -414,7 +399,6 @@ export function AccountRulesSection({
           ))}
         </div>
       )}
-
       <ConfirmModal
         open={pendingDelete !== null}
         title="确认删除机器人规则"
@@ -432,6 +416,13 @@ export function AccountRulesSection({
       >
         <p className="text-sm text-fg">确定删除机器人默认规则「{pendingDelete?.botLabel}」？</p>
       </ConfirmModal>
+    </>
+  );
+
+  if (embedded) return body;
+  return (
+    <RuledSection title="机器人默认规则" count={accounts.length} info={infoText} actions={addButton}>
+      {body}
     </RuledSection>
   );
 }

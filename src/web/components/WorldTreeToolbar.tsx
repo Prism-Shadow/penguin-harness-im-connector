@@ -1,7 +1,7 @@
 /**
  * Pure tree-derivation helpers and minimal left-pane search toolbar for `WorldTreeView`.
  */
-import { Button, SearchInput } from "@prismshadow/penguin-ui";
+import { Button, ChoiceGroup, SearchInput } from "@prismshadow/penguin-ui";
 import type {
   WorldBotInfo,
   WorldDeliveryRecord,
@@ -77,34 +77,56 @@ export function buildBotTree(
   });
 }
 
-/** Filters the bot tree by a case-insensitive search term across bot, chat, topic, or scopeKey. */
+export type WorldScopeFilter = "all" | "bound";
+
+const SCOPE_FILTER_OPTIONS = [
+  { value: "all", label: "全部" },
+  { value: "bound", label: "已绑定" },
+] as const;
+
+function isBoundScope(scope: WorldScopeNode): boolean {
+  return !scope.discovered && scope.boundSessionIds.length > 0;
+}
+
+/** Filters the bot tree by scope filter (`all` | `bound`) and case-insensitive search term. */
 export function filterBotTree(
   tree: ReadonlyArray<{ bot: WorldBotInfo; chats: BotTreeChatGroup[] }>,
   rawQuery: string,
+  scopeFilter: WorldScopeFilter = "all",
 ): Array<{ bot: WorldBotInfo; chats: BotTreeChatGroup[] }> {
   const q = rawQuery.trim().toLowerCase();
-  if (!q) return [...tree];
+  if (scopeFilter === "all" && !q) return [...tree];
   const matched: Array<{ bot: WorldBotInfo; chats: BotTreeChatGroup[] }> = [];
   for (const entry of tree) {
+    const scopedChats =
+      scopeFilter === "bound"
+        ? entry.chats
+            .map((chat) => ({ ...chat, scopes: chat.scopes.filter(isBoundScope) }))
+            .filter((chat) => chat.scopes.length > 0)
+        : entry.chats;
+    if (scopeFilter === "bound" && scopedChats.length === 0) continue;
+    if (!q) {
+      matched.push({ bot: entry.bot, chats: scopedChats });
+      continue;
+    }
     const botMatches =
       entry.bot.label.toLowerCase().includes(q) ||
       entry.bot.platformLabel.toLowerCase().includes(q);
     if (botMatches) {
-      matched.push(entry);
+      matched.push({ bot: entry.bot, chats: scopedChats });
       continue;
     }
-    const filteredChats: BotTreeChatGroup[] = [];
-    for (const chat of entry.chats) {
-      const scopes = chat.scopes.filter(
-        (s) =>
-          s.chatLabel.toLowerCase().includes(q) ||
-          (s.topicLabel?.toLowerCase().includes(q) ?? false) ||
-          s.scopeKey.toLowerCase().includes(q),
-      );
-      if (scopes.length > 0) {
-        filteredChats.push({ ...chat, scopes });
-      }
-    }
+    const filteredChats = scopedChats
+      .map((chat) => ({
+        ...chat,
+        scopes: chat.scopes.filter(
+          (s) =>
+            s.chatLabel.toLowerCase().includes(q) ||
+            (s.topicLabel?.toLowerCase().includes(q) ?? false) ||
+            s.scopeKey.toLowerCase().includes(q),
+        ),
+      }))
+      .filter((chat) => chat.scopes.length > 0);
     if (filteredChats.length > 0) {
       matched.push({ bot: entry.bot, chats: filteredChats });
     }
@@ -133,33 +155,48 @@ export function resolveActiveBot(
 export interface WorldTreeToolbarProps {
   query?: string;
   onQueryChange?: (next: string) => void;
+  scopeFilter?: WorldScopeFilter;
+  onScopeFilterChange?: (next: WorldScopeFilter) => void;
   onOpenWizard: (preset?: {
     platform?: WorldPlatform;
     granularity?: WorldSessionGranularity;
   }) => void;
 }
 
-/** Minimal search & add-bot header bar for the left space tree column. */
+/** Minimal search, scope filter & add-bot header bar for the left space tree column. */
 export function WorldTreeToolbar({
   query = "",
   onQueryChange,
+  scopeFilter = "all",
+  onScopeFilterChange,
   onOpenWizard,
 }: WorldTreeToolbarProps) {
   return (
-    <div className="flex items-center gap-1.5 border-b border-line p-2">
-      <SearchInput
-        variant="panel"
+    <div className="space-y-1.5 border-b border-line p-2">
+      <div className="flex items-center gap-1.5">
+        <SearchInput
+          variant="panel"
+          size="sm"
+          icon
+          value={query}
+          onChange={(next) => onQueryChange?.(next)}
+          placeholder="搜索群聊、私聊或仓库…"
+          aria-label="搜索空间"
+          className="min-w-0 flex-1"
+        />
+        <Button variant="secondary" size="sm" onClick={() => onOpenWizard()}>
+          + 添加
+        </Button>
+      </div>
+      <ChoiceGroup
+        shape="chip"
         size="sm"
-        icon
-        value={query}
-        onChange={(next) => onQueryChange?.(next)}
-        placeholder="搜索群聊、私聊或仓库…"
-        aria-label="搜索空间"
-        className="min-w-0 flex-1"
+        aria-label="空间筛选"
+        value={scopeFilter}
+        options={SCOPE_FILTER_OPTIONS}
+        onChange={(v) => onScopeFilterChange?.(v as WorldScopeFilter)}
+        className="flex-nowrap gap-1.5"
       />
-      <Button variant="secondary" size="sm" onClick={() => onOpenWizard()}>
-        + 添加
-      </Button>
     </div>
   );
 }

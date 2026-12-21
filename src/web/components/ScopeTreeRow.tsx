@@ -19,7 +19,9 @@ export interface ScopeTreeRowProps {
   latestDelivery?: WorldDeliveryRecord;
   selected: boolean;
   nestedTopic?: boolean;
+  deleting?: boolean;
   onSelect: () => void;
+  onDeleteDiscovered?: (scopeKey: string) => void | Promise<void>;
 }
 
 function resolveScopeRowState(
@@ -61,25 +63,56 @@ export function ScopeTreeRow({
   bindingOn,
   selected,
   nestedTopic = false,
+  deleting = false,
   onSelect,
+  onDeleteDiscovered,
 }: ScopeTreeRowProps) {
   const passThrough = Boolean(scope.isPassThrough || isPassThrough);
   const state = resolveScopeRowState(scope, passThrough, bindingOn);
   const title = resolveScopeRowTitle(scope, nestedTopic);
+  const canDismiss = Boolean(
+    scope.discovered && scope.boundSessionIds.length === 0 && onDeleteDiscovered,
+  );
 
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      aria-current={selected ? "true" : undefined}
-      title={title}
-      className={`flex w-full items-center gap-2 rounded-md py-1.5 text-left transition-colors duration-150 ${
-        nestedTopic ? "pl-6 pr-2" : "pl-3 pr-2"
-      } ${selected ? "bg-surface-muted font-medium text-fg" : "text-fg hover:bg-surface-muted/60"}`}
-    >
-      <Dot tone={state.tone} />
-      <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
-      <span className="shrink-0 whitespace-nowrap text-xs text-fg-muted">{state.word}</span>
-    </button>
+    <div className="group relative flex w-full items-center">
+      <button
+        type="button"
+        onClick={onSelect}
+        aria-current={selected ? "true" : undefined}
+        title={title}
+        className={`flex w-full items-center gap-2 rounded-md py-1.5 text-left transition-colors duration-150 ${
+          nestedTopic ? "pl-6 pr-2" : "pl-3 pr-2"
+        } ${selected ? "bg-surface-muted font-medium text-fg" : "text-fg hover:bg-surface-muted/60"}`}
+      >
+        <Dot tone={state.tone} />
+        <span className="min-w-0 flex-1 truncate text-sm">{title}</span>
+        <span
+          className={`shrink-0 whitespace-nowrap text-xs text-fg-muted ${
+            canDismiss
+              ? "transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0"
+              : ""
+          }`}
+        >
+          {state.word}
+        </span>
+      </button>
+
+      {canDismiss && (
+        <button
+          type="button"
+          aria-label="清理未绑定空间"
+          title="清理未绑定空间"
+          disabled={deleting}
+          onClick={(e) => {
+            e.stopPropagation();
+            void onDeleteDiscovered?.(scope.scopeKey);
+          }}
+          className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-sm text-xs text-fg-muted opacity-0 transition-opacity duration-150 hover:bg-surface-muted hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 disabled:opacity-40"
+        >
+          ×
+        </button>
+      )}
+    </div>
   );
 }

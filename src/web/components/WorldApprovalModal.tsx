@@ -1,12 +1,24 @@
 /**
- * Local visual approval modal for World actions:
+ * Local visual approval modal and shared Penguin-native approval blocks:
  * cross-group sharing, group reopen authorization, external file send approval,
  * and high-risk GitHub PR merge confirmation.
  */
 import { useState } from "react";
-import { Badge, Button, EmptyState, Input, Modal, Notice } from "@prismshadow/penguin-ui";
+import {
+  Button,
+  Dot,
+  EmptyState,
+  Input,
+  KeyValue,
+  KeyValueRow,
+  ListRow,
+  Modal,
+  Notice,
+  RuledSection,
+  TextAction,
+} from "@prismshadow/penguin-ui";
 import type { WorldApprovalRecord } from "../../shared/vocabulary.js";
-import { ApprovalResultBanner, type ApprovedResultNotice } from "./ApprovalResultBanner";
+import type { ApprovedResultNotice } from "./ApprovalResultBanner";
 import {
   APPROVAL_KIND_LABEL,
   APPROVAL_KIND_TONE,
@@ -45,44 +57,95 @@ export interface WorldApprovalModalProps {
   ) => Promise<void>;
 }
 
-/** Renders the structured repository, PR number, and merge method grid for GitHub PR merge approvals. */
-function GitHubPrMergeSummary({ meta }: { meta: GitHubPrMergeMeta }) {
+/** Renders post-approval execution results cleanly with Penguin `Notice` and `KeyValue`. */
+export function ApprovalOutcomeNotice({
+  result,
+  onDismiss,
+  onOpenSession,
+  onCloseContainer,
+}: {
+  result: ApprovedResultNotice;
+  onDismiss?: () => void;
+  onOpenSession?: (sessionId: string) => void;
+  onCloseContainer: () => void;
+}) {
+  const isFailure = result.applied === false;
   return (
-    <div className="grid grid-cols-1 gap-1.5 rounded-lg border border-red-500/25 bg-surface px-2.5 py-2 text-xs sm:grid-cols-2">
-      {meta.repo && (
-        <div className="min-w-0">
-          <span className="text-[11px] text-fg-muted">目标仓库：</span>
-          <span className="break-all font-mono text-[11px] font-medium text-fg">{meta.repo}</span>
+    <Notice tone={isFailure ? "danger" : "success"}>
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-semibold text-fg">
+            {isFailure ? "已批准，但执行失败" : "操作已批准生效"} · {result.title}
+          </span>
+          <span className="flex items-center gap-2">
+            {result.newSessionId && onOpenSession && (
+              <TextAction
+                onClick={() => {
+                  onOpenSession(result.newSessionId!);
+                  onDismiss?.();
+                  onCloseContainer();
+                }}
+              >
+                打开新会话
+              </TextAction>
+            )}
+            {onDismiss && <TextAction onClick={onDismiss}>关闭</TextAction>}
+          </span>
         </div>
-      )}
-      {meta.prNumber && (
-        <div className="min-w-0">
-          <span className="text-[11px] text-fg-muted">PR 编号：</span>
-          <span className="font-mono text-[11px] font-semibold text-fg">#{meta.prNumber}</span>
-        </div>
-      )}
-      <div className="min-w-0 sm:col-span-2">
-        <span className="text-[11px] text-fg-muted">合并方式：</span>
-        <span className="break-words text-[11px] font-medium text-fg">{meta.mergeMethodLabel}</span>
+
+        <KeyValue size="xs">
+          <KeyValueRow label="结果">{result.summary}</KeyValueRow>
+          {result.mergedSha && (
+            <KeyValueRow label="合并 SHA" mono>
+              {result.mergedSha}
+            </KeyValueRow>
+          )}
+          {result.permissionHint && (
+            <KeyValueRow label="权限提示">{result.permissionHint}</KeyValueRow>
+          )}
+        </KeyValue>
+
+        {result.deliveryResults && result.deliveryResults.length > 0 && (
+          <div className="space-y-1 border-t border-line-muted pt-1.5 text-xs">
+            {result.deliveryResults.map((entry) => (
+              <div key={entry.scopeKey} className="flex flex-wrap items-center gap-1.5">
+                <Dot tone={entry.delivered ? "success" : "attention"} size="xs" />
+                <span className="font-medium text-fg">{entry.chatLabel}</span>
+                <span className="text-fg-muted">
+                  {entry.delivered ? "已通知进群" : entry.reason || "未发进群通知"}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
-      {meta.requestedBy && (
-        <div className="min-w-0 sm:col-span-2">
-          <span className="text-[11px] text-fg-muted">发起人：</span>
-          <span className="break-words text-[11px] font-medium text-fg">{meta.requestedBy}</span>
-        </div>
-      )}
-      {meta.commitTitle && (
-        <div className="min-w-0 sm:col-span-2">
-          <span className="text-[11px] text-fg-muted">提交标题：</span>
-          <span className="break-words text-[11px] text-fg">{meta.commitTitle}</span>
-        </div>
-      )}
-    </div>
+    </Notice>
   );
 }
 
-/** Renders a single pending approval card with impact breakdown, note input, and approve/reject actions. */
-function PendingApprovalCard({
+/** Renders GitHub PR merge details as structured `KeyValueRow` entries. */
+function GitHubPrMergeKeyValues({ meta }: { meta: GitHubPrMergeMeta }) {
+  return (
+    <>
+      {meta.repo && (
+        <KeyValueRow label="目标仓库" mono>
+          {meta.repo}
+        </KeyValueRow>
+      )}
+      {meta.prNumber && (
+        <KeyValueRow label="PR 编号" mono>
+          #{meta.prNumber}
+        </KeyValueRow>
+      )}
+      <KeyValueRow label="合并方式">{meta.mergeMethodLabel}</KeyValueRow>
+      {meta.requestedBy && <KeyValueRow label="发起人">{meta.requestedBy}</KeyValueRow>}
+      {meta.commitTitle && <KeyValueRow label="提交标题">{meta.commitTitle}</KeyValueRow>}
+    </>
+  );
+}
+
+/** Renders a single pending approval row with `KeyValue` details, note input, and approve/reject actions. */
+export function PendingApprovalItem({
   item,
   acting,
   note,
@@ -99,6 +162,12 @@ function PendingApprovalCard({
   const isGitHubPrMerge = item.kind === "github_pr_merge";
   const prMergeMeta = isGitHubPrMerge ? extractGitHubPrMergeMeta(item) : null;
   const kindLabel = item.kindLabel || APPROVAL_KIND_LABEL[item.kind];
+  const scopeFlow = [
+    item.sourceScopeKey ? formatFriendlyScope(item.sourceScopeKey) : "",
+    item.targetScopeKey ? formatFriendlyScope(item.targetScopeKey) : "",
+  ]
+    .filter(Boolean)
+    .join(" → ");
 
   const resolveWith = (decision: "approve" | "reject") =>
     void onResolve(item.id, decision, {
@@ -108,60 +177,29 @@ function PendingApprovalCard({
     });
 
   return (
-    <div
-      className={`space-y-2.5 rounded-xl border p-3 ${
-        isGitHubPrMerge ? "border-red-500/45 bg-red-500/5" : "border-line bg-surface-subtle/60"
-      }`}
-    >
+    <div className="space-y-2.5 border-b border-line-muted py-3 last:border-b-0">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <Badge tone={APPROVAL_KIND_TONE[item.kind] ?? "attention"} size="sm">
-            {kindLabel}
-          </Badge>
-          {isGitHubPrMerge && (
-            <Badge tone="danger" variant="solid" size="sm">
-              高风险代码合并
-            </Badge>
-          )}
+        <div className="flex min-w-0 items-center gap-2">
+          <Dot tone={APPROVAL_KIND_TONE[item.kind] ?? "attention"} />
           <span className="break-words text-sm font-medium text-fg">{item.title}</span>
         </div>
-        <div className="flex items-center gap-1.5">
-          <Badge tone="neutral" size="sm">
-            版本 v{viewVersion}
-          </Badge>
-          <Badge tone="attention" size="sm">
-            待确认
-          </Badge>
-        </div>
+        <span className="shrink-0 text-xs tabular-nums text-fg-muted">
+          {kindLabel} · v{viewVersion}
+        </span>
       </div>
 
       {isGitHubPrMerge && (
         <Notice tone="danger">
-          <span className="text-xs leading-relaxed">
-            高风险提醒：批准后将直接合并该 PR 并改动仓库目标分支的提交历史，操作通常难以撤回，请务必核对下方仓库、PR 编号与合并方式。
-          </span>
+          批准后将直接合并该 PR 并修改仓库目标分支提交历史，请先核对仓库、PR 编号与合并方式。
         </Notice>
       )}
 
-      <p className="break-words text-xs leading-relaxed text-fg">{item.summary}</p>
-      {prMergeMeta && <GitHubPrMergeSummary meta={prMergeMeta} />}
-
-      <div className="rounded-lg border border-line/80 bg-surface px-2.5 py-2 text-xs">
-        <div className="font-medium text-fg-subtle">批准后会发生什么</div>
-        <div className="mt-1 break-words leading-relaxed text-fg">{item.impact}</div>
-        {(item.sourceScopeKey || item.targetScopeKey) && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-fg-muted">
-            <span>涉及空间：</span>
-            {item.sourceScopeKey && (
-              <span title={item.sourceScopeKey}>{formatFriendlyScope(item.sourceScopeKey)}</span>
-            )}
-            {item.sourceScopeKey && item.targetScopeKey && <span>→</span>}
-            {item.targetScopeKey && (
-              <span title={item.targetScopeKey}>{formatFriendlyScope(item.targetScopeKey)}</span>
-            )}
-          </div>
-        )}
-      </div>
+      <KeyValue size="xs">
+        <KeyValueRow label="概要">{item.summary}</KeyValueRow>
+        {prMergeMeta && <GitHubPrMergeKeyValues meta={prMergeMeta} />}
+        <KeyValueRow label="批准影响">{item.impact}</KeyValueRow>
+        {scopeFlow && <KeyValueRow label="涉及空间">{scopeFlow}</KeyValueRow>}
+      </KeyValue>
 
       <Input
         value={note}
@@ -182,45 +220,43 @@ function PendingApprovalCard({
   );
 }
 
-/** Collapsible list of up to 10 recently resolved approval records. */
-function ResolvedApprovalHistory({ resolved }: { resolved: readonly WorldApprovalRecord[] }) {
+/** Renders resolved approval history entries as borderless Penguin `ListRow`s. */
+export function ResolvedApprovalRows({
+  resolved,
+  limit = 15,
+}: {
+  resolved: readonly WorldApprovalRecord[];
+  limit?: number;
+}) {
   return (
-    <details className="rounded-xl border border-line/80 bg-surface-subtle/40 px-3 py-2">
-      <summary className="cursor-pointer select-none text-xs font-medium text-fg-subtle">
-        已处理记录（{resolved.length}）
-      </summary>
-      <div className="mt-2 space-y-2">
-        {resolved.slice(0, 10).map((item) => {
-          const st = APPROVAL_STATUS_META[item.status];
-          return (
-            <div
-              key={item.id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line/60 bg-surface px-2.5 py-1.5 text-xs"
-            >
-              <div className="min-w-0">
-                <span className="font-medium text-fg">{item.title}</span>
-                <span className="ml-2 text-fg-muted">{item.kindLabel}</span>
-                {item.viewVersion && (
-                  <span className="ml-1.5 text-[11px] text-fg-muted">(v{item.viewVersion})</span>
-                )}
-                {item.resolutionNote && (
-                  <div className="text-[11px] text-fg-muted">备注：{item.resolutionNote}</div>
-                )}
-              </div>
-              <Badge tone={st.tone} size="sm">
-                {st.label}
-              </Badge>
-            </div>
-          );
-        })}
-      </div>
-    </details>
+    <div>
+      {resolved.slice(0, limit).map((item) => {
+        const status = APPROVAL_STATUS_META[item.status] ?? APPROVAL_STATUS_META.rejected;
+        const kindLabel = item.kindLabel || APPROVAL_KIND_LABEL[item.kind];
+        const desc = [
+          kindLabel,
+          item.viewVersion ? `v${item.viewVersion}` : "",
+          item.resolutionNote ? `备注：${item.resolutionNote}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        return (
+          <ListRow
+            key={item.id}
+            leading={<Dot tone={status.tone} />}
+            title={item.title}
+            description={desc}
+            meta={status.label}
+          />
+        );
+      })}
+    </div>
   );
 }
 
 /**
  * Modal dialog displaying pending local security approvals, stale-view conflict banners,
- * post-approval result notices, and collapsible resolution history.
+ * post-approval result notices, and resolution history.
  */
 export function WorldApprovalModal({
   open,
@@ -270,19 +306,15 @@ export function WorldApprovalModal({
         </div>
       }
     >
-      <div className="space-y-3">
+      <div className="space-y-4">
         {lastApprovedResult && (
-          <ApprovalResultBanner
+          <ApprovalOutcomeNotice
             result={lastApprovedResult}
             onDismiss={onDismissApprovedResult}
             onOpenSession={onOpenSession}
-            onCloseModal={onClose}
+            onCloseContainer={onClose}
           />
         )}
-
-        <Notice tone="info">
-          遇到跨群转发消息、给群重新开新对话、向外发送文件或合并 GitHub PR 时，系统会先停下来请你点一下确认，不会擅自执行。
-        </Notice>
 
         {conflictBanner && (
           <Notice tone="attention">
@@ -297,27 +329,35 @@ export function WorldApprovalModal({
           </Notice>
         )}
 
-        {pending.length === 0 ? (
-          <EmptyState
-            title="当前没有待确认项"
-            description="当有跨群共享、重开群授权、外部文件发送或合并 GitHub PR 请求时，会在这里高亮提醒。"
-          />
-        ) : (
-          <div className="space-y-2.5">
-            {pending.map((item) => (
-              <PendingApprovalCard
-                key={item.id}
-                item={item}
-                acting={busyId === item.id}
-                note={notes[item.id] ?? ""}
-                onChangeNote={(next) => setNotes((prev) => ({ ...prev, [item.id]: next }))}
-                onResolve={onResolve}
-              />
-            ))}
-          </div>
-        )}
+        <RuledSection
+          title="待确认项"
+          count={pending.length}
+          level={3}
+          info="跨群共享、重开群对话、外部文件发送或合并 GitHub PR 前会先停在此处等待本机确认。"
+        >
+          {pending.length === 0 ? (
+            <EmptyState title="当前没有待确认项" />
+          ) : (
+            <div>
+              {pending.map((item) => (
+                <PendingApprovalItem
+                  key={item.id}
+                  item={item}
+                  acting={busyId === item.id}
+                  note={notes[item.id] ?? ""}
+                  onChangeNote={(next) => setNotes((prev) => ({ ...prev, [item.id]: next }))}
+                  onResolve={onResolve}
+                />
+              ))}
+            </div>
+          )}
+        </RuledSection>
 
-        {resolved.length > 0 && <ResolvedApprovalHistory resolved={resolved} />}
+        {resolved.length > 0 && (
+          <RuledSection title="已处理记录" count={resolved.length} level={3}>
+            <ResolvedApprovalRows resolved={resolved} limit={10} />
+          </RuledSection>
+        )}
       </div>
     </Modal>
   );

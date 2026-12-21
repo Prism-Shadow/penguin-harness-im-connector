@@ -130,41 +130,10 @@ export function listWorldFilters(
   });
 }
 
-/** Payload for creating or updating a passive hook filter rule. */
-export interface UpsertWorldFilterInput {
-  name: string;
-  scopeKey: string;
-  direction?: WorldHookFilterDirection;
-  bindingName?: string;
-  kind: WorldInboundFilterKind;
-  config?: Record<string, unknown>;
-  onError?: WorldHookFilterOnError;
-  enabled?: boolean;
-}
-
-export type UpsertWorldInboundFilterInput = UpsertWorldFilterInput;
-
-/** Creates or updates a passive inbound/outbound hook filter rule. */
-export function upsertWorldFilter(
-  input: UpsertWorldFilterInput,
-): Promise<{ filter: WorldHookFilterRule; filters?: WorldHookFilterRule[] }> {
-  return apiFetch("/api/world/filters", {
-    method: "POST",
-    body: {
-      name: input.name,
-      scopeKey: input.scopeKey,
-      ...(input.direction !== undefined ? { direction: input.direction } : {}),
-      ...(input.bindingName ? { bindingName: input.bindingName } : {}),
-      kind: input.kind,
-      ...(input.config !== undefined ? { config: input.config } : {}),
-      ...(input.onError !== undefined ? { onError: input.onError } : {}),
-      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
-    },
-    server: null,
-  });
-}
-
-export const upsertWorldInboundFilter = upsertWorldFilter;
+export {
+  upsertWorldFilter as upsertWorldInboundFilter,
+  type UpsertWorldFilterInput as UpsertWorldInboundFilterInput,
+} from "./api-filters";
 
 /** Removes a passive hook filter rule by unique name. */
 export function deleteWorldFilter(
@@ -423,4 +392,43 @@ export function answerWorldQuestion(
       server: null,
     },
   );
+}
+
+const WORLD_MEDIA_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+
+export interface WorldUploadedMedia {
+  filePath: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: "image" | "file";
+}
+
+async function encodeFileToBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length))));
+  }
+  return btoa(chunks.join(""));
+}
+
+/** Uploads an image or document attachment to local World staging storage (<= 20 MB). */
+export async function uploadWorldMedia(file: File): Promise<WorldUploadedMedia> {
+  if (file.size <= 0) throw new Error("上传文件内容为空。");
+  if (file.size > WORLD_MEDIA_UPLOAD_MAX_BYTES) throw new Error("单个上传文件大小不能超过 20 MB。");
+  const dataBase64 = await encodeFileToBase64(file);
+  const res = await apiFetch<{ ok: boolean; upload: WorldUploadedMedia }>("/api/world/runtime/upload", {
+    method: "POST",
+    body: { fileName: file.name, ...(file.type ? { mimeType: file.type } : {}), dataBase64 },
+    server: null,
+  });
+  return res.upload;
+}
+
+/** Dismisses an unbound discovered scope entry from the World discovery list. */
+export function deleteDiscoveredWorldScope(
+  scopeKey: string,
+): Promise<{ ok: boolean; scopeKey: string; deleted: boolean }> {
+  return apiFetch("/api/world/discovered-scopes", { method: "DELETE", query: { scopeKey }, server: null });
 }
