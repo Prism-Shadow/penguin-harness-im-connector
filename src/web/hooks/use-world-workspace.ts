@@ -358,25 +358,28 @@ export function useWorldWorkspace({
   useEffect(() => {
     if (!overview) return;
     const pendingFocus = consumePendingFocusScope();
-    if (pendingFocus && overview.scopes.some((s) => s.scopeKey === pendingFocus)) {
+    if (pendingFocus) {
       lastSyncedSessionRef.current = sessionId;
-      nav.setSelectedScopeKey(pendingFocus);
+      const valid =
+        pendingFocus.scopeKey && overview.scopes.some((s) => s.scopeKey === pendingFocus.scopeKey)
+          ? pendingFocus.scopeKey
+          : null;
+      nav.setSelectedScopeKey(valid);
       return;
     }
     if (!sessionId || lastSyncedSessionRef.current === sessionId) return;
     lastSyncedSessionRef.current = sessionId;
-    const boundScopeKey = resolveScopeKeyForSession(overview, sessionId);
-    if (boundScopeKey) nav.setSelectedScopeKey(boundScopeKey);
+    // Bound session → auto-select its scope; unbound session → clear selection so Simple View
+    // shows the dedicated "当前对话未绑定远程控制" guide instead of an unrelated scope.
+    nav.setSelectedScopeKey(resolveScopeKeyForSession(overview, sessionId));
   }, [nav.setSelectedScopeKey, overview, sessionId]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onFocus = (ev: Event) => {
-      const target = (ev as CustomEvent<string>).detail;
-      if (typeof target === "string" && target.trim()) {
-        consumePendingFocusScope();
-        nav.setSelectedScopeKey(target.trim());
-      }
+      const target = (ev as CustomEvent<string | null>).detail;
+      consumePendingFocusScope();
+      nav.setSelectedScopeKey(typeof target === "string" && target.trim() ? target.trim() : null);
     };
     window.addEventListener(WORLD_FOCUS_SCOPE_EVENT, onFocus);
     return () => window.removeEventListener(WORLD_FOCUS_SCOPE_EVENT, onFocus);

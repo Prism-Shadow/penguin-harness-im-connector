@@ -226,6 +226,7 @@ vi.mock("@prismshadow/penguin-web-plugin", () => ({
   },
   apiFetch: mocks.apiFetch,
   currentDockScope: mocks.currentDockScope,
+  isTabShown: vi.fn(() => true),
   navigate: mocks.navigate,
   openPanel: vi.fn(),
   subscribeUserEvents: vi.fn(() => () => undefined),

@@ -20,6 +20,7 @@ import {
   toastSuccess,
 } from "@prismshadow/penguin-ui";
 import {
+  currentDockScope,
   navigate,
   openPanel,
   webLocale,
@@ -39,7 +40,10 @@ import {
 } from "./api";
 import { friendlyWorldError } from "./api-meta";
 import { WorldPlatformIcon } from "./components/WorldPlatformIcon";
-import { focusWorldPanelScope } from "./hooks/workspace-helpers";
+import {
+  focusWorldPanelScope,
+  queueOpenWorldDockForSession,
+} from "./hooks/workspace-helpers";
 
 const RELAY_EVENT = "world:bindings-changed";
 const CACHE_TTL_MS = 15_000;
@@ -229,11 +233,18 @@ export function WorldSessionBindingDialog({
   };
 
   const handleOpenFullPanel = (targetScopeKey?: string) => {
-    const focusKey = targetScopeKey ?? bound[0]?.scopeKey;
-    if (focusKey) focusWorldPanelScope(focusKey);
+    const focusKey = targetScopeKey ?? bound[0]?.scopeKey ?? null;
     try {
-      navigate(`/chat/${encodeURIComponent(session.sessionId)}`);
-      openPanel("world");
+      const activeScope = currentDockScope();
+      if (activeScope === session.sessionId) {
+        focusWorldPanelScope(focusKey);
+        openPanel("world");
+      } else {
+        // Defer `openPanel("world")` until `DockScope` switches to `session.sessionId`,
+        // preventing opening on the outgoing session or collapsing the incoming dock.
+        queueOpenWorldDockForSession(session.sessionId, focusKey);
+        navigate(`/chat/${encodeURIComponent(session.sessionId)}`);
+      }
     } catch {
       // Non-fatal in isolated test environments.
     }

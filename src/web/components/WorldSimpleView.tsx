@@ -11,7 +11,7 @@ import {
 import type {
   WorldBindingRecord, WorldBotInfo, WorldOverviewResponse, WorldScopeNode,
 } from "../../shared/vocabulary.js";
-import { testWorldAccountConnection, type PatchWorldBindingPayload } from "../api";
+import { testWorldAccountConnection, type CreateWorldBindingPayload, type PatchWorldBindingPayload } from "../api";
 import { friendlyWorldError } from "../api-meta";
 import { getPlatformBadgeMeta } from "./WorldBotSettingsBar";
 import { WorldChatComposer } from "./WorldChatComposer";
@@ -30,12 +30,14 @@ import {
 } from "./WorldSimpleIntents";
 import { ProactiveSendDrawer } from "./scope-detail/ProactiveSendDrawer";
 import { formatScopeHeaderTitle } from "./scope-detail/scope-helpers";
+import { WorldUnboundSessionPane } from "./WorldUnboundSessionPane";
 
 const NARROW_BREAKPOINT_PX = 680;
 const DEFAULT_PANE_WIDTH_PX = 250;
 
 export interface WorldSimpleViewProps {
   overview: WorldOverviewResponse;
+  currentSessionId?: string;
   initialSelectedScopeKey?: string | null;
   busy: boolean;
   chatSending: boolean;
@@ -43,6 +45,7 @@ export interface WorldSimpleViewProps {
   lastSentNote?: string | null;
   lastSentSessionId?: string | null;
   onSendChat: (text: string) => Promise<boolean>;
+  onBindSession?: (payload: CreateWorldBindingPayload) => Promise<void>;
   onPatchBinding?: (name: string, patch: PatchWorldBindingPayload) => Promise<void>;
   onSelectScopeKey?: (scopeKey: string | null) => void;
   onOpenSession?: (sessionId: string) => void;
@@ -75,42 +78,39 @@ function useSimpleViewState(props: WorldSimpleViewProps) {
   const [expandedBots, setExpandedBots] = useState<Record<string, boolean>>({});
   const [expandedUnbound, setExpandedUnbound] = useState<Record<string, boolean>>({});
   const [inspectBotMode, setInspectBotMode] = useState(() => overview.scopes.length === 0);
-  const [selectedScopeKey, setSelectedScopeKey] = useState<string | null>(
-    () => props.initialSelectedScopeKey ?? resolveInitialSimpleScopeKey(overview),
-  );
+  const [showUnboundSession, setShowUnboundSession] = useState<boolean>(() => Boolean(props.currentSessionId && !props.initialSelectedScopeKey));
+  const [selectedScopeKey, setSelectedScopeKey] = useState<string | null>(() => props.initialSelectedScopeKey ?? (props.currentSessionId ? null : resolveInitialSimpleScopeKey(overview)));
   useEffect(() => {
-    if (!props.initialSelectedScopeKey) return;
-    setSelectedScopeKey(props.initialSelectedScopeKey);
-    setInspectBotMode(false);
-  }, [props.initialSelectedScopeKey]);
-  const [selectedBotKey, setSelectedBotKey] = useState<string | null>(() =>
-    overview.bots[0] ? `${overview.bots[0].platform}:${overview.bots[0].botId}` : null,
-  );
+    if (props.initialSelectedScopeKey) {
+      setSelectedScopeKey(props.initialSelectedScopeKey); setInspectBotMode(false); setShowUnboundSession(false);
+    } else if (props.currentSessionId) {
+      setSelectedScopeKey(null); setInspectBotMode(false); setShowUnboundSession(true);
+    }
+  }, [props.initialSelectedScopeKey, props.currentSessionId]);
+  const [selectedBotKey, setSelectedBotKey] = useState<string | null>(() => (overview.bots[0] ? `${overview.bots[0].platform}:${overview.bots[0].botId}` : null));
   const [draft, setDraft] = useState("");
   const [activeInspirations, setActiveInspirations] = useState<readonly SimpleIntentInspiration[]>([]);
   const [focusToken, setFocusToken] = useState(0);
   const [togglingBinding, setTogglingBinding] = useState(false);
   const [testingBotKey, setTestingBotKey] = useState<string | null>(null);
   const [sendDrawerOpen, setSendDrawerOpen] = useState(false);
-
   useEffect(() => {
     if (!externalDraft || !externalDraft.seq) return;
-    setDraft(externalDraft.text);
-    setActiveInspirations([]);
-    setFocusToken((n) => n + 1);
-    setMobileShowDetail(true);
+    setDraft(externalDraft.text); setActiveInspirations([]); setFocusToken((n) => n + 1); setMobileShowDetail(true);
   }, [externalDraft?.seq, externalDraft?.text]);
 
   const selectedScope = useMemo(
-    () => resolveSelectedSimpleScope(overview, inspectBotMode, selectedScopeKey),
-    [inspectBotMode, overview, selectedScopeKey],
+    () => (showUnboundSession ? null : resolveSelectedSimpleScope(overview, inspectBotMode, selectedScopeKey)),
+    [inspectBotMode, overview, selectedScopeKey, showUnboundSession],
   );
   const activeBot = useMemo(
-    () => resolveActiveSimpleBot(overview.bots, selectedScope, selectedBotKey),
-    [overview.bots, selectedBotKey, selectedScope],
+    () => (showUnboundSession ? null : resolveActiveSimpleBot(overview.bots, selectedScope, selectedBotKey)),
+    [overview.bots, selectedBotKey, selectedScope, showUnboundSession],
   );
   const activeBotKey = activeBot ? `${activeBot.platform}:${activeBot.botId}` : null;
-  useEffect(() => { onSelectScopeKey?.(selectedScope?.scopeKey ?? null); }, [onSelectScopeKey, selectedScope?.scopeKey]);
+  useEffect(() => {
+    if (!showUnboundSession) onSelectScopeKey?.(selectedScope?.scopeKey ?? null);
+  }, [onSelectScopeKey, selectedScope?.scopeKey, showUnboundSession]);
 
   const primaryBinding = selectedScope ? findSimplePrimaryBinding(overview.bindings, selectedScope.scopeKey) : undefined;
   const filteredGroups = useMemo(() => buildFilteredSimpleBotGroups(overview, searchQuery), [overview, searchQuery]);
@@ -165,20 +165,14 @@ function useSimpleViewState(props: WorldSimpleViewProps) {
   return {
     paneWidth, setPaneWidth, searchQuery, setSearchQuery, mobileShowDetail, setMobileShowDetail,
     expandedBots, setExpandedBots, expandedUnbound, setExpandedUnbound,
-    selectedScope, activeBot, activeBotKey, primaryBinding, filteredGroups, intents,
+    selectedScope, activeBot, activeBotKey, primaryBinding, filteredGroups, intents, showUnboundSession,
     draft, setDraft, activeInspirations, focusToken, togglingBinding, testingBotKey, sendDrawerOpen, setSendDrawerOpen,
     sendDraft, fillIntent, pickInspiration, togglePause, testBot,
     selectBot: (key: string) => {
-      setSelectedBotKey(key);
-      setInspectBotMode(true);
-      setActiveInspirations([]);
-      setMobileShowDetail(true);
+      setShowUnboundSession(false); setSelectedBotKey(key); setInspectBotMode(true); setActiveInspirations([]); setMobileShowDetail(true);
     },
     selectScope: (key: string) => {
-      setInspectBotMode(false);
-      setSelectedScopeKey(key);
-      setActiveInspirations([]);
-      setMobileShowDetail(true);
+      setShowUnboundSession(false); setInspectBotMode(false); setSelectedScopeKey(key); setActiveInspirations([]); setMobileShowDetail(true);
     },
   };
 }
@@ -278,19 +272,16 @@ function SimpleDetailActions({ props, st }: { props: WorldSimpleViewProps; st: S
       <div className="flex flex-wrap items-center gap-2 border-b border-line-muted pb-4">
         {primarySessionId && props.onOpenSession && (
           <Button variant="secondary" size="sm" onClick={() => props.onOpenSession!(primarySessionId)}>
-            <GlyphIcon d={ICONS.externalLink} size={13} />
-            <span>打开对话</span>
+            <GlyphIcon d={ICONS.externalLink} size={13} /><span>打开对话</span>
           </Button>
         )}
         {st.primaryBinding && props.onPatchBinding && (
           <Button variant="secondary" size="sm" disabled={props.busy || st.togglingBinding} onClick={() => void st.togglePause()}>
-            <GlyphIcon d={isPaused ? ICONS.play : ICONS.pause} size={13} />
-            <span>{isPaused ? "恢复回复" : "暂停回复"}</span>
+            <GlyphIcon d={isPaused ? ICONS.play : ICONS.pause} size={13} /><span>{isPaused ? "恢复回复" : "暂停回复"}</span>
           </Button>
         )}
         <Button variant="secondary" size="sm" onClick={() => st.setSendDrawerOpen(true)}>
-          <GlyphIcon d={ICONS.image} size={13} />
-          <span>发消息 / 传图</span>
+          <GlyphIcon d={ICONS.image} size={13} /><span>发消息 / 传图</span>
         </Button>
       </div>
     );
@@ -301,13 +292,11 @@ function SimpleDetailActions({ props, st }: { props: WorldSimpleViewProps; st: S
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-line-muted pb-4">
       <Button variant="secondary" size="sm" disabled={testing} onClick={() => void st.testBot(st.activeBot!)}>
-        <GlyphIcon d={ICONS.refresh} size={13} />
-        <span>{testing ? "检测中…" : "检测连接"}</span>
+        <GlyphIcon d={ICONS.refresh} size={13} /><span>{testing ? "检测中…" : "检测连接"}</span>
       </Button>
       {botSessionId && props.onOpenSession && (
         <Button variant="secondary" size="sm" onClick={() => props.onOpenSession!(botSessionId)}>
-          <GlyphIcon d={ICONS.externalLink} size={13} />
-          <span>打开对话</span>
+          <GlyphIcon d={ICONS.externalLink} size={13} /><span>打开对话</span>
         </Button>
       )}
     </div>
@@ -425,7 +414,18 @@ export function WorldSimpleView(props: WorldSimpleViewProps) {
       </div>
     </div>
   );
-  const rightPane = <SimpleRightPane props={props} st={st} isNarrow={isNarrow} />;
+  const rightPane = st.showUnboundSession && props.currentSessionId ? (
+    <WorldUnboundSessionPane
+      overview={props.overview} currentSessionId={props.currentSessionId} isNarrow={isNarrow}
+      draft={st.draft} onDraftChange={st.setDraft} focusToken={st.focusToken}
+      inspirations={st.activeInspirations} onPickInspiration={st.pickInspiration}
+      onFillIntent={st.fillIntent} onSendDraft={st.sendDraft} chatSending={props.chatSending}
+      lastSentNote={props.lastSentNote} lastSentSessionId={props.lastSentSessionId}
+      onOpenSession={props.onOpenSession} onBindSession={props.onBindSession}
+      onSelectBoundScope={st.selectScope} onBackToList={() => st.setMobileShowDetail(false)}
+      onOpenAdvanced={() => props.onOpenAdvanced("tree", null)}
+    />
+  ) : <SimpleRightPane props={props} st={st} isNarrow={isNarrow} />;
 
   return (
     <div ref={containerRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">

@@ -173,6 +173,7 @@ function WorkspaceBody({
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <WorldSimpleView
           overview={ws.overview}
+          currentSessionId={sessionId}
           initialSelectedScopeKey={ws.selectedScopeKey}
           busy={ws.busy}
           chatSending={ws.chatSending}
@@ -180,6 +181,7 @@ function WorkspaceBody({
           lastSentNote={ws.lastChatSent?.note ?? null}
           lastSentSessionId={ws.lastChatSent?.sessionId ?? null}
           onSendChat={ws.handleSendChatPrompt}
+          onBindSession={ws.handleCreateBinding}
           onPatchBinding={ws.handlePatchBinding}
           onSelectScopeKey={ws.setSelectedScopeKey}
           onOpenSession={ws.openSession}

@@ -9,23 +9,53 @@ import type {
 
 const GUIDE_STORAGE_KEY = "penguin.world.guide.dismissed";
 export const WORLD_FOCUS_SCOPE_EVENT = "world:focus-scope";
-let pendingFocusScopeKey: string | null = null;
+let pendingFocusScope: { scopeKey: string | null } | null = null;
+let pendingDockOpen: { sessionId: string; scopeKey: string | null; expiresAt: number } | null =
+  null;
 
-/** Requests the World panel to focus a specific `scopeKey` (immediately or on next mount). */
+/** Requests the World panel to focus a specific `scopeKey` (or `null` for unbound session view). */
 export function focusWorldPanelScope(scopeKey: string | null | undefined): void {
-  const trimmed = scopeKey?.trim() || "";
-  if (!trimmed) return;
-  pendingFocusScopeKey = trimmed;
+  const normalized = scopeKey?.trim() || null;
+  pendingFocusScope = { scopeKey: normalized };
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent(WORLD_FOCUS_SCOPE_EVENT, { detail: trimmed }));
+    window.dispatchEvent(new CustomEvent(WORLD_FOCUS_SCOPE_EVENT, { detail: normalized }));
   }
 }
 
-/** Consumes any pending `focusWorldPanelScope` request. */
-export function consumePendingFocusScope(): string | null {
-  const val = pendingFocusScopeKey;
-  pendingFocusScopeKey = null;
-  return val;
+/** Consumes any pending `focusWorldPanelScope` request (returns `undefined` if none queued). */
+export function consumePendingFocusScope(): { scopeKey: string | null } | undefined {
+  const val = pendingFocusScope;
+  pendingFocusScope = null;
+  return val ?? undefined;
+}
+
+/** Queues opening the World dock panel as soon as the router switches to `sessionId`. */
+export function queueOpenWorldDockForSession(
+  sessionId: string,
+  scopeKey: string | null | undefined,
+): void {
+  const sid = sessionId.trim();
+  if (!sid) return;
+  pendingDockOpen = {
+    sessionId: sid,
+    scopeKey: scopeKey?.trim() || null,
+    expiresAt: Date.now() + 6_000,
+  };
+}
+
+/** Consumes a matching pending dock-open request when `DockScope` switches to `sessionId`. */
+export function consumePendingDockOpenForSession(
+  sessionId: string,
+): { scopeKey: string | null } | null {
+  if (!pendingDockOpen) return null;
+  if (Date.now() > pendingDockOpen.expiresAt) {
+    pendingDockOpen = null;
+    return null;
+  }
+  if (pendingDockOpen.sessionId !== sessionId) return null;
+  const { scopeKey } = pendingDockOpen;
+  pendingDockOpen = null;
+  return { scopeKey };
 }
 
 /**
