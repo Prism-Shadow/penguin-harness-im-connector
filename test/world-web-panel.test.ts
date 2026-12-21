@@ -230,6 +230,7 @@ vi.mock("@prismshadow/penguin-web-plugin", () => ({
   openPanel: vi.fn(),
   subscribeUserEvents: vi.fn(() => () => undefined),
   toastApiError: vi.fn(),
+  webLocale: vi.fn(() => "zh"),
   registerToolInlineCard: mocks.registerToolInlineCard,
 }));
 
@@ -678,6 +679,12 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
         Body: (props: Record<string, unknown>) => unknown;
       };
     }>("../src/web/settings-page.ts");
+    const worldRowActionMod = await importWeb<{
+      worldRowAction: {
+        sessionEntry: { id: string; label(): string; icon: string; Dialog: unknown };
+        sessionMark: { kind: string; useLabel(): unknown };
+      };
+    }>("../src/web/world-row-action.tsx");
 
     // Transpile Stage 3 `@Module` / `@Bind` decorators via TypeScript (Vite 8 Oxc does not lower
     // TC39 decorators in raw Node test runners) and evaluate against our kernel & plugin stand-ins.
@@ -716,8 +723,10 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       "./components/WorldOnboardCard": onboardCardMod,
       "./main-dock-panel": mainDockPanel,
       "./settings-page": settingsPageMod,
+      "./world-row-action": worldRowActionMod,
     }) as {
       WorldWebModule: new () => {
+        binding: typeof worldRowActionMod.worldRowAction;
         panel: { mainDefinitions: Array<{ id: string; label(): string; glyph: string; order: number }> };
         settingsPage: typeof settingsPageMod.worldSettingsPage;
         setup(ctx: { effect(fn: () => void): void }): void;
@@ -746,6 +755,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(typeof indexExports.default.api.getWorldGlobalSettings).toBe("function");
     expect(typeof indexExports.default.api.patchWorldGlobalSettings).toBe("function");
     expect(typeof indexExports.default.api.rotateWorldWebhookSecret).toBe("function");
+    expect(recordedBinds).toContainEqual({ id: "world.binding", field: "binding" });
     expect(recordedBinds).toContainEqual({ id: "world.panel", field: "panel" });
     expect(recordedBinds).toContainEqual({ id: "world.settings", field: "settingsPage" });
 
@@ -756,14 +766,17 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(meta?.contributes["WebAppModule.serverModules"]).toEqual([
       { id: "world.server", module: "WorldPluginModule" },
     ]);
+    expect(meta?.contributes["SessionListModule.rowActions"]).toEqual([
+      { id: "world.binding", order: 10 },
+    ]);
     expect(meta?.contributes["DockModule.panels"]).toEqual([
       {
         id: "world.panel",
         kind: "world",
-        title: "World",
-        titleZh: "World 远程控制",
+        title: "Remote control",
+        titleZh: "远程控制",
         icon: "paperPlane",
-        order: 48,
+        order: 50,
       },
     ]);
     expect(meta?.contributes["SettingsModule.sections"]).toEqual([
@@ -780,8 +793,8 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
 
     // Verify mainPanelDefinition & DockPanelBody currentDockScope() wiring
     expect(mainDockPanel.mainPanelDefinition.id).toBe("world");
-    expect(mainDockPanel.mainPanelDefinition.label()).toBe("World 远程控制");
-    expect(mainDockPanel.mainPanelDefinition.order).toBe(48);
+    expect(mainDockPanel.mainPanelDefinition.label()).toBe("远程控制");
+    expect(mainDockPanel.mainPanelDefinition.order).toBe(50);
     expect(mainDockPanel.mainPanelDefinition.glyph).toContain("M22 2");
 
     const dockHtml = renderToStaticMarkup(
@@ -799,6 +812,9 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
 
     // Verify setup() registers `world_onboard` inline card & cleans up via ctx.effect()
     const mod = new moduleExports.WorldWebModule();
+    expect(mod.binding.sessionEntry.label()).toBe("远程控制");
+    expect(mod.binding.sessionEntry.icon).toBe("paperPlane");
+    expect(mod.binding.sessionMark.kind).toBe("relay");
     expect(mod.panel.mainDefinitions[0]?.id).toBe("world");
     expect(mod.settingsPage.label()).toBe("World 跨平台设置");
     expect(mod.settingsPage.info?.()).toContain("GitHub Webhook");

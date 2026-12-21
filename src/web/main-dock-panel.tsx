@@ -6,6 +6,7 @@
 import { ICONS } from "@prismshadow/penguin-ui";
 import {
   currentDockScope,
+  webLocale,
   type DockPanelBody,
   type DockPanelDefinition,
 } from "@prismshadow/penguin-web-plugin";
@@ -38,8 +39,8 @@ export const WorldDockPanelBody: DockPanelBody = ({ active, scope }) => {
 
 export const mainPanelDefinition: DockPanelDefinition = {
   id: "world",
-  label: () => "World 远程控制",
+  label: () => (webLocale() === "en" ? "Remote control" : "远程控制"),
   glyph: ICONS.paperPlane,
-  order: 48,
+  order: 50,
   Body: WorldDockPanelBody,
 };

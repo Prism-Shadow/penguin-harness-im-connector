@@ -52,6 +52,13 @@ export interface WorldMutationDeps {
   refreshHostContext: () => Promise<void>;
 }
 
+/** Notifies sidebar relay marks that World bindings changed. */
+function emitBindingsChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("world:bindings-changed"));
+  }
+}
+
 /** Formats a claim sender's handle or ID for toast confirmation copy. */
 function formatClaimSenderDisplay(claim: WorldPendingOwnerClaim): string {
   const label = claim.senderLabel?.trim();
@@ -164,12 +171,14 @@ export function useWorldMutations(deps: WorldMutationDeps) {
           : "已绑定到目标对话",
       );
       await refresh();
+      emitBindingsChanged();
     }, "绑定对话失败，请检查配置后重试。");
 
   const handlePatchBinding = (name: string, patch: PatchWorldBindingPayload) =>
     runBusy(async () => {
       await patchWorldBinding(name, patch);
       await refresh();
+      emitBindingsChanged();
     }, "更新回复规则失败，请稍后重试。");
 
   const handleDeleteBinding = (name: string) =>
@@ -177,6 +186,7 @@ export function useWorldMutations(deps: WorldMutationDeps) {
       await deleteWorldBinding(name);
       toastSuccess("已取消该群的对话绑定");
       await refresh();
+      emitBindingsChanged();
     }, "取消绑定失败，请稍后重试。");
 
   const handleCreateAccount = (payload: CreateWorldAccountPayload) =>

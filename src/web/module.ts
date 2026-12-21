@@ -10,20 +10,24 @@ import { Bind, Module, type ClassCtx } from "@prismshadow/penguin-core/kernel";
 import { registerWorldOnboardInlineCard } from "./components/WorldOnboardCard";
 import { mainPanelDefinition } from "./main-dock-panel";
 import { worldSettingsPage } from "./settings-page";
+import { worldRowAction } from "./world-row-action";
 
 @Module({
   contributes: {
     "WebAppModule.serverModules": [
       { id: "world.server", module: "WorldPluginModule" },
     ],
+    "SessionListModule.rowActions": [
+      { id: "world.binding", order: 10 },
+    ],
     "DockModule.panels": [
       {
         id: "world.panel",
         kind: "world",
-        title: "World",
-        titleZh: "World 远程控制",
+        title: "Remote control",
+        titleZh: "远程控制",
         icon: "paperPlane",
-        order: 48,
+        order: 50,
       },
     ],
     "SettingsModule.sections": [
@@ -40,6 +44,7 @@ import { worldSettingsPage } from "./settings-page";
   },
 })
 export class WorldWebModule {
+  @Bind("world.binding") binding = worldRowAction;
   @Bind("world.panel") panel = { mainDefinitions: [mainPanelDefinition] };
   @Bind("world.settings") settingsPage = worldSettingsPage;
 
