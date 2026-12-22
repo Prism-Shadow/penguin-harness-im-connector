@@ -246,17 +246,155 @@ const mocks = vi.hoisted(() => {
         revision: { id: 3, extName, revision: Number(body.revision ?? 1), contentSha256: "9988776655443322", sourceCode: "export const v = 1;", source: "rollback", status: "active", createdAt: "2026-12-22T03:00:00Z" },
       };
     }
-    if (/^\/api\/world\/extensions\/[^/]+\/dry-run$/.test(reqPath)) {
+    if (reqPath === "/api/world/extensions/packs") {
+      return {
+        ok: true,
+        packs: [
+          {
+            id: "group-digest-pro",
+            name: "group-digest-pro",
+            title: "群聊梳理 Pro",
+            description: "一键总结群聊重点、决策与待办，并生成本地日报文档。",
+            packageKind: "directory",
+            category: "productivity",
+            tags: ["摘要", "日报"],
+            commands: ["梳理", "日报"],
+            hooks: ["onCommand", "onSchedule"],
+            highlights: ["支持隔离 Agent 摘要", "生成本地 HTML/MD 日报"],
+            installed: false,
+            enabled: false,
+          },
+          {
+            id: "group-checkin",
+            name: "group-checkin",
+            title: "每日签到",
+            description: "免 @ 秒回签到领积分、记录连签天数与群内排行榜。",
+            packageKind: "single_file",
+            category: "engagement",
+            tags: ["签到", "积分"],
+            commands: ["签到", "积分"],
+            hooks: ["onCommand"],
+            highlights: ["0 Token 秒回"],
+            installed: true,
+            enabled: true,
+          },
+        ],
+      };
+    }
+    if (/^\/api\/world\/extensions\/packs\/[^/]+\/install$/.test(reqPath)) {
+      const packId = decodeURIComponent(reqPath.split("/")[5] ?? "");
+      const body = (options?.body ?? {}) as Record<string, unknown>;
+      return {
+        ok: true,
+        alreadyInstalled: false,
+        extension: {
+          name: packId,
+          title: packId === "group-digest-pro" ? "群聊梳理 Pro" : packId,
+          description: "精选扩展包",
+          filePath: `/tmp/world-extensions/${packId}/index.mjs`,
+          packageKind: "directory",
+          scopeKey: String(body.scopeKey ?? "*"),
+          enabled: true,
+          mode: "standard",
+          status: "active",
+          consecutiveFailures: 0,
+          activeRevision: 1,
+          manifest: {
+            name: packId,
+            title: packId === "group-digest-pro" ? "群聊梳理 Pro" : packId,
+            version: "1.0.0",
+            description: "精选扩展包",
+            hooks: ["onCommand"],
+            commands: [{ name: "梳理", description: "梳理群聊重点", permission: "anyone" }],
+          },
+          createdAt: "2026-12-22T05:00:00Z",
+          updatedAt: "2026-12-22T05:00:00Z",
+        },
+        pack: {
+          id: packId,
+          name: packId,
+          title: packId === "group-digest-pro" ? "群聊梳理 Pro" : packId,
+          description: "一键总结群聊重点、决策与待办",
+          packageKind: "directory",
+          category: "productivity",
+          tags: ["摘要"],
+          commands: ["梳理"],
+          hooks: ["onCommand"],
+          highlights: ["开箱即用"],
+          installed: true,
+          enabled: true,
+        },
+      };
+    }
+    if (/^\/api\/world\/extensions\/[^/]+\/logs$/.test(reqPath)) {
       const extName = decodeURIComponent(reqPath.split("/")[4] ?? "");
       return {
         ok: true,
-        extName,
-        hook: "onCommand",
-        decision: { action: "reply", text: "签到成功！获得 +18 积分，已连续签到 3 天。" },
-        durationMs: 6,
-        logs: ["[checkin] user=试跑用户 streak=3"],
-        repliedText: "签到成功！获得 +18 积分，已连续签到 3 天。",
-        sideEffects: false,
+        name: extName,
+        logs: [
+          {
+            id: "log-1",
+            extName,
+            hook: "onCommand",
+            scopeKey: "telegram/bot42/group/-10088/topic/7",
+            action: "reply",
+            durationMs: 12,
+            ok: true,
+            timestamp: "2026-12-22T05:10:00Z",
+            logs: ["[digest] loaded 18 messages", "[digest] rendered report.html"],
+            detail: "响应 /梳理 指令",
+          },
+          {
+            id: "log-2",
+            extName,
+            hook: "onSchedule",
+            scopeKey: "*",
+            action: "error",
+            durationMs: 45,
+            ok: false,
+            timestamp: "2026-12-22T05:15:00Z",
+            error: "TypeError: Cannot read properties of undefined",
+          },
+        ],
+      };
+    }
+    if (/^\/api\/world\/extensions\/[^/]+\/dry-run$/.test(reqPath)) {
+      const extName = decodeURIComponent(reqPath.split("/")[4] ?? "");
+      const body = (options?.body ?? {}) as Record<string, unknown>;
+      const hasSteps = Array.isArray(body.steps) && body.steps.length > 0;
+      return {
+        ok: true,
+        result: {
+          ok: true,
+          extName,
+          hook: body.kind === "interaction" ? "onEvent" : "onCommand",
+          decision: { action: "reply", text: "签到成功！获得 +18 积分，已连续签到 3 天。" },
+          durationMs: 6,
+          logs: ["[checkin] user=试跑用户 streak=3"],
+          repliedText: "签到成功！获得 +18 积分，已连续签到 3 天。",
+          ...(hasSteps
+            ? {
+                steps: [
+                  {
+                    index: 0,
+                    hook: "onEvent",
+                    decision: { action: "next" },
+                    durationMs: 2,
+                    logs: ["[step1] pass"],
+                  },
+                  {
+                    index: 1,
+                    hook: "onCommand",
+                    decision: { action: "reply", text: "步骤二完成" },
+                    durationMs: 4,
+                    logs: ["[step2] replied"],
+                    repliedText: "步骤二完成",
+                  },
+                ],
+              }
+            : {}),
+          sideEffects: false,
+        },
       };
     }
     if (/^\/api\/world\/extensions\/[^/]+\/files-source$/.test(reqPath)) {
@@ -451,8 +589,11 @@ vi.mock("@prismshadow/penguin-ui", () => ({
     h("div", { "data-ui": "dropdown" }, button as never, open ? h("div", { "data-ui": "dropdown-menu" }, children as never) : null),
   Menu: ({ label, children }: { label?: string; children?: unknown }) =>
     h("div", { role: "menu", "aria-label": label }, children as never),
-  MenuItem: ({ label, onSelect }: { label?: unknown; onSelect?: () => void }) =>
-    h("button", { type: "button", role: "menuitem", onClick: onSelect }, label as never),
+  MenuItem: ({ label, onSelect }: { label?: unknown; onSelect?: () => void }) => {
+    mocks.renderedButtons.push({ label: String(label ?? ""), onClick: onSelect });
+    return h("button", { type: "button", role: "menuitem", onClick: onSelect }, label as never);
+  },
+  MenuSeparator: () => h("div", { role: "separator" }),
   Badge: ({ children }: { children?: unknown }) => h("span", { "data-ui": "badge" }, children as never),
   Button: ({
     children,
@@ -1861,6 +2002,12 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       "components/extensions/extension-config-helpers.ts",
       "components/extensions/ExtensionKvTab.tsx",
       "components/extensions/ExtensionDataFilesSection.tsx",
+      "components/extensions/ExtensionLogsSection.tsx",
+      "components/extensions/CuratedPacksSection.tsx",
+      "components/extensions/ExtensionDryRunTab.tsx",
+      "components/extensions/ExtensionDryRunResultPanel.tsx",
+      "components/extensions/ExtensionCreateDrawer.tsx",
+      "components/extensions/ExtensionRowActions.tsx",
       "components/extensions/ExtensionsSection.tsx",
     ]) {
       const full = path.join(WEB_ROOT, gated);
@@ -2115,10 +2262,29 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(extPanelHtml).toContain("group-checkin");
     expect(extPanelHtml).toContain("编辑");
     expect(extPanelHtml).toContain("试跑");
-    expect(extPanelHtml).toContain("重载");
-    expect(extPanelHtml).toContain("停用");
-    expect(extPanelHtml).toContain("删除");
+    expect(extPanelHtml).toContain('data-ui="dropdown"');
+    // Secondary actions stay tucked inside the narrow-dock overflow menu when closed
+    expect(extPanelHtml).not.toContain('data-ui="dropdown-menu"');
 
+    // Open row overflow menu exposes 重载 / 停用 / 删除 and triggers reload API
+    const { ExtensionRowActions } = await importWeb<{
+      ExtensionRowActions: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionRowActions.tsx");
+    mocks.renderedButtons.length = 0;
+    const openRowActionsHtml = renderToStaticMarkup(
+      h(ExtensionRowActions as never, {
+        extension: sampleExtension,
+        disabled: false,
+        defaultMenuOpen: true,
+        onOpenWorkbench: vi.fn(),
+        onReload: (name: string) => void api.reloadWorldExtension!(name),
+        onToggleEnabled: vi.fn(),
+        onRequestDelete: vi.fn(),
+      }),
+    );
+    expect(openRowActionsHtml).toContain("重载");
+    expect(openRowActionsHtml).toContain("停用");
+    expect(openRowActionsHtml).toContain("删除");
     const reloadBtn = mocks.renderedButtons.find((b) => b.label === "重载");
     expect(reloadBtn).toBeDefined();
     reloadBtn!.onClick?.();
@@ -2592,6 +2758,281 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       }),
     );
     expect(sectionHtml).toContain("扩展包");
-    expect(sectionHtml).toContain("配置");
+    expect(sectionHtml).toContain('data-ui="dropdown"');
+    const { ExtensionRowActions } = await importWeb<{
+      ExtensionRowActions: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionRowActions.tsx");
+    const dirRowMenuHtml = renderToStaticMarkup(
+      h(ExtensionRowActions as never, {
+        extension: dirExtension,
+        disabled: false,
+        defaultMenuOpen: true,
+        onOpenWorkbench: vi.fn(),
+        onReload: vi.fn(),
+        onToggleEnabled: vi.fn(),
+        onRequestDelete: vi.fn(),
+      }),
+    );
+    expect(dirRowMenuHtml).toContain("配置");
+    expect(dirRowMenuHtml).toContain("重载");
+    expect(dirRowMenuHtml).toContain("停用");
+    expect(dirRowMenuHtml).toContain("删除");
+  });
+
+  it("C16: supports curated pack APIs & drawer, mockSessionText/interaction/steps dry-run, runtime logs section, and Simple View preset refinement", async () => {
+    const overview = makeSampleOverview();
+    const scopeKey = overview.scopes[0]!.scopeKey;
+
+    // 1. New API wrappers: fetchWorldExtensionPacks, installWorldExtensionPack, fetchWorldExtensionLogs, dryRunWorldExtension (mockSessionText/buttonId/steps)
+    const api = await importWeb<Record<string, (...args: unknown[]) => Promise<unknown>>>("../src/web/api.ts");
+    const packsRes = (await api.fetchWorldExtensionPacks!()) as { packs: Array<{ id: string }> };
+    expect(packsRes.packs.map((p) => p.id)).toContain("group-digest-pro");
+
+    const installRes = (await api.installWorldExtensionPack!("group-digest-pro", {
+      scopeKey,
+      overwrite: false,
+    })) as { ok: boolean; extension: { name: string } };
+    expect(installRes.ok).toBe(true);
+    expect(installRes.extension.name).toBe("group-digest-pro");
+
+    const logsRes = (await api.fetchWorldExtensionLogs!("group-digest-pro", 30)) as {
+      logs: Array<{ id: string }>;
+    };
+    expect(logsRes.logs).toHaveLength(2);
+
+    const dryRes = (await api.dryRunWorldExtension!("group-digest-pro", {
+      kind: "interaction",
+      subType: "button",
+      buttonId: "confirm_digest",
+      mockSessionText: '{"summary":"今日结论"}',
+      steps: [{ kind: "message", text: "/梳理" }],
+    })) as { ok: boolean; hook: string; steps?: Array<{ index: number }> };
+    expect(dryRes.ok).toBe(true);
+    expect(dryRes.hook).toBe("onEvent");
+    expect(dryRes.steps).toHaveLength(2);
+
+    const calls = mocks.apiFetchCalls.map((c) => `${String(c.options?.method ?? "GET")} ${c.path}`);
+    expect(calls).toContain("GET /api/world/extensions/packs");
+    expect(calls).toContain("POST /api/world/extensions/packs/group-digest-pro/install");
+    expect(calls).toContain("GET /api/world/extensions/group-digest-pro/logs");
+    expect(calls).toContain("POST /api/world/extensions/group-digest-pro/dry-run");
+    const dryCall = mocks.apiFetchCalls.find((c) => c.path === "/api/world/extensions/group-digest-pro/dry-run");
+    expect(dryCall?.options?.body).toMatchObject({
+      buttonId: "confirm_digest",
+      mockSessionText: '{"summary":"今日结论"}',
+    });
+
+    // 2. Simple View preset gently guides Penguin AI to inspect curated packs first without adding any card wall
+    const intentsMod = await importWeb<{
+      buildScopeIntents: (scope: WorldScopeNode) => Array<{
+        id: string;
+        title: string;
+        example: string;
+        prompt: string;
+      }>;
+    }>("../src/web/components/WorldSimpleIntents.ts");
+    const extIntent = intentsMod.buildScopeIntents(overview.scopes[0]!).find((i) => i.id === "im-extension-play");
+    expect(extIntent?.prompt).toContain("群聊梳理");
+    expect(extIntent?.prompt).toContain("多源链接捕手");
+    expect(extIntent?.prompt).toContain("AI 读空气");
+    expect(extIntent?.prompt).toContain("每日签到");
+    expect(extIntent?.prompt).toContain("3 秒");
+
+    // 3. ExtensionCreateDrawer: top curated packs RuledSection + one-click install
+    const { ExtensionCreateDrawer } = await importWeb<{
+      ExtensionCreateDrawer: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionCreateDrawer.tsx");
+    mocks.renderedButtons.length = 0;
+    const onCreated = vi.fn();
+    const onRefresh = vi.fn(async () => undefined);
+    const createPacksHtml = renderToStaticMarkup(
+      h(ExtensionCreateDrawer as never, {
+        open: true,
+        bindings: overview.bindings,
+        scopes: overview.scopes,
+        defaultScopeKey: scopeKey,
+        initialPacks: [
+          {
+            id: "group-digest-pro",
+            name: "group-digest-pro",
+            title: "群聊梳理 Pro",
+            description: "一键总结群聊重点、决策与待办。",
+            packageKind: "directory",
+            category: "productivity",
+            tags: ["摘要"],
+            commands: ["梳理", "日报"],
+            hooks: ["onCommand", "onSchedule"],
+            highlights: [],
+            installed: false,
+          },
+          {
+            id: "group-checkin",
+            name: "group-checkin",
+            title: "每日签到",
+            description: "免 @ 秒回签到领积分。",
+            packageKind: "single_file",
+            category: "engagement",
+            tags: ["签到"],
+            commands: ["签到"],
+            hooks: ["onCommand"],
+            highlights: [],
+            installed: true,
+            enabled: true,
+          },
+        ],
+        onCreated,
+        onRefresh,
+        onClose: vi.fn(),
+      }),
+    );
+    expect(createPacksHtml).toContain("精选扩展包（3 秒一键启用）");
+    expect(createPacksHtml).toContain("群聊梳理 Pro");
+    expect(createPacksHtml).toContain("/梳理 · /日报");
+    expect(createPacksHtml).toContain("一键启用");
+    expect(createPacksHtml).toContain("已启用");
+    expect(createPacksHtml).toContain("模板快速创建");
+    expect(createPacksHtml).toContain("自定义插件");
+
+    const enablePackBtn = mocks.renderedButtons.find((b) => b.label === "一键启用");
+    expect(enablePackBtn).toBeDefined();
+    enablePackBtn!.onClick?.();
+    await vi.waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ name: "group-digest-pro" }));
+    });
+
+    // 4. ExtensionDryRunTab: interaction/buttonId + mockSessionText + multi-step result summary
+    const { ExtensionDryRunTab } = await importWeb<{
+      ExtensionDryRunTab: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionDryRunTab.tsx");
+    const sampleExt = {
+      name: "group-digest-pro",
+      title: "群聊梳理 Pro",
+      description: "群聊摘要",
+      filePath: "/tmp/world-extensions/group-digest-pro/index.mjs",
+      scopeKey,
+      enabled: true,
+      mode: "standard" as const,
+      status: "active" as const,
+      consecutiveFailures: 0,
+      activeRevision: 1,
+      manifest: {
+        name: "group-digest-pro",
+        title: "群聊梳理 Pro",
+        version: "1.0.0",
+        description: "群聊摘要",
+        hooks: ["onCommand" as const, "onEvent" as const],
+        commands: [{ name: "梳理", description: "梳理群聊", permission: "anyone" as const }],
+      },
+      createdAt: "2026-12-22T05:00:00Z",
+      updatedAt: "2026-12-22T05:00:00Z",
+    };
+    mocks.renderedButtons.length = 0;
+    const dryRunHtml = renderToStaticMarkup(
+      h(ExtensionDryRunTab as never, {
+        extension: sampleExt,
+        defaultScopeKey: scopeKey,
+        initialTriggerMode: "interaction",
+        initialMockSessionText: '{"summary":"今日结论"}',
+        initialResult: {
+          ok: true,
+          extName: "group-digest-pro",
+          hook: "onEvent",
+          decision: { action: "reply", text: "已确认生成日报" },
+          durationMs: 11,
+          logs: ["[digest] mock session hit"],
+          repliedText: "已确认生成日报",
+          steps: [
+            {
+              index: 0,
+              hook: "onEvent",
+              decision: { action: "next" },
+              durationMs: 3,
+              logs: ["[step1] button parsed"],
+            },
+            {
+              index: 1,
+              hook: "onCommand",
+              decision: { action: "reply", text: "已确认生成日报" },
+              durationMs: 8,
+              logs: ["[step2] rendered"],
+              repliedText: "已确认生成日报",
+            },
+          ],
+          sideEffects: false,
+        },
+      }),
+    );
+    expect(dryRunHtml).toContain("按钮点击");
+    expect(dryRunHtml).toContain("按钮 ID (buttonId)");
+    expect(dryRunHtml).toContain("模拟隔离 Agent 返回（mockSessionText）");
+    expect(dryRunHtml).toContain("分步执行结果 (2)");
+    expect(dryRunHtml).toContain("步骤 1 · 事件监听");
+    expect(dryRunHtml).toContain("步骤 2 · 斜杠指令");
+
+    const runDryBtn = mocks.renderedButtons.find((b) => b.label === "运行试跑");
+    expect(runDryBtn).toBeDefined();
+    mocks.apiFetchCalls.length = 0;
+    runDryBtn!.onClick?.();
+    await vi.waitFor(() => {
+      const hit = mocks.apiFetchCalls.find((c) => c.path === "/api/world/extensions/group-digest-pro/dry-run");
+      expect(hit?.options?.body).toMatchObject({
+        kind: "interaction",
+        subType: "button",
+        buttonId: "action_1",
+        mockSessionText: '{"summary":"今日结论"}',
+      });
+    });
+
+    // 5. ExtensionLogsSection mounted inside ExtensionKvTab renders status, hook, duration, ctx.log & error + refresh
+    const { ExtensionKvTab } = await importWeb<{
+      ExtensionKvTab: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionKvTab.tsx");
+    mocks.renderedButtons.length = 0;
+    const kvWithLogsHtml = renderToStaticMarkup(
+      h(ExtensionKvTab as never, {
+        extensionName: "group-digest-pro",
+        initialEntries: [],
+        initialDataFiles: [],
+        initialLogs: [
+          {
+            id: "log-1",
+            extName: "group-digest-pro",
+            hook: "onCommand",
+            scopeKey,
+            action: "reply",
+            durationMs: 12,
+            ok: true,
+            timestamp: "2026-12-22T05:10:00Z",
+            logs: ["[digest] loaded 18 messages", "[digest] rendered report.html"],
+            detail: "响应 /梳理 指令",
+          },
+          {
+            id: "log-2",
+            extName: "group-digest-pro",
+            hook: "onSchedule",
+            scopeKey: "*",
+            action: "error",
+            durationMs: 45,
+            ok: false,
+            timestamp: "2026-12-22T05:15:00Z",
+            error: "TypeError: Cannot read properties of undefined",
+          },
+        ],
+      }),
+    );
+    expect(kvWithLogsHtml).toContain("运行日志");
+    expect(kvWithLogsHtml).toContain("最近 2 条");
+    expect(kvWithLogsHtml).toContain("斜杠指令 · 秒回");
+    expect(kvWithLogsHtml).toContain("12ms");
+    expect(kvWithLogsHtml).toContain("[digest] loaded 18 messages");
+    expect(kvWithLogsHtml).toContain("定时任务 · 执行异常");
+    expect(kvWithLogsHtml).toContain("45ms");
+    expect(kvWithLogsHtml).toContain("TypeError: Cannot read properties of undefined");
+
+    // Verify ExtensionLogsSection stays strictly <= 180 lines
+    const logsLines = fs
+      .readFileSync(path.join(WEB_ROOT, "components/extensions/ExtensionLogsSection.tsx"), "utf8")
+      .split(/\r?\n/).length;
+    expect(logsLines).toBeLessThanOrEqual(180);
   });
 });

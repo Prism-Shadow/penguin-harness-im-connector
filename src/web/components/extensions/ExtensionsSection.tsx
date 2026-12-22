@@ -19,7 +19,6 @@ import {
   TableHead,
   TableHeaderCell,
   TableRow,
-  TextAction,
   toastError,
   toastSuccess,
 } from "@prismshadow/penguin-ui";
@@ -42,6 +41,7 @@ import {
   resolveExtensionStatus,
 } from "./extension-helpers";
 import { ExtensionCreateDrawer } from "./ExtensionCreateDrawer";
+import { ExtensionRowActions } from "./ExtensionRowActions";
 import {
   ExtensionWorkbenchDrawer,
   type ExtensionWorkbenchTab,
@@ -174,7 +174,12 @@ function ExtensionsTable({
                 <span className="text-fg-subtle">{formatExtensionTriggers(ext)}</span>
               </TableCell>
               <TableCell>
-                <span className="font-mono text-fg-subtle">{ext.scopeKey || "*"}</span>
+                <span
+                  className="block max-w-[140px] truncate font-mono text-fg-subtle"
+                  title={ext.scopeKey || "*"}
+                >
+                  {ext.scopeKey || "*"}
+                </span>
               </TableCell>
               <TableCell nowrap>
                 <span className="inline-flex items-center gap-1.5">
@@ -183,32 +188,14 @@ function ExtensionsTable({
                 </span>
               </TableCell>
               <TableCell align="right" nowrap>
-                <span className="inline-flex items-center gap-2">
-                  <TextAction disabled={disabled} onClick={() => onOpenWorkbench(ext, "source")}>
-                    编辑
-                  </TextAction>
-                  {(ext.manifest?.configSchema?.length ?? 0) > 0 && (
-                    <TextAction disabled={disabled} onClick={() => onOpenWorkbench(ext, "config")}>
-                      配置
-                    </TextAction>
-                  )}
-                  <TextAction disabled={disabled} onClick={() => onOpenWorkbench(ext, "dryrun")}>
-                    试跑
-                  </TextAction>
-                  <TextAction disabled={disabled} onClick={() => onReload(ext.name)}>
-                    重载
-                  </TextAction>
-                  <TextAction disabled={disabled} onClick={() => onToggleEnabled(ext)}>
-                    {ext.enabled ? "停用" : "启用"}
-                  </TextAction>
-                  <TextAction
-                    tone="danger"
-                    disabled={disabled}
-                    onClick={() => onRequestDelete(ext.name)}
-                  >
-                    删除
-                  </TextAction>
-                </span>
+                <ExtensionRowActions
+                  extension={ext}
+                  disabled={disabled}
+                  onOpenWorkbench={onOpenWorkbench}
+                  onReload={onReload}
+                  onToggleEnabled={onToggleEnabled}
+                  onRequestDelete={onRequestDelete}
+                />
               </TableCell>
             </TableRow>
           );

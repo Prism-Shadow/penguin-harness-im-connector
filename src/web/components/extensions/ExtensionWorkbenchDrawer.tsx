@@ -15,6 +15,7 @@ import type {
   WorldExtensionPackageFileInfo,
   WorldExtensionRecord,
   WorldExtensionRevisionRecord,
+  WorldExtensionRuntimeLogEntry,
   WorldOverviewResponse,
 } from "../../../shared/vocabulary.js";
 import {
@@ -48,6 +49,7 @@ export interface ExtensionWorkbenchDrawerProps {
   initialKvEntries?: readonly WorldExtensionKvEntry[];
   initialDataFiles?: readonly WorldExtensionDataFileInfo[];
   initialFilePreview?: ExtensionDataFilePreview | null;
+  initialLogs?: readonly WorldExtensionRuntimeLogEntry[];
   onRefresh: () => Promise<void>;
   onClose: () => void;
 }
@@ -75,6 +77,7 @@ export function ExtensionWorkbenchDrawer({
   initialKvEntries,
   initialDataFiles,
   initialFilePreview,
+  initialLogs,
   onRefresh,
   onClose,
 }: ExtensionWorkbenchDrawerProps) {
@@ -184,6 +187,7 @@ export function ExtensionWorkbenchDrawer({
             initialEntries={initialKvEntries}
             initialDataFiles={initialDataFiles}
             initialFilePreview={initialFilePreview}
+            initialLogs={initialLogs}
           />
         )}
       </div>

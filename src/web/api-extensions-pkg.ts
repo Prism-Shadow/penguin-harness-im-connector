@@ -7,17 +7,21 @@ import { apiFetch } from "@prismshadow/penguin-web-plugin";
 import type {
   WorldExtensionConfigField,
   WorldExtensionDataFileInfo,
+  WorldExtensionPackInfo,
   WorldExtensionPackageFileInfo,
   WorldExtensionPackageKind,
   WorldExtensionRecord,
   WorldExtensionRevisionRecord,
+  WorldExtensionRuntimeLogEntry,
 } from "../shared/vocabulary.js";
 
 export type {
   WorldExtensionConfigField,
   WorldExtensionDataFileInfo,
+  WorldExtensionPackInfo,
   WorldExtensionPackageFileInfo,
   WorldExtensionPackageKind,
+  WorldExtensionRuntimeLogEntry,
 };
 
 /** Response envelope for `GET /api/world/extensions/:name/files-source`. */
@@ -204,4 +208,70 @@ export async function fetchWorldExtensionDataFileText(
     throw new Error(`读取文件失败 (HTTP ${res.status})`);
   }
   return res.text();
+}
+
+/** Response envelope for `GET /api/world/extensions/packs`. */
+export interface WorldExtensionPacksResponse {
+  ok?: boolean;
+  packs: WorldExtensionPackInfo[];
+}
+
+/** Optional install options for `POST /api/world/extensions/packs/:packId/install`. */
+export interface InstallWorldExtensionPackInput {
+  scopeKey?: string;
+  overwrite?: boolean;
+}
+
+/** Response envelope for `POST /api/world/extensions/packs/:packId/install`. */
+export interface InstallWorldExtensionPackResponse {
+  ok: true;
+  alreadyInstalled: boolean;
+  extension: WorldExtensionRecord;
+  pack: WorldExtensionPackInfo;
+}
+
+/** Response envelope for `GET /api/world/extensions/:name/logs`. */
+export interface WorldExtensionLogsResponse {
+  ok?: boolean;
+  name: string;
+  logs: WorldExtensionRuntimeLogEntry[];
+}
+
+/** Lists curated ready-to-use World extension packs and their installation status. */
+export function fetchWorldExtensionPacks(): Promise<WorldExtensionPacksResponse> {
+  return apiFetch<WorldExtensionPacksResponse>("/api/world/extensions/packs", {
+    server: null,
+  });
+}
+
+/** Installs and enables a curated World extension pack in one click. */
+export function installWorldExtensionPack(
+  packId: string,
+  opts: InstallWorldExtensionPackInput = {},
+): Promise<InstallWorldExtensionPackResponse> {
+  return apiFetch<InstallWorldExtensionPackResponse>(
+    `/api/world/extensions/packs/${encodeURIComponent(packId)}/install`,
+    {
+      method: "POST",
+      body: {
+        ...(opts.scopeKey !== undefined ? { scopeKey: opts.scopeKey } : {}),
+        ...(opts.overwrite !== undefined ? { overwrite: opts.overwrite } : {}),
+      },
+      server: null,
+    },
+  );
+}
+
+/** Fetches recent runtime invocation logs (decisions, durations, `ctx.log`, errors) for an extension. */
+export function fetchWorldExtensionLogs(
+  name: string,
+  limit = 30,
+): Promise<WorldExtensionLogsResponse> {
+  return apiFetch<WorldExtensionLogsResponse>(
+    `/api/world/extensions/${encodeURIComponent(name)}/logs`,
+    {
+      query: { limit },
+      server: null,
+    },
+  );
 }

@@ -21,6 +21,7 @@ import {
 import type {
   WorldExtensionDataFileInfo,
   WorldExtensionKvEntry,
+  WorldExtensionRuntimeLogEntry,
 } from "../../../shared/vocabulary.js";
 import { listWorldExtensionKv } from "../../api-extensions";
 import {
@@ -32,12 +33,14 @@ import {
   ExtensionDataFilesSection,
   type ExtensionDataFilePreview,
 } from "./ExtensionDataFilesSection";
+import { ExtensionLogsSection } from "./ExtensionLogsSection";
 
 export interface ExtensionKvTabProps {
   extensionName: string;
   initialEntries?: readonly WorldExtensionKvEntry[];
   initialDataFiles?: readonly WorldExtensionDataFileInfo[];
   initialFilePreview?: ExtensionDataFilePreview | null;
+  initialLogs?: readonly WorldExtensionRuntimeLogEntry[];
 }
 
 export function ExtensionKvTab({
@@ -45,6 +48,7 @@ export function ExtensionKvTab({
   initialEntries,
   initialDataFiles,
   initialFilePreview,
+  initialLogs,
 }: ExtensionKvTabProps) {
   const [entries, setEntries] = useState<WorldExtensionKvEntry[]>(() =>
     initialEntries ? [...initialEntries] : [],
@@ -152,6 +156,11 @@ export function ExtensionKvTab({
         extensionName={extensionName}
         initialFiles={initialDataFiles}
         initialPreview={initialFilePreview}
+      />
+
+      <ExtensionLogsSection
+        extensionName={extensionName}
+        initialLogs={initialLogs}
       />
     </div>
   );

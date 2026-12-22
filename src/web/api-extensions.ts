@@ -7,6 +7,7 @@ import { apiFetch } from "@prismshadow/penguin-web-plugin";
 import type {
   WorldExtensionDryRunInput,
   WorldExtensionDryRunResult,
+  WorldExtensionDryRunStepResult,
   WorldExtensionKvEntry,
   WorldExtensionMode,
   WorldExtensionRecord,
@@ -21,6 +22,7 @@ export * from "./api-extensions-pkg";
 export type {
   WorldExtensionDryRunInput,
   WorldExtensionDryRunResult,
+  WorldExtensionDryRunStepResult,
   WorldExtensionKvEntry,
   WorldExtensionMode,
   WorldExtensionRecord,
@@ -224,18 +226,26 @@ export function rollbackWorldExtensionRevision(
 }
 
 /** Dry-runs a World extension against a synthetic or recent event with zero side effects. */
-export function dryRunWorldExtension(
+export async function dryRunWorldExtension(
   name: string,
   input: WorldExtensionDryRunInput = {},
 ): Promise<WorldExtensionDryRunResult> {
-  return apiFetch<WorldExtensionDryRunResult>(
-    `/api/world/extensions/${encodeURIComponent(name)}/dry-run`,
-    {
-      method: "POST",
-      body: input,
-      server: null,
+  const raw = await apiFetch<
+    WorldExtensionDryRunResult | { ok?: boolean; result?: WorldExtensionDryRunResult }
+  >(`/api/world/extensions/${encodeURIComponent(name)}/dry-run`, {
+    method: "POST",
+    body: {
+      ...input,
+      ...(input.mockSessionText !== undefined ? { mockSessionText: input.mockSessionText } : {}),
+      ...(input.buttonId !== undefined ? { buttonId: input.buttonId } : {}),
+      ...(input.steps !== undefined ? { steps: input.steps } : {}),
     },
-  );
+    server: null,
+  });
+  if (raw && typeof raw === "object" && "result" in raw && raw.result) {
+    return raw.result;
+  }
+  return raw as WorldExtensionDryRunResult;
 }
 
 /** Lists read-only KV state entries persisted by a World extension. */

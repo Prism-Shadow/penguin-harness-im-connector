@@ -1,6 +1,7 @@
 /**
  * Right-side `Drawer` for creating a World extension:
- * - Top section: 4 one-click starter template rows (`签到积分指令` / `关键词秒回` / `新人入群欢迎` / `定时群聊摘要`)
+ * - Top section: curated ready-to-use extension packs (`精选扩展包（3 秒一键启用）`)
+ * - Middle section: 4 lightweight single-file starter template rows
  * - Bottom section: minimal 3-field custom extension form (`名称` / `作用范围` / `标题`),
  *   folding `受限模式` switch and optional description inside default-closed `高级选项`.
  */
@@ -23,12 +24,14 @@ import {
 import type {
   WorldBindingRecord,
   WorldExtensionMode,
+  WorldExtensionPackInfo,
   WorldExtensionRecord,
   WorldExtensionTemplateInfo,
   WorldScopeNode,
 } from "../../../shared/vocabulary.js";
 import { createWorldExtension, listWorldExtensions } from "../../api-extensions";
 import { buildScopeSelectOptions } from "../filter-preset-meta";
+import { CuratedPacksSection } from "./CuratedPacksSection";
 import {
   DEFAULT_WORLD_EXTENSION_TEMPLATES,
   extractExactExtensionError,
@@ -40,6 +43,7 @@ export interface ExtensionCreateDrawerProps {
   bindings: readonly WorldBindingRecord[];
   scopes: readonly WorldScopeNode[];
   defaultScopeKey: string;
+  initialPacks?: readonly WorldExtensionPackInfo[];
   initialTemplates?: readonly WorldExtensionTemplateInfo[];
   busy?: boolean;
   onCreated: (extension: WorldExtensionRecord) => void;
@@ -249,6 +253,7 @@ export function ExtensionCreateDrawer({
   bindings,
   scopes,
   defaultScopeKey,
+  initialPacks,
   initialTemplates,
   busy = false,
   onCreated,
@@ -337,6 +342,15 @@ export function ExtensionCreateDrawer({
       onClose={onClose}
     >
       <div className="space-y-6 p-4">
+        <CuratedPacksSection
+          open={open}
+          scopeKey={effectiveScope}
+          initialPacks={initialPacks}
+          disabled={controlsDisabled}
+          onInstalled={onCreated}
+          onRefresh={onRefresh}
+        />
+
         <ExtensionTemplatesList
           templates={templates}
           creatingTemplateId={creatingTemplateId}

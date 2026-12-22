@@ -1,18 +1,16 @@
 /**
- * Tab 3 of `ExtensionWorkbenchDrawer`:
+ * Tab 4 of `ExtensionWorkbenchDrawer`:
  * Zero-side-effect dry-run runner supporting real recent messages OR synthetic trigger modes
- * (`斜杠指令` / `新人入群` / `定时触发` / `出站改写`).
+ * (`斜杠指令` / `新人入群` / `定时触发` / `按钮点击` / `出站改写`) plus optional
+ * `mockSessionText` to test `ctx.session.run` parsing & rendering without LLM token spend.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   ChoiceGroup,
-  Dot,
+  CollapsibleSection,
   Input,
-  KeyValue,
-  KeyValueRow,
   Notice,
-  RuledSection,
   Select,
   Textarea,
   toastError,
@@ -25,18 +23,21 @@ import type {
 } from "../../../shared/vocabulary.js";
 import { dryRunWorldExtension } from "../../api-extensions";
 import { formatActivityOptionLabel } from "../filter-preset-meta";
-import {
-  EXTENSION_HOOK_LABELS,
-  extractExactExtensionError,
-  resolveExtensionDecisionSummary,
-} from "./extension-helpers";
+import { extractExactExtensionError } from "./extension-helpers";
+import { DryRunResultPanel } from "./ExtensionDryRunResultPanel";
 
-export type ExtensionDryRunTriggerMode = "command" | "notice" | "schedule" | "outbound";
+export type ExtensionDryRunTriggerMode =
+  | "command"
+  | "notice"
+  | "schedule"
+  | "interaction"
+  | "outbound";
 
 const TRIGGER_OPTIONS = [
   { value: "command", label: "斜杠指令" },
   { value: "notice", label: "新人入群" },
   { value: "schedule", label: "定时触发" },
+  { value: "interaction", label: "按钮点击" },
   { value: "outbound", label: "出站改写" },
 ] as const;
 
@@ -45,6 +46,8 @@ export interface ExtensionDryRunTabProps {
   defaultScopeKey?: string;
   recentActivity?: readonly WorldActivityEntry[];
   initialResult?: WorldExtensionDryRunResult | null;
+  initialTriggerMode?: ExtensionDryRunTriggerMode;
+  initialMockSessionText?: string;
   autoRunSignal?: number;
 }
 
@@ -75,6 +78,8 @@ function buildDryRunPayload({
   triggerMode,
   sampleText,
   scheduleId,
+  buttonId,
+  mockSessionText,
 }: {
   extension: WorldExtensionRecord;
   defaultScopeKey?: string;
@@ -82,6 +87,8 @@ function buildDryRunPayload({
   triggerMode: ExtensionDryRunTriggerMode;
   sampleText: string;
   scheduleId: string;
+  buttonId: string;
+  mockSessionText: string;
 }): WorldExtensionDryRunInput {
   const scopeKey =
     extension.scopeKey && extension.scopeKey !== "*"
@@ -91,6 +98,7 @@ function buildDryRunPayload({
   const payload: WorldExtensionDryRunInput = {
     ...(scopeKey ? { scopeKey } : {}),
     ...(eventId.trim() ? { eventId: eventId.trim() } : {}),
+    ...(mockSessionText.trim() ? { mockSessionText } : {}),
     senderLabel: "试跑用户",
   };
 
@@ -102,6 +110,11 @@ function buildDryRunPayload({
     payload.kind = "schedule";
     payload.subType = "interval";
     payload.scheduleId = scheduleId.trim() || "default";
+  } else if (triggerMode === "interaction") {
+    payload.kind = "interaction";
+    payload.subType = "button";
+    payload.buttonId = buttonId.trim() || "action_1";
+    if (sampleText.trim()) payload.text = sampleText.trim();
   } else if (triggerMode === "outbound") {
     payload.kind = "message";
     payload.outboundText = sampleText.trim() || "待发出测试正文";
@@ -113,110 +126,36 @@ function buildDryRunPayload({
   return payload;
 }
 
-function DryRunResultBox({
-  label,
-  content,
-  muted = false,
-}: {
-  label: string;
-  content: string;
-  muted?: boolean;
-}) {
-  return (
-    <div className="space-y-1">
-      <div className="text-xs font-medium text-fg-muted">{label}</div>
-      <pre
-        className={`${muted ? "max-h-40 text-fg-muted" : "max-h-44 break-words text-fg"} overflow-auto whitespace-pre-wrap rounded-md border border-line-muted bg-surface px-3 py-2 font-mono text-xs`}
-      >
-        {content}
-      </pre>
-    </div>
-  );
-}
-
-function DryRunResultPanel({ result }: { result: WorldExtensionDryRunResult }) {
-  const summary = resolveExtensionDecisionSummary(result.decision);
-  const hookLabel = EXTENSION_HOOK_LABELS[result.hook] ?? result.hook;
-  const textOverride =
-    result.decision.action === "modify" ? result.decision.textOverride : undefined;
-  const reason =
-    "reason" in result.decision && typeof result.decision.reason === "string"
-      ? result.decision.reason
-      : undefined;
-
-  return (
-    <RuledSection title="试跑结果" level={3}>
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-muted bg-surface-muted/40 px-3 py-2">
-          <span className="inline-flex items-center gap-2 text-sm font-medium text-fg">
-            <Dot tone={result.ok ? summary.tone : "danger"} />
-            <span>{result.ok ? summary.label : "执行异常"}</span>
-            <span className="text-xs font-normal text-fg-muted">· {hookLabel}</span>
-          </span>
-          <span className="font-mono text-xs tabular-nums text-fg-muted">
-            耗时 {result.durationMs}ms
-          </span>
-        </div>
-
-        {(reason || !result.ok) && (
-          <KeyValue size="xs">
-            <KeyValueRow label="判定动作" mono>
-              {result.decision.action}
-            </KeyValueRow>
-            {reason && <KeyValueRow label="说明">{reason}</KeyValueRow>}
-          </KeyValue>
-        )}
-
-        {result.repliedText && (
-          <DryRunResultBox label="0 Token 秒回内容" content={result.repliedText} />
-        )}
-        {result.handoffPrompt && (
-          <DryRunResultBox label="转交 AI 提示词" content={result.handoffPrompt} />
-        )}
-        {textOverride && <DryRunResultBox label="改写后正文" content={textOverride} />}
-
-        {result.error && (
-          <Notice tone="danger">
-            <pre className="max-h-40 overflow-auto whitespace-pre-wrap font-mono text-xs">
-              {result.error}
-            </pre>
-          </Notice>
-        )}
-
-        {result.logs.length > 0 && (
-          <DryRunResultBox
-            label={`执行日志 (${result.logs.length})`}
-            content={result.logs.join("\n")}
-            muted
-          />
-        )}
-      </div>
-    </RuledSection>
-  );
-}
-
 function DryRunTriggerControls({
   triggerMode,
   recentCandidates,
   selectedActivityId,
   scheduleId,
+  buttonId,
   sampleText,
+  mockSessionText,
   running,
   onTriggerModeChange,
   onSelectActivity,
   onScheduleIdChange,
+  onButtonIdChange,
   onSampleTextChange,
+  onMockSessionTextChange,
 }: {
   triggerMode: ExtensionDryRunTriggerMode;
   recentCandidates: readonly WorldActivityEntry[];
   selectedActivityId: string;
   scheduleId: string;
+  buttonId: string;
   sampleText: string;
+  mockSessionText: string;
   running: boolean;
   onTriggerModeChange: (next: ExtensionDryRunTriggerMode) => void;
   onSelectActivity: (id: string) => void;
   onScheduleIdChange: (value: string) => void;
+  onButtonIdChange: (value: string) => void;
   onSampleTextChange: (value: string) => void;
+  onMockSessionTextChange: (value: string) => void;
 }) {
   return (
     <>
@@ -258,6 +197,25 @@ function DryRunTriggerControls({
           placeholder="例如：daily-digest"
           onChange={(e) => onScheduleIdChange(e.target.value)}
         />
+      ) : triggerMode === "interaction" ? (
+        <div className="space-y-3">
+          <Input
+            label="按钮 ID (buttonId)"
+            size="sm"
+            value={buttonId}
+            disabled={running}
+            placeholder="例如：confirm_digest 或 vote:yes"
+            onChange={(e) => onButtonIdChange(e.target.value)}
+          />
+          <Input
+            label="附带文本（可选）"
+            size="sm"
+            value={sampleText}
+            disabled={running}
+            placeholder="可选：按钮关联的消息正文或回调文本"
+            onChange={(e) => onSampleTextChange(e.target.value)}
+          />
+        </div>
       ) : (
         <Textarea
           label={triggerMode === "outbound" ? "待发出回复正文" : "模拟消息 / 事件正文"}
@@ -268,6 +226,23 @@ function DryRunTriggerControls({
           onChange={(e) => onSampleTextChange(e.target.value)}
         />
       )}
+
+      <CollapsibleSection
+        title="模拟隔离 Agent 返回（mockSessionText）"
+        meta={mockSessionText.trim() ? "已填写" : "可选 · 0 Token 测 ctx.session.run"}
+        defaultOpen={Boolean(mockSessionText.trim())}
+      >
+        <div className="p-3">
+          <Textarea
+            aria-label="模拟隔离 Agent 返回（mockSessionText）"
+            rows={4}
+            value={mockSessionText}
+            disabled={running}
+            placeholder='可选：粘贴 JSON 或纯文本作为 ctx.session.run() 的模拟返回，例如 {"summary":"今日结论"}'
+            onChange={(e) => onMockSessionTextChange(e.target.value)}
+          />
+        </div>
+      </CollapsibleSection>
     </>
   );
 }
@@ -277,9 +252,11 @@ export function ExtensionDryRunTab({
   defaultScopeKey,
   recentActivity = [],
   initialResult = null,
+  initialTriggerMode,
+  initialMockSessionText = "",
   autoRunSignal,
 }: ExtensionDryRunTabProps) {
-  const initialMode = resolveDefaultTriggerMode(extension);
+  const initialMode = initialTriggerMode ?? resolveDefaultTriggerMode(extension);
   const [triggerMode, setTriggerMode] = useState<ExtensionDryRunTriggerMode>(initialMode);
   const [selectedActivityId, setSelectedActivityId] = useState("");
   const [eventId, setEventId] = useState("");
@@ -287,6 +264,8 @@ export function ExtensionDryRunTab({
   const [scheduleId, setScheduleId] = useState(
     () => extension.manifest?.schedules?.[0]?.id || "default",
   );
+  const [buttonId, setButtonId] = useState("action_1");
+  const [mockSessionText, setMockSessionText] = useState(initialMockSessionText);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<WorldExtensionDryRunResult | null>(initialResult);
   const [errorText, setErrorText] = useState<string | null>(null);
@@ -324,6 +303,8 @@ export function ExtensionDryRunTab({
         triggerMode,
         sampleText,
         scheduleId,
+        buttonId,
+        mockSessionText,
       });
       const res = await dryRunWorldExtension(extension.name, payload);
       setResult(res);
@@ -334,7 +315,16 @@ export function ExtensionDryRunTab({
     } finally {
       setRunning(false);
     }
-  }, [extension, defaultScopeKey, eventId, triggerMode, sampleText, scheduleId]);
+  }, [
+    extension,
+    defaultScopeKey,
+    eventId,
+    triggerMode,
+    sampleText,
+    scheduleId,
+    buttonId,
+    mockSessionText,
+  ]);
 
   const runRef = useRef(handleRun);
   runRef.current = handleRun;
@@ -353,12 +343,16 @@ export function ExtensionDryRunTab({
         recentCandidates={recentCandidates}
         selectedActivityId={selectedActivityId}
         scheduleId={scheduleId}
+        buttonId={buttonId}
         sampleText={sampleText}
+        mockSessionText={mockSessionText}
         running={running}
         onTriggerModeChange={handleTriggerModeChange}
         onSelectActivity={handleSelectActivity}
         onScheduleIdChange={setScheduleId}
+        onButtonIdChange={setButtonId}
         onSampleTextChange={setSampleText}
+        onMockSessionTextChange={setMockSessionText}
       />
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

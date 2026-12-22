@@ -148,8 +148,8 @@ function buildImScopeIntents(label: string): SimpleChatIntent[] {
       id: "im-extension-play",
       icon: "sparkles",
       title: "给群加个小指令或自动玩法",
-      example: "比如签到积分、查天气、新人进群欢迎或定时总结，不费大模型",
-      prompt: `请帮我给「${label}」写一个免 @、不消耗大模型的群聊小插件（使用 world_extension 工具创建并试跑验证）。我想实现的功能是：`,
+      example: "比如群聊梳理、多源链接捕手、AI 读空气或每日签到，3 秒即可直接启用",
+      prompt: `请先用 world_extension 查看当前可用能力与开箱即用的精选扩展包（如群聊梳理、多源链接捕手、AI 读空气、每日签到，3 秒可直接启用）；有合适现成包就先帮我启用，如果想定制专属流程再帮我给「${label}」编写并试跑验证。我想实现的效果是：`,
       inspirations: [
         {
           label: "加个 /签到 和积分榜",
