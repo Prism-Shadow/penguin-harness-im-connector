@@ -2,6 +2,11 @@
  * L4 World Engine barrel for `@penguinharness/world`.
  */
 export * from "./controller.js";
+export * from "./command-registry.js";
+export * from "./extension-templates.js";
+export * from "./extension-host.js";
+export * from "./extension-manager.js";
+export * from "./extension-pipeline.js";
 export * from "./activity-collapse.js";
 export * from "./filter-presets.js";
 export * from "./filter-revisions.js";

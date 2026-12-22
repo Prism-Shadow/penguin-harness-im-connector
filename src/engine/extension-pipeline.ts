@@ -1,0 +1,440 @@
+/**
+ * Engine Inbound Pipeline Helpers for World Extensions (C2/C3).
+ *
+ * Bridges `NormalizedFrame` -> `WorldEvent` and orchestrates Pre-Gate and Before-Agent
+ * extension decisions cleanly so `lifecycle.ts` stays concise and strictly ≤ 850 lines.
+ *
+ * Strict DAG: imports ONLY `../shared/vocabulary.js`, `./extension-manager.js`,
+ * and `./runtime-bridge.js`.
+ */
+import type {
+  WorldActivityEntry,
+  WorldBindingRecord,
+  WorldEvent,
+  WorldExtensionMode,
+  WorldOutboxReceipt,
+  WorldPlatform,
+  WorldSenderTrustTier,
+} from "../shared/vocabulary.js";
+import type { WorldExtensionManager } from "./extension-manager.js";
+import {
+  PLATFORM_LABELS,
+  safeActivityPreview,
+  type ActivityRecordInput,
+  type DeliverOutboundArgs,
+  type NormalizedFrame,
+  type WorldIngestResult,
+} from "./runtime-bridge.js";
+
+export interface ExtensionPipelinePort {
+  extensionManager?: WorldExtensionManager;
+  now: () => number;
+  isTrustedController: (platform: WorldPlatform, botId: string, senderId?: string) => boolean;
+  recordActivity: (input: ActivityRecordInput) => WorldActivityEntry;
+  deliverOutbound: (args: DeliverOutboundArgs) => Promise<WorldOutboxReceipt>;
+}
+
+export interface WorldRequestExtensionWriteApprovalInput {
+  name: string;
+  sourceCode: string;
+  scopeKey?: string;
+  title?: string;
+  description?: string;
+  mode?: WorldExtensionMode;
+  enabled?: boolean;
+  note?: string;
+  requestedBy?: string;
+  sessionId?: string;
+}
+
+/** Converts a Layer 0 `NormalizedFrame` into a `WorldEvent` envelope for extension hooks. */
+export function buildWorldEventFromFrame(args: {
+  normalized: NormalizedFrame;
+  scopeKey: string;
+  botId: string;
+  chatLabel?: string;
+  topicLabel?: string;
+  senderTrustTier: WorldSenderTrustTier;
+}): WorldEvent {
+  const { normalized, scopeKey, botId, chatLabel, topicLabel, senderTrustTier } = args;
+  const rawMeta = normalized.metadata;
+  const rawKind = rawMeta?.eventKind;
+  const kind: WorldEvent["kind"] =
+    rawKind === "notice" || rawKind === "reaction" || rawKind === "interaction" || rawKind === "schedule"
+      ? rawKind
+      : "message";
+  const rawSubType = rawMeta?.eventSubType;
+  const subType: WorldEvent["subType"] =
+    typeof rawSubType === "string"
+      ? (rawSubType as WorldEvent["subType"])
+      : kind === "message"
+        ? "text"
+        : undefined;
+
+  return {
+    kind,
+    ...(subType ? { subType } : {}),
+    eventId: normalized.eventId,
+    platform: normalized.platform,
+    botId,
+    scopeKey,
+    chatId: normalized.chatId,
+    chatKind: normalized.chatKind,
+    ...(chatLabel ?? normalized.chatLabel ? { chatLabel: chatLabel ?? normalized.chatLabel } : {}),
+    ...(topicLabel ?? normalized.topicLabel ? { topicLabel: topicLabel ?? normalized.topicLabel } : {}),
+    ...(normalized.threadId ? { threadId: normalized.threadId } : {}),
+    ...(normalized.senderId ? { senderId: normalized.senderId } : {}),
+    ...(normalized.senderLabel ? { senderLabel: normalized.senderLabel } : {}),
+    senderTrustTier,
+    mentioned: normalized.mentioned,
+    text: normalized.text,
+    ...(normalized.historyAttachments.length > 0 ? { attachments: normalized.historyAttachments } : {}),
+    ...(typeof rawMeta?.reactionEmoji === "string" ? { reactionEmoji: rawMeta.reactionEmoji } : {}),
+    ...(normalized.replyToMessageId ? { targetMessageId: normalized.replyToMessageId } : {}),
+    timestamp: new Date(normalized.timestampMs).toISOString(),
+    ...(rawMeta ? { rawMeta } : {}),
+  };
+}
+
+/** Builds a minimal synthetic binding so Layer 0 can deliver extension replies on unbound scopes. */
+export function buildSyntheticExtensionBinding(
+  scopeKey: string,
+  normalized: NormalizedFrame,
+  nowMs: number,
+  tag = "extension",
+): WorldBindingRecord {
+  const nowIso = new Date(nowMs).toISOString();
+  return {
+    name: `${tag}:${normalized.platform}:${normalized.botId}`,
+    scopeKey,
+    sessionId: `world_${tag}`,
+    botId: normalized.botId,
+    platform: normalized.platform,
+    chatKind: normalized.chatKind,
+    chatLabel: normalized.chatLabel || normalized.chatId,
+    ...(normalized.topicLabel ? { topicLabel: normalized.topicLabel } : {}),
+    on: "all",
+    observe: false,
+    back: "reply",
+    emit: "final",
+    split: false,
+    markdown: true,
+    retainHistory: false,
+    enabled: true,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+export interface ExtensionPreGateOutcome {
+  earlyResult?: WorldIngestResult;
+  effectiveNormalized: NormalizedFrame;
+  handoffPrompt?: string;
+}
+
+/**
+ * Runs Stage 1-2 extension Pre-Gate (waitNextMessage -> extension command -> onEvent)
+ * BEFORE `discover_only` and `mention` gates. Zero-Token on `reply` / `drop`!
+ */
+export async function runExtensionPreGate(
+  host: ExtensionPipelinePort,
+  args: {
+    scopeKey: string;
+    normalized: NormalizedFrame;
+    bindings: WorldBindingRecord[];
+    nowMs: number;
+  },
+): Promise<ExtensionPreGateOutcome> {
+  const { scopeKey, normalized, bindings, nowMs } = args;
+  const manager = host.extensionManager;
+  if (!manager) return { effectiveNormalized: normalized };
+
+  const primary = bindings[0];
+  const botId = primary?.botId ?? normalized.botId;
+  const isTrusted = host.isTrustedController(normalized.platform, botId, normalized.senderId);
+  const worldEvent = buildWorldEventFromFrame({
+    normalized,
+    scopeKey,
+    botId,
+    ...(primary?.chatLabel ? { chatLabel: primary.chatLabel } : {}),
+    ...(primary?.topicLabel ? { topicLabel: primary.topicLabel } : {}),
+    senderTrustTier: isTrusted ? "trusted_controller" : "untrusted_member",
+  });
+
+  const dispatch = await manager.dispatchPreGateEvent(worldEvent);
+
+  // Built-in `/help` on unbound scopes can be served directly; bound scopes let `im-slash-cmds` handle all builtins.
+  if (dispatch.isBuiltinCommand) {
+    if (bindings.length === 0 && /^\/help(?:@[A-Za-z0-9_.-]+)?(?:\s|$)/i.test(normalized.text.trim())) {
+      const synthetic = buildSyntheticExtensionBinding(scopeKey, normalized, nowMs, "help");
+      const receipt = await host.deliverOutbound({
+        binding: synthetic,
+        chatId: normalized.chatId,
+        threadId: normalized.threadId,
+        replyToMessageId: normalized.eventId,
+        text: manager.formatHelpMessage(scopeKey),
+        markdown: true,
+        activitySummary: `已响应 /help 指令（${synthetic.chatLabel}）`,
+      });
+      return {
+        effectiveNormalized: normalized,
+        earlyResult: {
+          outcome: "observed",
+          reason: "im_help_command",
+          scopeKey,
+          eventId: normalized.eventId,
+          receipts: [receipt],
+        },
+      };
+    }
+    return { effectiveNormalized: normalized };
+  }
+
+  if (dispatch.waiterConsumed) {
+    host.recordActivity({
+      kind: "extension",
+      status: "ok",
+      platform: normalized.platform,
+      scopeKey,
+      chatLabel: primary?.chatLabel ?? normalized.chatLabel,
+      summary: "扩展多轮交互（waitNextMessage）已接收用户后续输入（零 Token）",
+      ...(safeActivityPreview(normalized.text) ? { detail: safeActivityPreview(normalized.text) } : {}),
+    });
+    return {
+      effectiveNormalized: normalized,
+      earlyResult: {
+        outcome: "observed",
+        reason: "extension_waiter_consumed",
+        scopeKey,
+        eventId: normalized.eventId,
+      },
+    };
+  }
+
+  if (!dispatch.handled || dispatch.decision.action === "next") {
+    return { effectiveNormalized: normalized };
+  }
+
+  const decision = dispatch.decision;
+  if (decision.action === "reply") {
+    const deliveryBinding = primary ?? buildSyntheticExtensionBinding(scopeKey, normalized, nowMs);
+    const receipt = await host.deliverOutbound({
+      binding: deliveryBinding,
+      chatId: normalized.chatId,
+      threadId: normalized.threadId,
+      ...(decision.replyToOrigin !== false ? { replyToMessageId: normalized.eventId } : {}),
+      text: decision.text,
+      markdown: decision.markdown ?? deliveryBinding.markdown,
+      activitySummary: dispatch.commandName
+        ? `扩展「${dispatch.extName ?? "extension"}」零 Token 响应 /${dispatch.commandName}`
+        : `扩展「${dispatch.extName ?? "extension"}」零 Token 自动回复`,
+    });
+    host.recordActivity({
+      kind: "extension",
+      status: dispatch.permissionDenied ? "warning" : "ok",
+      platform: normalized.platform,
+      scopeKey,
+      chatLabel: deliveryBinding.chatLabel,
+      ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+      summary: dispatch.commandName
+        ? `扩展「${dispatch.extName ?? "extension"}」已处理 /${dispatch.commandName}（零 Token）`
+        : `扩展「${dispatch.extName ?? "extension"}」已直接回复消息（零 Token）`,
+      ...(safeActivityPreview(decision.text) ? { detail: safeActivityPreview(decision.text) } : {}),
+    });
+    return {
+      effectiveNormalized: normalized,
+      earlyResult: {
+        outcome: dispatch.permissionDenied ? "denied" : "observed",
+        reason: dispatch.permissionDenied ? (decision.reason ?? "extension_command_denied") : "extension_reply",
+        scopeKey,
+        eventId: normalized.eventId,
+        ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+        receipts: [receipt],
+      },
+    };
+  }
+
+  if (decision.action === "drop") {
+    host.recordActivity({
+      kind: "extension",
+      status: "info",
+      platform: normalized.platform,
+      scopeKey,
+      chatLabel: primary?.chatLabel ?? normalized.chatLabel,
+      summary: `扩展「${dispatch.extName ?? "extension"}」已丢弃该消息（零 Token）`,
+      ...(decision.reason ? { detail: decision.reason } : {}),
+    });
+    return {
+      effectiveNormalized: normalized,
+      earlyResult: {
+        outcome: "ignored",
+        reason: decision.reason ?? "extension_drop",
+        scopeKey,
+        eventId: normalized.eventId,
+      },
+    };
+  }
+
+  if (decision.action === "handoff") {
+    host.recordActivity({
+      kind: "extension",
+      status: "ok",
+      platform: normalized.platform,
+      scopeKey,
+      chatLabel: primary?.chatLabel ?? normalized.chatLabel,
+      ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+      summary: `扩展「${dispatch.extName ?? "extension"}」已将消息转交 AI Agent 处理`,
+      ...(safeActivityPreview(decision.prompt) ? { detail: safeActivityPreview(decision.prompt) } : {}),
+    });
+    return {
+      effectiveNormalized: { ...normalized, text: decision.prompt, mentioned: true },
+      handoffPrompt: decision.prompt,
+    };
+  }
+
+  if (decision.action === "modify") {
+    return {
+      effectiveNormalized: { ...normalized, text: decision.textOverride },
+    };
+  }
+
+  return { effectiveNormalized: normalized };
+}
+
+/** Runs Stage 3 extension `onBeforeAgent` hook right before Session Agent dispatch. */
+export async function runExtensionBeforeAgent(
+  host: ExtensionPipelinePort,
+  args: {
+    scopeKey: string;
+    normalized: NormalizedFrame;
+    activePrimary: WorldBindingRecord;
+  },
+): Promise<{ earlyResult?: WorldIngestResult; effectiveNormalized: NormalizedFrame }> {
+  const { scopeKey, normalized, activePrimary } = args;
+  const manager = host.extensionManager;
+  if (!manager) return { effectiveNormalized: normalized };
+
+  const isTrusted = host.isTrustedController(
+    activePrimary.platform,
+    activePrimary.botId,
+    normalized.senderId,
+  );
+  const worldEvent = buildWorldEventFromFrame({
+    normalized,
+    scopeKey,
+    botId: activePrimary.botId,
+    chatLabel: activePrimary.chatLabel,
+    ...(activePrimary.topicLabel ? { topicLabel: activePrimary.topicLabel } : {}),
+    senderTrustTier: isTrusted ? "trusted_controller" : "untrusted_member",
+  });
+
+  const stage = await manager.dispatchBeforeAgent(worldEvent);
+  if (!stage.handled || stage.decision.action === "next") {
+    return { effectiveNormalized: normalized };
+  }
+
+  const decision = stage.decision;
+  if (decision.action === "reply") {
+    const receipt = await host.deliverOutbound({
+      binding: activePrimary,
+      chatId: normalized.chatId,
+      threadId: normalized.threadId,
+      ...(decision.replyToOrigin !== false ? { replyToMessageId: normalized.eventId } : {}),
+      text: decision.text,
+      markdown: decision.markdown ?? activePrimary.markdown,
+      activitySummary: `扩展「${stage.extName ?? "extension"}」在 Agent 前置阶段直接回复`,
+    });
+    host.recordActivity({
+      kind: "extension",
+      status: "ok",
+      platform: normalized.platform,
+      scopeKey,
+      chatLabel: activePrimary.chatLabel,
+      sessionId: activePrimary.sessionId,
+      summary: `扩展「${stage.extName ?? "extension"}」onBeforeAgent 直接回复（零 Token）`,
+      ...(safeActivityPreview(decision.text) ? { detail: safeActivityPreview(decision.text) } : {}),
+    });
+    return {
+      effectiveNormalized: normalized,
+      earlyResult: {
+        outcome: "observed",
+        reason: "extension_reply",
+        scopeKey,
+        eventId: normalized.eventId,
+        sessionId: activePrimary.sessionId,
+        receipts: [receipt],
+      },
+    };
+  }
+
+  if (decision.action === "drop") {
+    host.recordActivity({
+      kind: "extension",
+      status: "info",
+      platform: normalized.platform,
+      scopeKey,
+      chatLabel: activePrimary.chatLabel,
+      sessionId: activePrimary.sessionId,
+      summary: `扩展「${stage.extName ?? "extension"}」onBeforeAgent 已拦截消息`,
+      ...(decision.reason ? { detail: decision.reason } : {}),
+    });
+    return {
+      effectiveNormalized: normalized,
+      earlyResult: {
+        outcome: "ignored",
+        reason: decision.reason ?? "extension_drop",
+        scopeKey,
+        eventId: normalized.eventId,
+      },
+    };
+  }
+
+  if (decision.action === "modify") {
+    return { effectiveNormalized: { ...normalized, text: decision.textOverride } };
+  }
+  if (decision.action === "handoff") {
+    return { effectiveNormalized: { ...normalized, text: decision.prompt } };
+  }
+  return { effectiveNormalized: normalized };
+}
+
+/** Creates an `extension_write` approval record for human-in-the-loop extension code writes. */
+export function buildExtensionWriteApprovalCreateInput(
+  input: WorldRequestExtensionWriteApprovalInput,
+): {
+  kind: "extension_write";
+  title: string;
+  summary: string;
+  impact: string;
+  sourceScopeKey?: string;
+  sessionId?: string;
+  requestedBy: string;
+  payload: Record<string, unknown>;
+} {
+  const safeTitle = input.title?.trim() || input.name.trim();
+  const modeLabel = input.mode === "restricted" ? "受限模式（禁止外网）" : "标准模式";
+  const scopeLabel = input.scopeKey?.trim() || "*";
+  return {
+    kind: "extension_write",
+    title: `写入扩展插件代码：${safeTitle}`,
+    summary: `请求将扩展「${input.name.trim()}」源码写入本地受控目录并热加载（范围 ${scopeLabel}，${modeLabel}）。`,
+    impact: `批准后将执行语法校验、保存 ${input.name.trim()}.mjs 并在常驻扩展 Worker 中热加载；拒绝则不会写入任何代码。`,
+    ...(scopeLabel !== "*" ? { sourceScopeKey: scopeLabel } : {}),
+    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    requestedBy: input.requestedBy?.trim() || "agent",
+    payload: {
+      name: input.name.trim(),
+      sourceCode: input.sourceCode,
+      scopeKey: scopeLabel,
+      ...(input.title ? { title: input.title } : {}),
+      ...(input.description ? { description: input.description } : {}),
+      ...(input.mode ? { mode: input.mode } : {}),
+      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+      ...(input.note ? { note: input.note } : {}),
+    },
+  };
+}
+
+export function formatPlatformLabelForExtension(platform: WorldPlatform): string {
+  return PLATFORM_LABELS[platform] ?? platform;
+}

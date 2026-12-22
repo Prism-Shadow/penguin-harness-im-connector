@@ -151,6 +151,7 @@ export interface WorldLiveControllerDeps {
     args: WorldHostCreateSessionArgs & WorldCreateSessionArgs,
   ) => Promise<WorldHostSessionRecord & WorldSessionRecord>;
   resolveDefaultProjectAgent?: (preferredAgentId?: string) => Promise<WorldDefaultProjectAgent | null>;
+  dataRoot?: string;
   credentialStorePath?: string;
   mediaStagingDir?: string;
   legacyCredentialsProvider?: () => Map<string, WorldTransportCredentials>;

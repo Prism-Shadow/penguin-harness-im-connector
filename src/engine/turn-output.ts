@@ -205,8 +205,46 @@ export async function deliverInboundReply(ctx: {
     return;
   }
 
-  const effectiveBody = outDecision.textOverride !== undefined ? outDecision.textOverride : body;
-  const effectiveMarkdown = outDecision.markdown !== undefined ? outDecision.markdown : fresh.markdown;
+  let effectiveBody = outDecision.textOverride !== undefined ? outDecision.textOverride : body;
+  let effectiveMarkdown = outDecision.markdown !== undefined ? outDecision.markdown : fresh.markdown;
+
+  if (port.dispatchBeforeSend) {
+    const extDecision = await port.dispatchBeforeSend({
+      scopeKey: fresh.scopeKey,
+      platform: fresh.platform,
+      sessionId: runSessionId,
+      bindingName: fresh.name,
+      source: "inbound_reply",
+      text: effectiveBody,
+      markdown: effectiveMarkdown,
+      origin: {
+        scopeKey: fresh.scopeKey,
+        chatId: frame.chatId,
+        ...(frame.threadId ? { threadId: frame.threadId } : {}),
+        ...(replyIdForOrigin ? { replyToMessageId: replyIdForOrigin } : {}),
+        ...(frame.senderId ? { senderId: frame.senderId } : {}),
+      },
+    });
+    if (extDecision.action === "drop") {
+      port.recordActivity({
+        kind: "extension",
+        status: "warning",
+        platform: fresh.platform,
+        scopeKey: fresh.scopeKey,
+        chatLabel: fresh.chatLabel,
+        sessionId: runSessionId,
+        summary: `「${fresh.chatLabel}」被动出站回复已被扩展 onBeforeSend 拦截`,
+        ...(extDecision.reason ? { detail: extDecision.reason } : {}),
+      });
+      await placeholder.finalizeSuppressed("outbound_drop");
+      return;
+    }
+    if (extDecision.action === "modify") {
+      effectiveBody = extDecision.textOverride;
+      if (extDecision.markdown !== undefined) effectiveMarkdown = extDecision.markdown;
+    }
+  }
+
   if (!effectiveBody.trim() || isNoReplyText(effectiveBody)) {
     await placeholder.finalizeSuppressed("no_reply");
     return;
@@ -228,6 +266,7 @@ export async function deliverInboundReply(ctx: {
   const renamedDisplayOnly = fresh.chatLabel !== binding.chatLabel;
   if (fresh.emit === "final") state.finalDelivered = true;
   const pieces = fresh.split ? splitReplyLines(effectiveBody) : [effectiveBody];
+  const prevCount = delivered.length;
 
   await sendInboundReplyPieces({
     port,
@@ -242,6 +281,11 @@ export async function deliverInboundReply(ctx: {
     effectiveMarkdown,
     renamedDisplayOnly,
   });
+  if (port.dispatchAfterSend) {
+    for (let i = prevCount; i < delivered.length; i += 1) {
+      port.dispatchAfterSend(delivered[i]!);
+    }
+  }
 }
 
 // ---- Quadrant 4a: Persistent Desktop Output Sync ----
@@ -331,8 +375,43 @@ async function deliverDesktopSyncMessage(
     return;
   }
 
-  const effectiveBody = outDecision.textOverride !== undefined ? outDecision.textOverride : body;
-  const effectiveMarkdown = outDecision.markdown !== undefined ? outDecision.markdown : fresh.markdown;
+  let effectiveBody = outDecision.textOverride !== undefined ? outDecision.textOverride : body;
+  let effectiveMarkdown = outDecision.markdown !== undefined ? outDecision.markdown : fresh.markdown;
+
+  if (port.dispatchBeforeSend) {
+    const extDecision = await port.dispatchBeforeSend({
+      scopeKey: fresh.scopeKey,
+      platform: fresh.platform,
+      sessionId,
+      bindingName: fresh.name,
+      source: "desktop_sync",
+      text: effectiveBody,
+      markdown: effectiveMarkdown,
+      origin: {
+        scopeKey: fresh.scopeKey,
+        chatId: parsed.chatId,
+        ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
+      },
+    });
+    if (extDecision.action === "drop") {
+      port.recordActivity({
+        kind: "extension",
+        status: "warning",
+        platform: fresh.platform,
+        scopeKey: fresh.scopeKey,
+        chatLabel: fresh.chatLabel,
+        sessionId,
+        summary: `「${fresh.chatLabel}」桌面自动同步消息已被扩展 onBeforeSend 拦截`,
+        ...(extDecision.reason ? { detail: extDecision.reason } : {}),
+      });
+      return;
+    }
+    if (extDecision.action === "modify") {
+      effectiveBody = extDecision.textOverride;
+      if (extDecision.markdown !== undefined) effectiveMarkdown = extDecision.markdown;
+    }
+  }
+
   if (!effectiveBody.trim() || isNoReplyText(effectiveBody)) return;
 
   const checked = verifySendChecked({
@@ -370,6 +449,7 @@ async function deliverDesktopSyncMessage(
           : "桌面回复已完成账号指纹与目标路径复核并自动同步投递。",
         { receiptId: receipt.id, chatLabel: fresh.chatLabel },
       );
+      port.dispatchAfterSend?.(receipt);
     } catch (err) {
       port.transitionDelivery(
         deliveryRecord,

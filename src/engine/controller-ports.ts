@@ -40,6 +40,7 @@ import {
   type WorldResolveGuardedOutcome,
 } from "./approvals.js";
 import type { AuthVaultHost } from "./auth-flows.js";
+import type { WorldExtensionManager } from "./extension-manager.js";
 import type {
   CompiledPersistedInboundRule,
   DeferredScopeBuffer,
@@ -89,6 +90,7 @@ import type {
 export interface ControllerPortsSource {
   deps: WorldLiveControllerDeps;
   transportSupervisor: WorldTransportSupervisor;
+  extensionManager: WorldExtensionManager;
   mounted: Map<string, MountedReceiverEntry>;
   outbox: WorldOutboxReceipt[];
   deliveries: WorldDeliveryRecord[];
@@ -304,6 +306,7 @@ export function buildApprovalsPort(src: ControllerPortsSource): ApprovalsPort {
       await dispatchRunnerTask(src.deps.runner, args.sessionId, [userText(args.prompt)], { queueIfBusy: true });
       return true;
     },
+    executeExtensionWrite: (approval) => src.extensionManager.executeExtensionWriteApproval(approval),
   };
 }
 
@@ -379,6 +382,7 @@ export function buildImCommandsPort(src: ControllerPortsSource): ImCommandsPort 
     createRotatedSession: src.createRotatedSession,
     requestCrossGroupShare: src.requestCrossGroupShare,
     resolveApprovalGuarded: src.resolveApprovalWithGuard,
+    formatHelpMessage: (scopeKey) => src.extensionManager.formatHelpMessage(scopeKey),
   };
 }
 
@@ -418,6 +422,10 @@ export function buildTurnDispatcherPort(src: ControllerPortsSource): TurnDispatc
     transitionDelivery: src.transitionDelivery,
     deliverOutbound: src.deliverOutbound,
     evaluateOutboundFilters: src.evaluateOutboundFilters,
+    dispatchBeforeSend: (payload) => src.extensionManager.dispatchBeforeSend(payload),
+    dispatchAfterSend: (receipt) => {
+      void src.extensionManager.dispatchAfterSend(receipt);
+    },
     buildExternalInboundRecords: (binding, frame) =>
       buildExternalInboundRecords({ binding, frame, isTrustedController: src.isTrustedController }),
     rememberDispatchedEventSession: src.rememberDispatchedEventSession,
@@ -430,6 +438,7 @@ export function buildLifecycleHost(src: ControllerPortsSource): ControllerLifecy
     worldState: src.deps.worldState,
     messagingHistory: src.deps.messagingHistory,
     transportSupervisor: src.transportSupervisor,
+    extensionManager: src.extensionManager,
     mounted: src.mounted,
     outputHookUnsubs: src.outputHookUnsubs,
     activeWatchers: src.activeWatchers,

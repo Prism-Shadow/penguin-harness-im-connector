@@ -19,6 +19,7 @@ import type {
   WorldBindingRecord,
   WorldDeliveryRecord,
   WorldDeliveryState,
+  WorldExtensionDecision,
   WorldInboundFilterFn,
   WorldOutboundButton,
   WorldOutboundFilterContext,
@@ -104,6 +105,17 @@ export interface TurnDispatcherPort {
     ctx: WorldOutboundFilterContext,
     primaryOverride?: Pick<WorldBindingRecord, "name" | "outboundFilter"> | null,
   ) => Promise<WorldOutboundFilterDecision>;
+  dispatchBeforeSend?: (payload: {
+    scopeKey: string;
+    platform: WorldPlatform;
+    sessionId: string;
+    bindingName: string;
+    source: "inbound_reply" | "desktop_sync";
+    text: string;
+    markdown: boolean;
+    origin: Record<string, unknown>;
+  }) => Promise<WorldExtensionDecision>;
+  dispatchAfterSend?: (receipt: WorldOutboxReceipt) => void;
   buildExternalInboundRecords: (
     binding: WorldBindingRecord,
     frame: NormalizedFrame,

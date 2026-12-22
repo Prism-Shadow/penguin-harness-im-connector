@@ -30,6 +30,8 @@ import {
   handleApprovalInteractionFrame,
   type ApprovalsPort,
 } from "./approvals.js";
+import type { WorldExtensionManager } from "./extension-manager.js";
+import { runExtensionBeforeAgent, runExtensionPreGate } from "./extension-pipeline.js";
 import type { DeferredScopeBuffer } from "./hook-filters.js";
 import {
   extractDiscordSlashCommand,
@@ -91,6 +93,7 @@ export interface ControllerLifecycleHost {
   worldState: WorldState;
   messagingHistory: MessagingHistory;
   transportSupervisor: WorldTransportSupervisor;
+  extensionManager?: WorldExtensionManager;
   mounted: Map<string, MountedReceiverEntry>;
   outputHookUnsubs: Map<string, () => void>;
   activeWatchers: Set<() => void>;
@@ -222,10 +225,12 @@ export function disposeControllerResources(
     | "inFlightAccountSessions"
     | "mounted"
     | "flushWatermarks"
+    | "extensionManager"
   >,
 ): void {
   host.setOnline(false);
   host.flushWatermarks?.();
+  host.extensionManager?.dispose();
   for (const buf of host.deferredScopes.values()) {
     if (buf.timer) {
       clearTimeout(buf.timer);
@@ -700,28 +705,46 @@ export async function runInboundIngest(
   host.bumpInbound(nowMs);
   recordInboundSpeaker(host, normalized, scopeKey, initialBindings);
 
+  let effectiveFrame = normalized;
+  let extensionHandoff = false;
+  if (host.extensionManager) {
+    const preGate = await runExtensionPreGate(host, {
+      scopeKey,
+      normalized: effectiveFrame,
+      bindings: initialBindings,
+      nowMs,
+    });
+    if (preGate.earlyResult) return preGate.earlyResult;
+    effectiveFrame = preGate.effectiveNormalized;
+    extensionHandoff = Boolean(preGate.handoffPrompt);
+  }
+
   let bindings = initialBindings;
   let autoCreatedSession = false;
   if (bindings.length === 0) {
-    const created = await tryAutoSession(host.getAutoSessionPort(), scopeKey, normalized);
+    const created = await tryAutoSession(host.getAutoSessionPort(), scopeKey, effectiveFrame);
     if (created) {
       host.worldState.deleteDiscoveredScope(scopeKey);
       bindings = [created];
       autoCreatedSession = true;
     } else {
-      return await handleUnboundInboundFrame(host, scopeKey, normalized, req, nowMs);
+      return await handleUnboundInboundFrame(host, scopeKey, effectiveFrame, req, nowMs);
     }
   }
 
   const primary = bindings[0]!;
-  recordInboundHistory(host.messagingHistory, scopeKey, normalized, primary, isSensitiveOrControlText);
+  recordInboundHistory(host.messagingHistory, scopeKey, effectiveFrame, primary, isSensitiveOrControlText);
 
-  const trimmedText = normalized.text.trim();
-  const wakingBindings = deduplicateBindingsByScopeSession(
+  const trimmedText = effectiveFrame.text.trim();
+  const baseWakingBindings = deduplicateBindingsByScopeSession(
     bindings.filter(
-      (b) => b.enabled && b.on !== "off" && !(b.chatKind === "group" && b.on === "mention" && !normalized.mentioned),
+      (b) => b.enabled && b.on !== "off" && !(b.chatKind === "group" && b.on === "mention" && !effectiveFrame.mentioned),
     ),
   );
+  const wakingBindings =
+    extensionHandoff && baseWakingBindings.length === 0
+      ? deduplicateBindingsByScopeSession(bindings.filter((b) => b.enabled))
+      : baseWakingBindings;
   const enabledNonOffBindings = deduplicateBindingsByScopeSession(
     bindings.filter((b) => b.enabled && b.on !== "off"),
   );
@@ -744,20 +767,20 @@ export async function runInboundIngest(
     host.recordActivity({
       kind: "skipped",
       status: "info",
-      platform: normalized.platform,
+      platform: effectiveFrame.platform,
       scopeKey,
       chatLabel: primary.chatLabel,
       sessionId: primary.sessionId,
       summary: anyObserve
         ? `「${primary.chatLabel}」收到消息（仅观察模式，未唤醒 AI）`
         : `「${primary.chatLabel}」收到未 @ 消息，按规则已跳过`,
-      ...(safeActivityPreview(normalized.text) ? { detail: safeActivityPreview(normalized.text) } : {}),
+      ...(safeActivityPreview(effectiveFrame.text) ? { detail: safeActivityPreview(effectiveFrame.text) } : {}),
     });
     return {
       outcome: anyObserve ? "observed" : "ignored",
       reason: anyObserve ? "observe_only" : "not_mentioned",
       scopeKey,
-      eventId: normalized.eventId,
+      eventId: effectiveFrame.eventId,
     };
   }
 
@@ -769,17 +792,27 @@ export async function runInboundIngest(
     wakingBindings,
     singlePendingQuestion,
     matchesPendingQuestionOption,
-    normalized,
+    normalized: effectiveFrame,
     autoCreatedSession,
     req,
   });
   if (controlRes) return controlRes;
 
+  if (host.extensionManager) {
+    const beforeAgent = await runExtensionBeforeAgent(host, {
+      scopeKey,
+      normalized: effectiveFrame,
+      activePrimary,
+    });
+    if (beforeAgent.earlyResult) return beforeAgent.earlyResult;
+    effectiveFrame = beforeAgent.effectiveNormalized;
+  }
+
   const turnPort = host.getTurnDispatcherPort();
   const filterOutcome = await applyPassiveInboundFilters(turnPort, {
     scopeKey,
     activePrimary,
-    normalized,
+    normalized: effectiveFrame,
     wakingBindings,
     autoCreatedSession,
     req,

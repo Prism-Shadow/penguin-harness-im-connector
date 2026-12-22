@@ -142,6 +142,7 @@ export interface ApprovalsPort {
     prNumber: number;
     branch?: string;
   }) => Promise<boolean> | boolean;
+  executeExtensionWrite?: (approval: WorldApprovalRecord) => Promise<WorldApprovalEffect>;
 }
 
 // ---- Internal Shared Helpers ----
@@ -701,6 +702,11 @@ export async function executeApproval(
   if (approval.kind === "group_reopen") return executeGroupReopen(port, approval, allBindings);
   if (approval.kind === "cross_group_share") return executeCrossGroupShare(port, approval, allBindings);
   if (approval.kind === "github_pr_merge") return executeGitHubPrMerge(port, approval, allBindings);
+  if (approval.kind === "extension_write") {
+    return port.executeExtensionWrite
+      ? await port.executeExtensionWrite(approval)
+      : { applied: false, kind: "extension_write", summary: "当前运行时未启用扩展写入执行器。" };
+  }
   return executeFileSendApproval(port, approval, allBindings);
 }
 
