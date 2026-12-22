@@ -371,6 +371,8 @@ export class WorldLiveController {
       accounts: this.deps.worldState.listAccounts(),
       isHistoryRetained: (scopeKey) => this.deps.messagingHistory.getPolicy(scopeKey).retain,
       filters: this.deps.worldState.listHookFilters(),
+      extensions: this.listExtensions(),
+      commands: this.listRegisteredCommands(),
     });
   }
 

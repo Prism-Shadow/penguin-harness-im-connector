@@ -22,6 +22,7 @@ export { normalizeTelegramFrame } from "./telegram.js";
 export { normalizeDiscordFrame } from "./discord.js";
 export { normalizeWechatFrame } from "./wechat.js";
 export { normalizeGitHubFrame } from "./github.js";
+export { normalizeNonMessageFrame } from "./non-message-normalizer.js";
 
 export const PLATFORM_FRAME_NORMALIZERS: Readonly<Record<WorldPlatform, PlatformFrameNormalizer>> = {
   qq: normalizeQqFrame,

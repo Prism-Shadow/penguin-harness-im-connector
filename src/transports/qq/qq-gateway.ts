@@ -36,6 +36,16 @@ const INBOUND_DISPATCH_TYPES = new Set([
   "C2C_MESSAGE_CREATE",
 ]);
 
+const NON_MESSAGE_DISPATCH_TYPES = new Set([
+  "GROUP_ADD_ROBOT",
+  "GROUP_DEL_ROBOT",
+  "GROUP_MSG_REJECT",
+  "GROUP_MSG_RECEIVE",
+  "GROUP_MEMBER_ADD",
+  "GROUP_MEMBER_REMOVE",
+  "GROUP_MSG_RECALL",
+]);
+
 function closeCodeInvalidatesSession(code: number): boolean {
   return code === 4006 || code === 4007 || (code >= 4900 && code <= 4913);
 }
@@ -338,7 +348,34 @@ export class QQGatewayClient {
 
     if (INBOUND_DISPATCH_TYPES.has(t)) {
       await this.handleInboundMessageEvent(t, d, payload.s);
+      return;
     }
+
+    if (NON_MESSAGE_DISPATCH_TYPES.has(t) || typeof payload.notice_type === "string") {
+      await this.handleNonMessageEvent(t, payload, d);
+    }
+  }
+
+  private async handleNonMessageEvent(
+    t: string,
+    payload: Record<string, unknown>,
+    d: Record<string, unknown>,
+  ): Promise<void> {
+    const chatId = String(d.group_openid ?? d.group_id ?? payload.group_id ?? "qq_group");
+    const scopeKey = `qq/${this.host.botId}/group/${chatId}`;
+    const groupName =
+      typeof d.group_name === "string" && d.group_name.trim() !== ""
+        ? d.group_name.trim()
+        : undefined;
+    await this.host.callbacks.onInbound({
+      platform: "qq",
+      botId: this.host.botId,
+      scopeKey,
+      ...(groupName ? { chatLabel: groupName } : {}),
+      frame: t
+        ? { t, d, ...(payload.s !== undefined ? { s: payload.s } : {}) }
+        : payload,
+    });
   }
 
   private async downloadInboundAttachments(

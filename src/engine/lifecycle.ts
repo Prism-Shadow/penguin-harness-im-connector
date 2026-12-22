@@ -31,7 +31,12 @@ import {
   type ApprovalsPort,
 } from "./approvals.js";
 import type { WorldExtensionManager } from "./extension-manager.js";
-import { runExtensionBeforeAgent, runExtensionPreGate } from "./extension-pipeline.js";
+import {
+  runExtensionBeforeAgent,
+  runExtensionPreGate,
+  runNonMessageExtensionEvent,
+} from "./extension-pipeline.js";
+import { normalizeNonMessageFrame } from "./frame-normalizers.js";
 import type { DeferredScopeBuffer } from "./hook-filters.js";
 import {
   extractDiscordSlashCommand,
@@ -681,6 +686,23 @@ export async function runInboundIngest(
 
   const normalized = normalizeInboundFrame(host, req, nowMs);
   if (!normalized) {
+    const nonMsg = normalizeNonMessageFrame(
+      req.platform,
+      req.botId ?? "default",
+      req.frame,
+      new Date(nowMs).toISOString(),
+    );
+    if (nonMsg && host.extensionManager) {
+      const targetScope = req.scopeKey ?? nonMsg.scopeKey;
+      const nonMsgEvent = targetScope === nonMsg.scopeKey ? nonMsg : { ...nonMsg, scopeKey: targetScope };
+      if (host.isDuplicateEvent(nonMsgEvent.scopeKey, nonMsgEvent.eventId)) {
+        return { outcome: "duplicate", scopeKey: nonMsgEvent.scopeKey, eventId: nonMsgEvent.eventId };
+      }
+      host.rememberEvent(nonMsgEvent.scopeKey, nonMsgEvent.eventId);
+      host.bumpInbound(nowMs);
+      const matched = host.worldState.listBindings().filter((b) => b.enabled && b.scopeKey === nonMsgEvent.scopeKey);
+      return await runNonMessageExtensionEvent(host, { event: nonMsgEvent, bindings: matched, nowMs });
+    }
     return {
       outcome: "ignored",
       reason: "non_user_or_empty_frame",

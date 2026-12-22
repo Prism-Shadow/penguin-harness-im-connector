@@ -199,7 +199,7 @@ export class TelegramPollingController {
           {
             timeout: 0,
             limit: remaining,
-            allowed_updates: ["message", "callback_query"],
+            allowed_updates: ["message", "callback_query", "message_reaction"],
             ...(this.nextOffset !== undefined ? { offset: this.nextOffset } : {}),
           },
           { signal: opts?.signal, timeoutMs: 10_000 },
@@ -265,6 +265,10 @@ export class TelegramPollingController {
     }
     if (isRecord(item.callback_query)) {
       await this.dispatchCallbackQuery(item, item.callback_query);
+      return;
+    }
+    if (isRecord(item.message_reaction)) {
+      await this.dispatchMessageReaction(item, item.message_reaction);
     }
   }
 
@@ -281,7 +285,7 @@ export class TelegramPollingController {
           "getUpdates",
           {
             timeout: pollTimeoutSec,
-            allowed_updates: ["message", "callback_query"],
+            allowed_updates: ["message", "callback_query", "message_reaction"],
             ...(this.nextOffset !== undefined ? { offset: this.nextOffset } : {}),
           },
           { signal, timeoutMs: (pollTimeoutSec + 10) * 1000 },
@@ -541,10 +545,39 @@ export class TelegramPollingController {
     });
   }
 
+  private async dispatchMessageReaction(
+    update: Record<string, unknown>,
+    reaction: Record<string, unknown>,
+  ): Promise<void> {
+    const chat = isRecord(reaction.chat) ? reaction.chat : {};
+    const chatKind: WorldChatKind = chat.type === "private" ? "private" : "group";
+    const chatId = chat.id !== undefined && chat.id !== null ? String(chat.id) : "0";
+    const scopeKey = `telegram/${this.host.botId}/${chatKind}/${chatId}`;
+    await this.host.callbacks.onInbound({
+      platform: "telegram",
+      botId: this.host.botId,
+      scopeKey,
+      frame: update,
+    });
+  }
+
   private async dispatchInboundUpdate(
     update: Record<string, unknown>,
     message: Record<string, unknown>,
   ): Promise<void> {
+    const isMemberNotice =
+      (Array.isArray(message.new_chat_members) && message.new_chat_members.length > 0) ||
+      isRecord(message.left_chat_member);
+    if (isMemberNotice) {
+      const { scopeKey } = this.resolveMessageScope(message);
+      await this.host.callbacks.onInbound({
+        platform: "telegram",
+        botId: this.host.botId,
+        scopeKey,
+        frame: update,
+      });
+      return;
+    }
     const from = isRecord(message.from) ? message.from : {};
     const fromId = from.id != null ? String(from.id) : "";
     const selfId = this.host.getSelfId();

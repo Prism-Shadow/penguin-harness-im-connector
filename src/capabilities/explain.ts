@@ -12,16 +12,21 @@ import {
   type WorldBindingRecord,
   type WorldCompatibilityResult,
   type WorldConsumerManifest,
+  type WorldEventKind,
+  type WorldEventSubType,
   type WorldExplainAction,
   type WorldExplainMatch,
   type WorldExplainPipelineStep,
   type WorldExplainPreset,
   type WorldExplainRequest,
   type WorldExplainResponse,
+  type WorldExtensionHookName,
+  type WorldExtensionRecord,
   type WorldHookFilterDirection,
   type WorldHookFilterRule,
   type WorldMessagePart,
   type WorldPlatformManifest,
+  type WorldRegisteredCommandInfo,
 } from "../shared/vocabulary.js";
 import { getConsumerManifest, getPlatformManifest } from "./manifests.js";
 import {
@@ -35,6 +40,8 @@ export interface ExplainEvaluationContext {
   accounts: readonly WorldAccountRecord[];
   isHistoryRetained: (scopeKey: string) => boolean;
   filters?: readonly WorldHookFilterRule[];
+  extensions?: readonly WorldExtensionRecord[];
+  commands?: readonly WorldRegisteredCommandInfo[];
 }
 
 interface ResolvedScenario {
@@ -57,6 +64,9 @@ interface ScenarioDefaults {
 }
 
 type PresetScenarioBuilder = (req: WorldExplainRequest, ctx: ScenarioDefaults) => ResolvedScenario;
+
+const BUILTIN_CONTROL_CMD_RE =
+  /^\/(new|reset|stop|status|sessions|relay|help|approve|confirm|reject|bind|unbind)\b/i;
 
 const PRESET_SCENARIO_BUILDERS: Record<WorldExplainPreset, PresetScenarioBuilder> = {
   plain_group: (req, ctx) => ({
@@ -142,7 +152,6 @@ function resolveExplainScenario(
   if (req.preset && req.preset in PRESET_SCENARIO_BUILDERS) {
     return PRESET_SCENARIO_BUILDERS[req.preset](req, ctx);
   }
-
   const eventType = req.eventType ?? "message.created";
   const parts = Array.isArray(req.parts) ? req.parts : [];
   const kind = inferResourceKind({
@@ -155,13 +164,9 @@ function resolveExplainScenario(
     (eventType === "interaction.created" || ctx.topic || kind === "board" ? 2 : 1);
 
   return {
-    platform: ctx.platform,
-    kind,
-    eventType,
-    version,
+    platform: ctx.platform, kind, eventType, version,
     mentioned: req.mentioned ?? (kind === "private" || eventType === "interaction.created"),
-    text: req.text?.trim() || "测试预演消息",
-    parts,
+    text: req.text?.trim() || "测试预演消息", parts,
     ...(ctx.topic ? { topicLabel: ctx.topic } : {}),
     ...(req.interactionId ? { interactionId: req.interactionId } : {}),
     ...(req.action ? { action: req.action } : {}),
@@ -182,27 +187,16 @@ function buildReplyExplainAction(
     scenario.kind !== "board";
   if (!canReplyPlatform) {
     return {
-      name: "reply",
-      available: false,
+      name: "reply", available: false,
       reason: platformManifest.readOnly
         ? `平台「${platformManifest.platform}」为只读适配器，不包含原处回复动作。`
         : "当前资源类型不支持原处回复动作。",
     };
   }
   if (anyMatchedBinding && !anyMatchedAllowsReply) {
-    return {
-      name: "reply",
-      available: false,
-      reason: "命中的挂载规则均设置为「不自动发 (back=off)」，已关闭原处回复。",
-      ttlMs,
-    };
+    return { name: "reply", available: false, reason: "命中的挂载规则均设置为「不自动发 (back=off)」，已关闭原处回复。", ttlMs };
   }
-  return {
-    name: "reply",
-    available: true,
-    reason: "可在原消息窗口内直接回复（过期后绝不静默降级为主动发送）。",
-    ttlMs,
-  };
+  return { name: "reply", available: true, reason: "可在原消息窗口内直接回复（过期后绝不静默降级为主动发送）。", ttlMs };
 }
 
 function buildSendExplainAction(
@@ -215,16 +209,13 @@ function buildSendExplainAction(
     (platformManifest.optionalActions.includes("send") ||
       platformManifest.requiredActions.includes("send"));
   if (!platformSupportsSend) {
-    return {
-      name: "send",
-      available: false,
-      reason:
-        scenario.platform === "qq"
-          ? "QQ 群聊受主动推送窗口限制，默认不可无授权主动发送，请使用原处回复。"
-          : scenario.platform === "board"
-            ? "只读看板适配器不支持主动发送。"
-            : `平台「${scenario.platform}」未声明独立主动发送能力。`,
-    };
+    const reason =
+      scenario.platform === "qq"
+        ? "QQ 群聊受主动推送窗口限制，默认不可无授权主动发送，请使用原处回复。"
+        : scenario.platform === "board"
+          ? "只读看板适配器不支持主动发送。"
+          : `平台「${scenario.platform}」未声明独立主动发送能力。`;
+    return { name: "send", available: false, reason };
   }
   return {
     name: "send",
@@ -247,42 +238,34 @@ function buildExplainActions(params: {
   isHistoryRetained: (scopeKey: string) => boolean;
 }): WorldExplainAction[] {
   const {
-    scenario,
-    platformManifest,
-    consumerManifest,
-    targetScopeKey,
-    hasParts,
-    anyMatchedBinding,
-    anyMatchedAllowsReply,
-    anyMatchedAllowsSend,
-    isHistoryRetained,
+    scenario, platformManifest, consumerManifest, targetScopeKey, hasParts,
+    anyMatchedBinding, anyMatchedAllowsReply, anyMatchedAllowsSend, isHistoryRetained,
   } = params;
-
   const ttlMs = defaultReplyTtlMs(scenario.platform, scenario.eventType);
   const actions: WorldExplainAction[] = [
     buildReplyExplainAction(scenario, platformManifest, anyMatchedBinding, anyMatchedAllowsReply, ttlMs),
     buildSendExplainAction(scenario, platformManifest, anyMatchedAllowsSend),
   ];
 
-  const platformSupportsInteraction = platformManifest.supportedEvents.some(
+  const supportsInteraction = platformManifest.supportedEvents.some(
     (e) => e.type === "interaction.created",
   );
-  if (scenario.eventType === "interaction.created") {
-    actions.push({
-      name: "interaction.ack",
-      available: platformSupportsInteraction && consumerManifest.supportsInteractions !== false,
-      reason: platformSupportsInteraction
-        ? "当前为交互事件，可使用幂等交互编号与视图版本号安全确认审批或回执。"
-        : `平台「${scenario.platform}」不支持原生交互按钮回调，请使用文本回退指令（/confirm 或 /approve）。`,
-      ...(platformSupportsInteraction ? { ttlMs } : {}),
-    });
-  } else {
-    actions.push({
-      name: "interaction.ack",
-      available: false,
-      reason: "仅在按钮点击等交互事件（interaction.created）中可用；普通文本消息可使用 /confirm 回退。",
-    });
-  }
+  actions.push(
+    scenario.eventType === "interaction.created"
+      ? {
+          name: "interaction.ack",
+          available: supportsInteraction && consumerManifest.supportsInteractions !== false,
+          reason: supportsInteraction
+            ? "当前为交互事件，可使用幂等交互编号与视图版本号安全确认审批或回执。"
+            : `平台「${scenario.platform}」不支持原生交互按钮回调，请使用文本回退指令（/confirm 或 /approve）。`,
+          ...(supportsInteraction ? { ttlMs } : {}),
+        }
+      : {
+          name: "interaction.ack",
+          available: false,
+          reason: "仅在按钮点击等交互事件（interaction.created）中可用；普通文本消息可使用 /confirm 回退。",
+        },
+  );
 
   const supportsReaction = platformManifest.platformSpecificActions.includes("reaction.add");
   actions.push({
@@ -316,7 +299,6 @@ function buildExplainActions(params: {
           : "当前消费者不支持结构化 parts，消息链将降级为纯文本。",
     });
   }
-
   return actions;
 }
 
@@ -341,58 +323,30 @@ function evaluateSingleBindingMatch(params: {
     hasParts,
     consumer,
   });
+  const mk = (
+    decision: WorldExplainMatch["decision"],
+    code: string,
+    reason: string,
+  ): WorldExplainMatch => ({
+    bindingName: b.name, sessionId: b.sessionId, decision, code, reason, compatibility: compat,
+  });
 
   if (targetScopeKey && b.scopeKey !== targetScopeKey) {
-    return {
-      bindingName: b.name,
-      sessionId: b.sessionId,
-      decision: "skipped",
-      code: "scope_mismatch",
-      reason: `该挂载属于「${b.chatLabel}」，与本次预演选定的目标空间不一致。`,
-      compatibility: compat,
-    };
+    return mk("skipped", "scope_mismatch", `该挂载属于「${b.chatLabel}」，与本次预演选定的目标空间不一致。`);
   }
   if (!targetScopeKey && scenario.platform !== "board" && b.platform !== scenario.platform) {
-    return {
-      bindingName: b.name,
-      sessionId: b.sessionId,
-      decision: "skipped",
-      code: "platform_mismatch",
-      reason: `该挂载属于 ${b.platform} 平台，与本次预演平台（${scenario.platform}）不同。`,
-      compatibility: compat,
-    };
+    return mk("skipped", "platform_mismatch", `该挂载属于 ${b.platform} 平台，与本次预演平台（${scenario.platform}）不同。`);
   }
-  if (compat.status === "incompatible") {
-    return {
-      bindingName: b.name,
-      sessionId: b.sessionId,
-      decision: "incompatible",
-      code: compat.code,
-      reason: compat.reason,
-      compatibility: compat,
-    };
-  }
-  if (!b.enabled) {
-    return {
-      bindingName: b.name,
-      sessionId: b.sessionId,
-      decision: "skipped",
-      code: "binding_disabled",
-      reason: "该挂载规则已暂停（开关未启用），不会接收消息。",
-      compatibility: compat,
-    };
-  }
+  if (compat.status === "incompatible") return mk("incompatible", compat.code, compat.reason);
+  if (!b.enabled) return mk("skipped", "binding_disabled", "该挂载规则已暂停（开关未启用），不会接收消息。");
   if (b.on === "off") {
-    return {
-      bindingName: b.name,
-      sessionId: b.sessionId,
-      decision: "skipped",
-      code: b.observe ? "observe_only" : "inbound_off",
-      reason: b.observe
+    return mk(
+      "skipped",
+      b.observe ? "observe_only" : "inbound_off",
+      b.observe
         ? "规则设为「仅观察」模式：只静默记录上下文（若开启历史），不唤醒会话。"
         : "规则已关闭入站接收（on=off），跳过处理。",
-      compatibility: compat,
-    };
+    );
   }
   if (
     scenario.kind === "group" &&
@@ -400,14 +354,7 @@ function evaluateSingleBindingMatch(params: {
     !scenario.mentioned &&
     scenario.eventType !== "interaction.created"
   ) {
-    return {
-      bindingName: b.name,
-      sessionId: b.sessionId,
-      decision: "skipped",
-      code: "not_mentioned",
-      reason: "当前规则为「被 @ 唤醒」，而本次模拟消息未提及机器人，因此跳过唤醒。",
-      compatibility: compat,
-    };
+    return mk("skipped", "not_mentioned", "当前规则为「被 @ 唤醒」，而本次模拟消息未提及机器人，因此跳过唤醒。");
   }
 
   const matchReason =
@@ -418,15 +365,7 @@ function evaluateSingleBindingMatch(params: {
         : b.on === "all"
           ? `命中「${b.chatLabel}」的全量接收规则，将立即唤醒关联会话。`
           : `命中「${b.chatLabel}」的 @ 唤醒规则，将立即唤醒关联会话。`;
-
-  return {
-    bindingName: b.name,
-    sessionId: b.sessionId,
-    decision: "matched",
-    code: "ok",
-    reason: matchReason,
-    compatibility: compat,
-  };
+  return mk("matched", "ok", matchReason);
 }
 
 function evaluateAutoSessionAccountMatches(params: {
@@ -442,18 +381,11 @@ function evaluateAutoSessionAccountMatches(params: {
   for (const acc of accounts) {
     if (!acc.enabled || !acc.autoSession) continue;
     if (scenario.platform !== "board" && acc.platform !== scenario.platform) continue;
-
+    const bindingName = `整号自动建会话 · ${acc.name}`;
     if (eventCompat.status === "incompatible") {
-      matches.push({
-        bindingName: `整号自动建会话 · ${acc.name}`,
-        decision: "incompatible",
-        code: eventCompat.code,
-        reason: eventCompat.reason,
-        compatibility: eventCompat,
-      });
+      matches.push({ bindingName, decision: "incompatible", code: eventCompat.code, reason: eventCompat.reason, compatibility: eventCompat });
       continue;
     }
-
     const qualifies =
       scenario.kind === "private" ||
       scenario.mentioned ||
@@ -461,7 +393,7 @@ function evaluateAutoSessionAccountMatches(params: {
       scenario.eventType === "interaction.created";
     if (!qualifies) {
       matches.push({
-        bindingName: `整号自动建会话 · ${acc.name}`,
+        bindingName,
         decision: "skipped",
         code: "not_mentioned",
         reason: `整号规则（Agent：${acc.agentId}）默认仅在私聊或被 @ 时自动建会话，本次未提及机器人。`,
@@ -469,18 +401,16 @@ function evaluateAutoSessionAccountMatches(params: {
       });
       continue;
     }
-
     allowsReply = acc.defaultBack !== "off";
     allowsSend = acc.defaultBack === "send";
     matches.push({
-      bindingName: `整号自动建会话 · ${acc.name}`,
+      bindingName,
       decision: "matched",
       code: "auto_session",
       reason: `命中整号自动建会话规则（Agent：${acc.agentId}），真实消息到达时将自动创建独立会话并绑定。`,
       compatibility: eventCompat,
     });
   }
-
   return { matches, allowsReply, allowsSend };
 }
 
@@ -528,65 +458,163 @@ function describeTrustTierSummary(
   if (senderId && controllers.some((c) => c.senderId === senderId)) {
     return `发送者 ${senderId} 命中可信控制者（trusted_controller）`;
   }
-  if (senderId) {
-    return `发送者 ${senderId} 为普通成员（untrusted_member）`;
-  }
+  if (senderId) return `发送者 ${senderId} 为普通成员（untrusted_member）`;
   return controllers.length > 0
     ? `已配置 ${controllers.length} 位可信控制者（未指定 senderId，按普通成员预演）`
     : "未指定 senderId（默认按普通成员沙箱策略预演）";
 }
 
-function buildExplainPipelineSteps(params: {
-  req: WorldExplainRequest;
+function isExtensionActive(ext: WorldExtensionRecord): boolean {
+  return ext.enabled && ext.status !== "tripped" && ext.status !== "disabled";
+}
+
+function parseLeadingSlashVerb(text: string): string | null {
+  const m = /^\/([^\s/@]+)(?:@[^\s]+)?(?:\s|$)/.exec(text.trim());
+  return m?.[1] ? m[1].trim() : null;
+}
+
+type SlashCommandMatch =
+  | { kind: "extension"; verb: string; extensionName: string; title?: string }
+  | { kind: "builtin"; verb: string };
+
+function matchSlashCommandTarget(
+  text: string,
+  scopeKey: string,
+  ctx: ExplainEvaluationContext,
+): SlashCommandMatch | null {
+  const rawVerb = parseLeadingSlashVerb(text);
+  if (!rawVerb) return null;
+  const verbLower = rawVerb.toLowerCase();
+  const extByName = new Map((ctx.extensions ?? []).map((e) => [e.name, e]));
+
+  for (const cmd of ctx.commands ?? []) {
+    if (cmd.source !== "extension" || !cmd.extensionName) continue;
+    if (!matchesFilterScopePattern(cmd.scopeKey, scopeKey)) continue;
+    const hit =
+      cmd.name.toLowerCase() === verbLower ||
+      cmd.aliases.some((a) => a.toLowerCase() === verbLower);
+    if (!hit) continue;
+    const ext = extByName.get(cmd.extensionName);
+    if (ext && !isExtensionActive(ext)) continue;
+    return { kind: "extension", verb: rawVerb, extensionName: cmd.extensionName, title: ext?.title };
+  }
+
+  for (const ext of ctx.extensions ?? []) {
+    if (!isExtensionActive(ext) || !matchesFilterScopePattern(ext.scopeKey, scopeKey)) continue;
+    const hit = (ext.manifest.commands ?? []).some(
+      (c) =>
+        c.name.toLowerCase() === verbLower ||
+        (c.aliases ?? []).some((a) => a.toLowerCase() === verbLower),
+    );
+    if (hit) return { kind: "extension", verb: rawVerb, extensionName: ext.name, title: ext.title };
+  }
+
+  const builtinInRegistry = (ctx.commands ?? []).some(
+    (c) =>
+      c.source === "builtin" &&
+      matchesFilterScopePattern(c.scopeKey, scopeKey) &&
+      (c.name.toLowerCase() === verbLower || c.aliases.some((a) => a.toLowerCase() === verbLower)),
+  );
+  if (builtinInRegistry || BUILTIN_CONTROL_CMD_RE.test(text.trim())) {
+    return { kind: "builtin", verb: rawVerb };
+  }
+  return null;
+}
+
+function formatNonMessageEventLabel(
+  eventKind: WorldEventKind,
+  eventSubType?: WorldEventSubType,
+): string {
+  const code = eventSubType ? `${eventKind}/${eventSubType}` : eventKind;
+  if (eventKind === "schedule") return `定时触发 (${code})`;
+  if (eventKind === "reaction") {
+    return eventSubType === "reaction_remove" ? `取消表情回应 (${code})` : `表情回应 (${code})`;
+  }
+  if (eventSubType === "member_join") return `入群通知 (${code})`;
+  if (eventSubType === "member_leave") return `退群通知 (${code})`;
+  if (eventSubType === "message_recall") return `消息撤回 (${code})`;
+  return `系统通知 (${code})`;
+}
+
+function findMatchingEventExtensions(
+  eventKind: WorldEventKind,
+  scopeKey: string,
+  ctx: ExplainEvaluationContext,
+): WorldExtensionRecord[] {
+  const hook: WorldExtensionHookName = eventKind === "schedule" ? "onSchedule" : "onEvent";
+  return (ctx.extensions ?? []).filter(
+    (ext) =>
+      isExtensionActive(ext) &&
+      ext.manifest.hooks.includes(hook) &&
+      matchesFilterScopePattern(ext.scopeKey, scopeKey),
+  );
+}
+
+function makeShortCircuitSteps(args: {
+  ingestFact: string;
+  identityFact: string;
+  controlState: WorldExplainPipelineStep["state"];
+  controlFact: string;
+  extensionName?: string;
+  skipFact: string;
+  outboundFact: string;
+  deliverState: WorldExplainPipelineStep["state"];
+  deliverFact: string;
+}): WorldExplainPipelineStep[] {
+  return [
+    { key: "ingest", title: "收到平台事件", state: "done", fact: args.ingestFact },
+    { key: "identity", title: "识别身份与来源", state: "done", fact: args.identityFact },
+    {
+      key: "fast_path",
+      title: "控制指令与交互快通道",
+      state: args.controlState,
+      fact: args.controlFact,
+      ...(args.extensionName ? { extensionName: args.extensionName } : {}),
+    },
+    { key: "inbound_gate", title: "入站规则与过滤脚本", state: "pending", fact: args.skipFact },
+    { key: "fifo_queue", title: "会话串行排队", state: "pending", fact: args.skipFact },
+    { key: "execute_guard", title: "模型执行与工具守卫", state: "pending", fact: args.skipFact },
+    { key: "outbound_gate", title: "出站把关（NO_REPLY 与脚本）", state: "pending", fact: args.outboundFact },
+    { key: "deliver", title: "sendChecked 复核送达", state: args.deliverState, fact: args.deliverFact },
+  ];
+}
+
+function buildStandardMessageSteps(params: {
   scenario: ResolvedScenario;
-  targetScopeKey?: string;
-  targetBinding?: WorldBindingRecord;
+  scopeDisplay: string;
+  effectiveScopeKey: string;
+  identityFact: string;
+  isInteraction: boolean;
+  anyMatched: boolean;
+  anyIncompatible: boolean;
+  matchedResults: readonly WorldExplainMatch[];
   matches: readonly WorldExplainMatch[];
+  matchedBindings: readonly WorldBindingRecord[];
+  primaryBinding?: WorldBindingRecord;
+  matchedAccount?: WorldAccountRecord;
   actions: readonly WorldExplainAction[];
   platformManifest: WorldPlatformManifest;
   eventCompat: WorldCompatibilityResult;
   ctx: ExplainEvaluationContext;
 }): WorldExplainPipelineStep[] {
-  const { req, scenario, targetScopeKey, targetBinding, matches, actions, platformManifest, eventCompat, ctx } =
-    params;
-  const matchedResults = matches.filter((m) => m.decision === "matched");
-  const anyMatched = matchedResults.length > 0;
-  const anyIncompatible = !anyMatched && matches.some((m) => m.decision === "incompatible");
-  const matchedBindings = ctx.bindings.filter((b) =>
-    matchedResults.some((m) => m.bindingName === b.name),
-  );
-  const primaryBinding = matchedBindings[0] ?? targetBinding;
-  const effectiveScopeKey = targetScopeKey ?? primaryBinding?.scopeKey ?? `${scenario.platform}/*`;
-  const matchedAccount = ctx.accounts.find((a) =>
-    primaryBinding
-      ? a.platform === primaryBinding.platform && a.botId === primaryBinding.botId
-      : a.enabled && a.platform === scenario.platform,
-  );
-
+  const {
+    scenario, scopeDisplay, effectiveScopeKey, identityFact, isInteraction,
+    anyMatched, anyIncompatible, matchedResults, matches, matchedBindings,
+    primaryBinding, matchedAccount, actions, platformManifest, eventCompat, ctx,
+  } = params;
+  const filterBindings = matchedBindings.length > 0 ? matchedBindings : primaryBinding ? [primaryBinding] : [];
   const inboundFilters = findMatchingExplainFilters({
-    filters: ctx.filters,
-    direction: "inbound",
-    scopeKey: effectiveScopeKey,
-    matchedBindings: matchedBindings.length > 0 ? matchedBindings : primaryBinding ? [primaryBinding] : [],
+    filters: ctx.filters, direction: "inbound", scopeKey: effectiveScopeKey, matchedBindings: filterBindings,
   });
   const outboundFilters = findMatchingExplainFilters({
-    filters: ctx.filters,
-    direction: "outbound",
-    scopeKey: effectiveScopeKey,
-    matchedBindings: matchedBindings.length > 0 ? matchedBindings : primaryBinding ? [primaryBinding] : [],
+    filters: ctx.filters, direction: "outbound", scopeKey: effectiveScopeKey, matchedBindings: filterBindings,
   });
-
-  const isInteraction = scenario.eventType === "interaction.created";
-  const isControlCmd = /^\/(new|reset|stop|status|help|approve|confirm|reject|bind|unbind)\b/i.test(
-    scenario.text.trim(),
-  );
   const firstMatch = matchedResults[0] ?? matches[0];
   const stoppedAtInbound = !anyMatched;
-  const inboundFilterNames = inboundFilters.map((f) => f.name);
+  const inboundNames = inboundFilters.map((f) => f.name);
   const inboundFact = anyMatched
-    ? `命中唤醒规则「${firstMatch?.bindingName ?? "自动会话"}」${inboundFilterNames.length > 0 ? `；入站过滤脚本：${inboundFilterNames.join("、")}` : "；无额外入站过滤脚本"}`
-    : `未唤醒会话（${firstMatch?.code ?? "skipped"}）：${firstMatch?.reason ?? "事件被跳过"}${inboundFilterNames.length > 0 ? `；入站过滤脚本：${inboundFilterNames.join("、")}` : ""}`;
-
+    ? `命中唤醒规则「${firstMatch?.bindingName ?? "自动会话"}」${inboundNames.length > 0 ? `；入站过滤脚本：${inboundNames.join("、")}` : "；无额外入站过滤脚本"}`
+    : `未唤醒会话（${firstMatch?.code ?? "skipped"}）：${firstMatch?.reason ?? "事件被跳过"}${inboundNames.length > 0 ? `；入站过滤脚本：${inboundNames.join("、")}` : ""}`;
   const matchedSessionId = matchedResults.find((m) => m.sessionId)?.sessionId;
   const isAutoSession = matchedResults.some((m) => m.code === "auto_session");
   const fifoFact = stoppedAtInbound
@@ -601,11 +629,8 @@ function buildExplainPipelineSteps(params: {
   const progressMode = normalizeWorldTurnProgressMode(
     matchedAccount?.turnProgressMode ?? matchedAccount?.config?.turnProgressMode,
   );
-  const backMode =
-    primaryBinding?.back ??
-    matchedAccount?.defaultBack ??
-    (platformManifest.readOnly ? "off" : "reply");
-  const outboundFilterNames = outboundFilters.map((f) => f.name);
+  const backMode = primaryBinding?.back ?? matchedAccount?.defaultBack ?? (platformManifest.readOnly ? "off" : "reply");
+  const outboundNames = outboundFilters.map((f) => f.name);
   const replyAction = actions.find((a) => a.name === "reply");
   const sendAction = actions.find((a) => a.name === "send");
   const compatStatus = firstMatch?.compatibility?.status ?? eventCompat.status;
@@ -614,72 +639,109 @@ function buildExplainPipelineSteps(params: {
     anyIncompatible ||
     compatStatus === "incompatible" ||
     (!stoppedAtInbound && !replyAction?.available && !sendAction?.available);
-  const deliverState: WorldExplainPipelineStep["state"] = deliverBlocked
-    ? "failed"
-    : stoppedAtInbound
-      ? "pending"
-      : "done";
 
   return [
+    { key: "ingest", title: "收到平台事件", state: "done", fact: `平台 ${scenario.platform} · 空间 ${scopeDisplay} · 事件 ${scenario.eventType} (v${scenario.version})` },
+    { key: "identity", title: "识别身份与来源", state: "done", fact: identityFact },
     {
-      key: "ingest",
-      title: "收到平台事件",
-      state: "done",
-      fact: `平台 ${scenario.platform} · 空间 ${targetScopeKey ?? primaryBinding?.scopeKey ?? "未指定"} · 事件 ${scenario.eventType} (v${scenario.version})`,
-    },
-    {
-      key: "identity",
-      title: "识别身份与来源",
-      state: "done",
-      fact: `会话类型 ${scenario.kind} · 来源 ${effectiveScopeKey} · ${describeTrustTierSummary(req.senderId, matchedAccount)}`,
-    },
-    {
-      key: "fast_path",
-      title: "控制指令与交互快通道",
-      state: "done",
+      key: "fast_path", title: "控制指令与交互快通道", state: "done",
       fact: isInteraction
         ? `命中交互快通道（interaction.created${scenario.action ? ` · ${scenario.action}` : ""}）`
-        : isControlCmd
-          ? "命中斜杠控制指令快通道，优先执行控制命令"
-          : "常规消息路径，进入入站规则与过滤脚本链路",
+        : "常规消息路径，进入入站规则与过滤脚本链路",
     },
     {
-      key: "inbound_gate",
-      title: "入站规则与过滤脚本",
-      state: stoppedAtInbound ? "stopped" : "done",
-      fact: inboundFact,
+      key: "inbound_gate", title: "入站规则与过滤脚本", state: stoppedAtInbound ? "stopped" : "done", fact: inboundFact,
       ...(firstMatch?.reason ? { detail: firstMatch.reason } : {}),
       ...(inboundFilters[0]?.name ? { filterName: inboundFilters[0].name } : {}),
     },
+    { key: "fifo_queue", title: "会话串行排队", state: stoppedAtInbound ? "pending" : "done", fact: fifoFact },
+    { key: "execute_guard", title: "模型执行与工具守卫", state: stoppedAtInbound ? "pending" : "done", fact: `untrusted_member 沙箱策略：${memberPolicy} · 进度反馈模式：${progressMode}` },
     {
-      key: "fifo_queue",
-      title: "会话串行排队",
-      state: stoppedAtInbound ? "pending" : "done",
-      fact: fifoFact,
-    },
-    {
-      key: "execute_guard",
-      title: "模型执行与工具守卫",
-      state: stoppedAtInbound ? "pending" : "done",
-      fact: `untrusted_member 沙箱策略：${memberPolicy} · 进度反馈模式：${progressMode}`,
-    },
-    {
-      key: "outbound_gate",
-      title: "出站把关（NO_REPLY 与脚本）",
-      state: stoppedAtInbound ? "pending" : "done",
-      fact: `回传模式 back=${backMode} · ${outboundFilterNames.length > 0 ? `出站脚本：${outboundFilterNames.join("、")}` : "无出站脚本"} · 异常 fail-closed 保护`,
+      key: "outbound_gate", title: "出站把关（NO_REPLY 与脚本）", state: stoppedAtInbound ? "pending" : "done",
+      fact: `回传模式 back=${backMode} · ${outboundNames.length > 0 ? `出站脚本：${outboundNames.join("、")}` : "无出站脚本"} · 异常 fail-closed 保护`,
       ...(outboundFilters[0]?.name ? { filterName: outboundFilters[0].name } : {}),
     },
     {
-      key: "deliver",
-      title: "sendChecked 复核送达",
-      state: deliverState,
+      key: "deliver", title: "sendChecked 复核送达", state: deliverBlocked ? "failed" : stoppedAtInbound ? "pending" : "done",
       fact: `兼容性 ${compatStatus} · ${ttlText} · 原渠道目标 ${effectiveScopeKey}`,
-      ...(deliverBlocked && (firstMatch?.reason || replyAction?.reason)
-        ? { detail: firstMatch?.reason ?? replyAction?.reason }
-        : {}),
+      ...(deliverBlocked && (firstMatch?.reason || replyAction?.reason) ? { detail: firstMatch?.reason ?? replyAction?.reason } : {}),
     },
   ];
+}
+
+function buildExplainPipelineSteps(params: {
+  req: WorldExplainRequest;
+  scenario: ResolvedScenario;
+  targetScopeKey?: string;
+  targetBinding?: WorldBindingRecord;
+  matches: readonly WorldExplainMatch[];
+  actions: readonly WorldExplainAction[];
+  platformManifest: WorldPlatformManifest;
+  eventCompat: WorldCompatibilityResult;
+  ctx: ExplainEvaluationContext;
+}): WorldExplainPipelineStep[] {
+  const { req, scenario, targetScopeKey, targetBinding, matches, actions, platformManifest, eventCompat, ctx } = params;
+  const matchedResults = matches.filter((m) => m.decision === "matched");
+  const anyMatched = matchedResults.length > 0;
+  const anyIncompatible = !anyMatched && matches.some((m) => m.decision === "incompatible");
+  const matchedBindings = ctx.bindings.filter((b) => matchedResults.some((m) => m.bindingName === b.name));
+  const primaryBinding = matchedBindings[0] ?? targetBinding;
+  const scopeDisplay = targetScopeKey ?? primaryBinding?.scopeKey ?? "未指定";
+  const effectiveScopeKey = targetScopeKey ?? primaryBinding?.scopeKey ?? `${scenario.platform}/*`;
+  const matchedAccount = ctx.accounts.find((a) =>
+    primaryBinding ? a.platform === primaryBinding.platform && a.botId === primaryBinding.botId : a.enabled && a.platform === scenario.platform,
+  );
+  const identityFact = `会话类型 ${scenario.kind} · 来源 ${effectiveScopeKey} · ${describeTrustTierSummary(req.senderId, matchedAccount)}`;
+
+  if (req.eventKind === "notice" || req.eventKind === "reaction" || req.eventKind === "schedule") {
+    const label = formatNonMessageEventLabel(req.eventKind, req.eventSubType);
+    const matchedExts = findMatchingEventExtensions(req.eventKind, effectiveScopeKey, ctx);
+    const primaryExt = matchedExts[0];
+    return makeShortCircuitSteps({
+      ingestFact: `平台 ${scenario.platform} · 空间 ${scopeDisplay} · ${label}`,
+      identityFact,
+      controlState: primaryExt ? "done" : "stopped",
+      controlFact: primaryExt
+        ? `命中扩展「${primaryExt.title}」（0 Token 事件处理）${matchedExts.length > 1 ? ` 等 ${matchedExts.length} 个扩展` : ""}`
+        : "无扩展订阅此类非消息事件，已静默忽略（0 Token）",
+      extensionName: primaryExt?.name,
+      skipFact: primaryExt ? "已被第 3 步 0 Token 事件处理短路，跳过大模型队列" : "非消息事件已被第 3 步静默忽略，跳过后续链路",
+      outboundFact: primaryExt ? "扩展事件回复直通送达" : "无出站消息，跳过出站把关",
+      deliverState: !primaryExt ? "pending" : platformManifest.readOnly ? "failed" : "done",
+      deliverFact: !primaryExt
+        ? "无扩展订阅，无需送达"
+        : platformManifest.readOnly
+          ? `只读平台 ${scenario.platform} 不支持出站送达`
+          : `经 Layer 0 sendChecked 原路送达 · 目标 ${effectiveScopeKey}`,
+    });
+  }
+
+  const isInteraction = scenario.eventType === "interaction.created";
+  const slashHit = !isInteraction ? matchSlashCommandTarget(scenario.text, effectiveScopeKey, ctx) : null;
+  if (slashHit) {
+    return makeShortCircuitSteps({
+      ingestFact: `平台 ${scenario.platform} · 空间 ${scopeDisplay} · 事件 ${scenario.eventType} (v${scenario.version})`,
+      identityFact,
+      controlState: "done",
+      controlFact:
+        slashHit.kind === "extension"
+          ? `命中扩展指令 /${slashHit.verb}（${slashHit.extensionName}），0 Token 就地回复短路`
+          : `命中 Layer 0 控制指令 /${slashHit.verb}，0 Token 就地回复短路`,
+      extensionName: slashHit.kind === "extension" ? slashHit.extensionName : undefined,
+      skipFact: "已被第 3 步 0 Token 短路，跳过大模型队列",
+      outboundFact: "指令就地回复直通送达",
+      deliverState: platformManifest.readOnly ? "failed" : "done",
+      deliverFact: platformManifest.readOnly
+        ? `只读平台 ${scenario.platform} 不支持原路回复`
+        : `经 Layer 0 sendChecked 原路送达 · 原渠道目标 ${effectiveScopeKey}`,
+    });
+  }
+
+  return buildStandardMessageSteps({
+    scenario, scopeDisplay, effectiveScopeKey, identityFact, isInteraction,
+    anyMatched, anyIncompatible, matchedResults, matches, matchedBindings,
+    primaryBinding, matchedAccount, actions, platformManifest, eventCompat, ctx,
+  });
 }
 
 /**
@@ -706,11 +768,7 @@ export function evaluateExplain(
 
   for (const binding of ctx.bindings) {
     const match = evaluateSingleBindingMatch({
-      binding,
-      scenario,
-      targetScopeKey,
-      hasParts,
-      consumer: req.consumer,
+      binding, scenario, targetScopeKey, hasParts, consumer: req.consumer,
     });
     matches.push(match);
     if (match.decision === "matched") {
@@ -733,11 +791,7 @@ export function evaluateExplain(
   });
 
   if (!anyMatchedBinding) {
-    const auto = evaluateAutoSessionAccountMatches({
-      accounts: ctx.accounts,
-      scenario,
-      eventCompat,
-    });
+    const auto = evaluateAutoSessionAccountMatches({ accounts: ctx.accounts, scenario, eventCompat });
     matches.push(...auto.matches);
     if (auto.allowsReply) anyMatchedAllowsReply = true;
     if (auto.allowsSend) anyMatchedAllowsSend = true;
@@ -746,51 +800,28 @@ export function evaluateExplain(
   if (matches.length === 0) {
     matches.push(
       eventCompat.status === "incompatible"
-        ? {
-            bindingName: "默认 IM 消费者校验",
-            decision: "incompatible",
-            code: eventCompat.code,
-            reason: eventCompat.reason,
-            compatibility: eventCompat,
-          }
-        : {
-            bindingName: "当前空间暂无挂载",
-            decision: "skipped",
-            code: "unbound",
-            reason: "当前没有匹配的空间挂载或整号自动建会话规则，真实事件到达时会被安全忽略。",
-            compatibility: eventCompat,
-          },
+        ? { bindingName: "默认 IM 消费者校验", decision: "incompatible", code: eventCompat.code, reason: eventCompat.reason, compatibility: eventCompat }
+        : { bindingName: "当前空间暂无挂载", decision: "skipped", code: "unbound", reason: "当前没有匹配的空间挂载或整号自动建会话规则，真实事件到达时会被安全忽略。", compatibility: eventCompat },
     );
   }
 
   const actions = buildExplainActions({
-    scenario,
-    platformManifest,
-    consumerManifest,
-    targetScopeKey,
-    hasParts,
-    anyMatchedBinding,
-    anyMatchedAllowsReply,
-    anyMatchedAllowsSend,
+    scenario, platformManifest, consumerManifest, targetScopeKey, hasParts,
+    anyMatchedBinding, anyMatchedAllowsReply, anyMatchedAllowsSend,
     isHistoryRetained: ctx.isHistoryRetained,
   });
 
   const pipelineSteps = buildExplainPipelineSteps({
-    req,
-    scenario,
-    targetScopeKey,
-    targetBinding,
-    matches,
-    actions,
-    platformManifest,
-    eventCompat,
-    ctx,
+    req, scenario, targetScopeKey, targetBinding, matches, actions, platformManifest, eventCompat, ctx,
   });
+
+  const isNonMsg =
+    req.eventKind === "notice" || req.eventKind === "reaction" || req.eventKind === "schedule";
 
   return {
     sideEffects: false,
     eventSummary: {
-      type: scenario.eventType,
+      type: isNonMsg ? (req.eventSubType ? `${req.eventKind}/${req.eventSubType}` : req.eventKind!) : scenario.eventType,
       version: scenario.version,
       kind: scenario.kind,
       mentioned: scenario.mentioned,

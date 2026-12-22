@@ -96,6 +96,95 @@ export function buildWorldEventFromFrame(args: {
   };
 }
 
+/**
+ * Dispatches a normalized non-message event (`notice` / `reaction`) through `onEvent`
+ * pre-gate hooks (0 Token on `reply` / `drop`, silent ignore when unhandled).
+ */
+export async function runNonMessageExtensionEvent(
+  host: ExtensionPipelinePort,
+  args: {
+    event: WorldEvent;
+    bindings: WorldBindingRecord[];
+    nowMs: number;
+  },
+): Promise<WorldIngestResult> {
+  const { event, bindings, nowMs } = args;
+  const manager = host.extensionManager;
+  if (!manager) {
+    return { outcome: "ignored", reason: "non_message_event_unhandled", scopeKey: event.scopeKey, eventId: event.eventId };
+  }
+  const primary = bindings[0];
+  const botId = primary?.botId ?? event.botId;
+  const isTrusted = event.senderId ? host.isTrustedController(event.platform, botId, event.senderId) : false;
+  const enrichedEvent: WorldEvent = {
+    ...event,
+    botId,
+    ...(primary?.chatLabel && !event.chatLabel ? { chatLabel: primary.chatLabel } : {}),
+    senderTrustTier: isTrusted ? "trusted_controller" : "untrusted_member",
+  };
+  const dispatch = await manager.dispatchPreGateEvent(enrichedEvent);
+  if (!dispatch.handled || dispatch.decision.action === "next") {
+    return { outcome: "ignored", reason: "non_message_event_unhandled", scopeKey: event.scopeKey, eventId: event.eventId };
+  }
+  if (dispatch.decision.action === "reply") {
+    const nowIso = new Date(nowMs).toISOString();
+    const deliveryBinding: WorldBindingRecord = primary ?? {
+      name: `extension:${event.platform}:${botId}`,
+      scopeKey: event.scopeKey,
+      sessionId: "world_extension",
+      botId,
+      platform: event.platform,
+      chatKind: event.chatKind,
+      chatLabel: event.chatLabel || event.chatId,
+      on: "all",
+      observe: false,
+      back: "reply",
+      emit: "final",
+      split: false,
+      markdown: true,
+      retainHistory: false,
+      enabled: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const receipt = await host.deliverOutbound({
+      binding: deliveryBinding,
+      chatId: event.chatId,
+      ...(event.threadId ? { threadId: event.threadId } : {}),
+      ...(dispatch.decision.replyToOrigin === true && event.targetMessageId
+        ? { replyToMessageId: event.targetMessageId }
+        : {}),
+      text: dispatch.decision.text,
+      markdown: dispatch.decision.markdown ?? deliveryBinding.markdown,
+      activitySummary: `扩展「${dispatch.extName ?? "extension"}」响应 ${event.subType ?? event.kind} 事件（零 Token）`,
+    });
+    host.recordActivity({
+      kind: "extension",
+      status: "ok",
+      platform: event.platform,
+      scopeKey: event.scopeKey,
+      chatLabel: deliveryBinding.chatLabel,
+      ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+      summary: `扩展「${dispatch.extName ?? "extension"}」已处理 ${event.subType ?? event.kind} 事件（零 Token）`,
+      ...(safeActivityPreview(dispatch.decision.text) ? { detail: safeActivityPreview(dispatch.decision.text) } : {}),
+    });
+    return {
+      outcome: "observed",
+      reason: "extension_event_reply",
+      scopeKey: event.scopeKey,
+      eventId: event.eventId,
+      ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+      receipts: [receipt],
+    };
+  }
+  return {
+    outcome: "ignored",
+    reason: dispatch.decision.action === "drop" ? "extension_event_drop" : "non_message_event_unhandled",
+    scopeKey: event.scopeKey,
+    eventId: event.eventId,
+  };
+}
+
 /** Builds a minimal synthetic binding so Layer 0 can deliver extension replies on unbound scopes. */
 export function buildSyntheticExtensionBinding(
   scopeKey: string,

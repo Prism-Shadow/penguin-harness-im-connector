@@ -64,6 +64,12 @@ export * from "./feishu-proto.js";
 
 const CALL_TIMEOUT_MS = 15_000;
 const TOKEN_REFRESH_MARGIN_SEC = 60;
+const FEISHU_NON_MESSAGE_EVENTS = new Set([
+  "im.chat.member.user.added_v1",
+  "im.chat.member.user.deleted_v1",
+  "im.message.recalled_v1",
+  "im.message.reaction.created_v1",
+]);
 
 function firstNonEmpty(...values: unknown[]): string | undefined {
   for (const val of values) {
@@ -622,9 +628,43 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
       await this.dispatchCardAction(header, event);
       return;
     }
+    if (FEISHU_NON_MESSAGE_EVENTS.has(eventType)) {
+      await this.dispatchNonMessageEvent(eventType, header, event);
+      return;
+    }
     const message = isRecord(event.message) ? event.message : null;
     if (!message || (eventType && eventType !== "im.message.receive_v1")) return;
     await this.dispatchMessageEvent(header, event, message);
+  }
+
+  private async dispatchNonMessageEvent(
+    eventType: string,
+    header: Record<string, unknown>,
+    event: Record<string, unknown>,
+  ): Promise<void> {
+    const chatId = firstNonEmpty(event.chat_id, event.open_chat_id) ?? "fs_chat";
+    const chatType = typeof event.chat_type === "string" ? event.chat_type : "group";
+    const chatKind: WorldChatKind = chatType === "p2p" ? "private" : "group";
+    const scopeKey = `feishu/${this.botId}/${chatKind}/${chatId}`;
+    const chatName =
+      firstNonEmpty(event.chat_name, event.name) ??
+      (chatKind === "group" && chatId !== "fs_chat"
+        ? ((await this.enricher.resolveGroupName(chatId)) ?? undefined)
+        : undefined);
+    await this.opts.callbacks.onInbound({
+      platform: "feishu",
+      botId: this.botId,
+      scopeKey,
+      ...(chatName ? { chatLabel: chatName } : {}),
+      frame: {
+        header: {
+          ...header,
+          app_id: firstNonEmpty(header.app_id) ?? this.appId,
+          event_type: eventType,
+        },
+        event,
+      },
+    });
   }
 
   private async dispatchCardAction(

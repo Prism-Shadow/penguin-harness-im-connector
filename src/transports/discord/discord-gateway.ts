@@ -33,8 +33,8 @@ const CALL_TIMEOUT_MS = 15_000;
 const INTERACTION_ACK_TIMEOUT_MS = 2_500;
 const CHANNEL_FETCH_ERROR_BACKOFF_MS = 60_000;
 
-// GUILDS (1<<0) | GUILD_MESSAGES (1<<9) | DIRECT_MESSAGES (1<<12) | MESSAGE_CONTENT (1<<15)
-const DEFAULT_DISCORD_INTENTS = (1 << 0) | (1 << 9) | (1 << 12) | (1 << 15);
+// GUILDS (1<<0) | GUILD_MESSAGES (1<<9) | GUILD_MESSAGE_REACTIONS (1<<10) | DIRECT_MESSAGES (1<<12) | DIRECT_MESSAGE_REACTIONS (1<<13) | MESSAGE_CONTENT (1<<15)
+const DEFAULT_DISCORD_INTENTS = (1 << 0) | (1 << 9) | (1 << 10) | (1 << 12) | (1 << 13) | (1 << 15);
 
 const OP = {
   DISPATCH: 0,
@@ -575,9 +575,48 @@ export class DiscordGatewayClient {
       case "MESSAGE_CREATE":
         await this.handleMessageCreate(payload, d);
         return;
+      case "GUILD_MEMBER_ADD":
+      case "GUILD_MEMBER_REMOVE":
+      case "MESSAGE_REACTION_ADD":
+      case "MESSAGE_DELETE":
+        await this.handleNonMessageDispatch(t, payload, d);
+        return;
       default:
         return;
     }
+  }
+
+  /** Forwards non-message guild/reaction/delete dispatches to `onInbound` without altering message paths. */
+  private async handleNonMessageDispatch(
+    t: string,
+    payload: Record<string, unknown>,
+    d: Record<string, unknown>,
+  ): Promise<void> {
+    if (d.channel_id != null) {
+      const resolved = await this.resolveInboundScope(d);
+      const enrichedD: Record<string, unknown> = {
+        ...d,
+        channel_id: resolved.chatId,
+        ...(resolved.threadId ? { thread_id: resolved.threadId } : {}),
+        ...(resolved.channelName ? { channel_name: resolved.channelName } : {}),
+        ...(resolved.threadName ? { thread_name: resolved.threadName } : {}),
+      };
+      await this.host.callbacks.onInbound({
+        platform: "discord",
+        botId: this.host.botId,
+        scopeKey: resolved.scopeKey,
+        frame: { t, d: enrichedD, ...(payload.s !== undefined ? { s: payload.s } : {}) },
+      });
+      return;
+    }
+    const guildId = d.guild_id != null ? String(d.guild_id) : "dc_guild";
+    const scopeKey = `discord/${this.host.botId}/group/${guildId}`;
+    await this.host.callbacks.onInbound({
+      platform: "discord",
+      botId: this.host.botId,
+      scopeKey,
+      frame: { t, d, ...(payload.s !== undefined ? { s: payload.s } : {}) },
+    });
   }
 
   /** Resolves canonical scope key, channel/thread IDs, and display names for an inbound event. */
