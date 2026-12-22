@@ -5,8 +5,12 @@
  */
 import { apiFetch } from "@prismshadow/penguin-web-plugin";
 import type {
+  WorldExtensionBundle,
+  WorldExtensionBundleFormat,
   WorldExtensionConfigField,
   WorldExtensionDataFileInfo,
+  WorldExtensionImportCapabilities,
+  WorldExtensionImportInspection,
   WorldExtensionPackInfo,
   WorldExtensionPackageFileInfo,
   WorldExtensionPackageKind,
@@ -14,16 +18,24 @@ import type {
   WorldExtensionRevisionRecord,
   WorldExtensionRuntimeLogEntry,
   WorldExtensionRuntimeLogStats,
+  WorldExtensionSecurityFinding,
+  WorldExtensionSecuritySeverity,
 } from "../shared/vocabulary.js";
 
 export type {
+  WorldExtensionBundle,
+  WorldExtensionBundleFormat,
   WorldExtensionConfigField,
   WorldExtensionDataFileInfo,
+  WorldExtensionImportCapabilities,
+  WorldExtensionImportInspection,
   WorldExtensionPackInfo,
   WorldExtensionPackageFileInfo,
   WorldExtensionPackageKind,
   WorldExtensionRuntimeLogEntry,
   WorldExtensionRuntimeLogStats,
+  WorldExtensionSecurityFinding,
+  WorldExtensionSecuritySeverity,
 };
 
 /** Response envelope for `GET /api/world/extensions/:name/files-source`. */
@@ -283,4 +295,108 @@ export async function fetchWorldExtensionLogs(
     logs: Array.isArray(raw?.logs) ? raw.logs : [],
     ...(raw?.stats ? { stats: raw.stats } : {}),
   };
+}
+
+export type WorldExtensionExportFormat = "json" | "zip";
+
+/** Request payload for `POST /api/world/extensions/import/inspect`. */
+export interface InspectWorldExtensionImportInput {
+  bundle?: unknown;
+  jsonText?: string;
+  zipBase64?: string;
+  url?: string;
+}
+
+/** Response envelope for `POST /api/world/extensions/import/inspect`. */
+export interface InspectWorldExtensionImportResponse {
+  ok: true;
+  inspection: WorldExtensionImportInspection;
+}
+
+/** Request payload for `POST /api/world/extensions/import/confirm`. */
+export interface ConfirmWorldExtensionImportInput extends InspectWorldExtensionImportInput {
+  initialScopes?: string[];
+  overwrite?: boolean;
+}
+
+/** Response envelope for `POST /api/world/extensions/import/confirm`. */
+export interface ConfirmWorldExtensionImportResponse {
+  ok: true;
+  extension: WorldExtensionRecord;
+  inspection: WorldExtensionImportInspection;
+}
+
+/** Builds the privacy-stripped export download URL (`json` -> `.wext.json`, `zip` -> `.zip`). */
+export function getWorldExtensionExportUrl(
+  name: string,
+  format: WorldExtensionExportFormat = "json",
+): string {
+  return `/api/world/extensions/${encodeURIComponent(name)}/export?format=${encodeURIComponent(format)}`;
+}
+
+/** Downloads a privacy-stripped extension bundle via same-origin authenticated fetch + Blob link. */
+export async function downloadWorldExtensionExport(
+  name: string,
+  format: WorldExtensionExportFormat = "json",
+): Promise<void> {
+  const url = getWorldExtensionExportUrl(name, format);
+  const res = await fetch(url, { credentials: "same-origin" });
+  if (!res.ok) {
+    let detail = `导出失败 (HTTP ${res.status})`;
+    try {
+      const body = (await res.json()) as { error?: string; message?: string };
+      if (body?.error || body?.message) detail = String(body.error || body.message);
+    } catch {
+      // Keep status message fallback
+    }
+    throw new Error(detail);
+  }
+  const blob = await res.blob();
+  if (typeof document === "undefined" || typeof URL === "undefined" || !URL.createObjectURL) {
+    return;
+  }
+  const ext = format === "zip" ? ".zip" : ".wext.json";
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = `${name}${ext}`;
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+
+/** Inspects a community extension package (`.wext.json`, `.zip`, bundle, or URL) before import. */
+export function inspectWorldExtensionImport(
+  payload: InspectWorldExtensionImportInput,
+): Promise<InspectWorldExtensionImportResponse> {
+  return apiFetch<InspectWorldExtensionImportResponse>("/api/world/extensions/import/inspect", {
+    method: "POST",
+    body: {
+      ...(payload.bundle !== undefined ? { bundle: payload.bundle } : {}),
+      ...(payload.jsonText !== undefined ? { jsonText: payload.jsonText } : {}),
+      ...(payload.zipBase64 !== undefined ? { zipBase64: payload.zipBase64 } : {}),
+      ...(payload.url !== undefined ? { url: payload.url } : {}),
+    },
+    server: null,
+  });
+}
+
+/** Confirms importing a security-inspected community extension in restricted mode. */
+export function confirmWorldExtensionImport(
+  payload: ConfirmWorldExtensionImportInput,
+): Promise<ConfirmWorldExtensionImportResponse> {
+  return apiFetch<ConfirmWorldExtensionImportResponse>("/api/world/extensions/import/confirm", {
+    method: "POST",
+    body: {
+      ...(payload.bundle !== undefined ? { bundle: payload.bundle } : {}),
+      ...(payload.jsonText !== undefined ? { jsonText: payload.jsonText } : {}),
+      ...(payload.zipBase64 !== undefined ? { zipBase64: payload.zipBase64 } : {}),
+      ...(payload.url !== undefined ? { url: payload.url } : {}),
+      ...(payload.initialScopes !== undefined ? { initialScopes: payload.initialScopes } : {}),
+      ...(payload.overwrite !== undefined ? { overwrite: payload.overwrite } : {}),
+    },
+    server: null,
+  });
 }

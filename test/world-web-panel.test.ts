@@ -483,6 +483,128 @@ const mocks = vi.hoisted(() => {
         ],
       };
     }
+    if (reqPath === "/api/world/extensions/import/inspect") {
+      const body = (options?.body ?? {}) as Record<string, unknown>;
+      return {
+        ok: true,
+        inspection: {
+          ok: true,
+          blocked: false,
+          name: "community-poll",
+          title: "群内投票助手",
+          version: "1.2.0",
+          description: "社区分享的轻量群聊投票插件",
+          packageKind: "directory",
+          ...(typeof body.url === "string" ? { sourceUrl: body.url } : {}),
+          sha256: "aabbccddeeff00112233",
+          hooks: ["onCommand"],
+          commands: ["投票"],
+          schedules: [],
+          conflictingExtension: false,
+          conflictingCommands: [],
+          capabilities: {
+            usesFetch: true,
+            usesAction: true,
+            usesSessionRun: false,
+            usesFs: false,
+            usesNetworkModules: false,
+            usesProcessModules: false,
+          },
+          findings: [],
+          files: [
+            { relPath: "manifest.json", size: 220, content: '{"name":"community-poll"}' },
+            { relPath: "index.mjs", size: 480, content: "export async function onCommand() { return { action: 'reply', text: 'ok' }; }" },
+          ],
+          bundle: {
+            format: "world-ext-bundle@1",
+            exportedAt: "2026-12-22T09:00:00Z",
+            name: "community-poll",
+            packageKind: "directory",
+            manifest: {
+              name: "community-poll",
+              title: "群内投票助手",
+              version: "1.2.0",
+              description: "社区分享的轻量群聊投票插件",
+              hooks: ["onCommand"],
+              commands: [{ name: "投票", description: "发起投票", permission: "anyone" }],
+            },
+            files: { "manifest.json": '{"name":"community-poll"}' },
+            sha256: "aabbccddeeff00112233",
+          },
+        },
+      };
+    }
+    if (reqPath === "/api/world/extensions/import/confirm") {
+      const body = (options?.body ?? {}) as Record<string, unknown>;
+      const initialScopes = Array.isArray(body.initialScopes) ? (body.initialScopes as string[]) : [];
+      return {
+        ok: true,
+        extension: {
+          name: "community-poll",
+          title: "群内投票助手",
+          description: "社区分享的轻量群聊投票插件",
+          filePath: "/tmp/world-extensions/community-poll/index.mjs",
+          packageKind: "directory",
+          scopeKey: "*",
+          scopePolicy: { mode: "only", scopes: initialScopes },
+          enabled: true,
+          mode: "restricted",
+          status: "active",
+          consecutiveFailures: 0,
+          activeRevision: 1,
+          manifest: {
+            name: "community-poll",
+            title: "群内投票助手",
+            version: "1.2.0",
+            description: "社区分享的轻量群聊投票插件",
+            hooks: ["onCommand"],
+            commands: [{ name: "投票", description: "发起投票", permission: "anyone" }],
+          },
+          createdAt: "2026-12-22T09:05:00Z",
+          updatedAt: "2026-12-22T09:05:00Z",
+        },
+        inspection: {
+          ok: true,
+          blocked: false,
+          name: "community-poll",
+          title: "群内投票助手",
+          version: "1.2.0",
+          description: "社区分享的轻量群聊投票插件",
+          packageKind: "directory",
+          sha256: "aabbccddeeff00112233",
+          hooks: ["onCommand"],
+          commands: ["投票"],
+          schedules: [],
+          conflictingExtension: false,
+          conflictingCommands: [],
+          capabilities: {
+            usesFetch: true,
+            usesAction: true,
+            usesSessionRun: false,
+            usesFs: false,
+            usesNetworkModules: false,
+            usesProcessModules: false,
+          },
+          findings: [],
+          files: [],
+          bundle: {
+            format: "world-ext-bundle@1",
+            exportedAt: "2026-12-22T09:00:00Z",
+            name: "community-poll",
+            packageKind: "directory",
+            manifest: {
+              name: "community-poll",
+              title: "群内投票助手",
+              version: "1.2.0",
+              description: "社区分享的轻量群聊投票插件",
+              hooks: ["onCommand"],
+            },
+            files: {},
+            sha256: "aabbccddeeff00112233",
+          },
+        },
+      };
+    }
     if (/^\/api\/world\/extensions\/[^/]+\/reload$/.test(reqPath)) {
       const extName = decodeURIComponent(reqPath.split("/")[4] ?? "");
       return { ok: true, extension: { name: extName, status: "active" } };
@@ -3321,5 +3443,284 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       .readFileSync(path.join(WEB_ROOT, "components/extensions/DryRunStepsEditor.tsx"), "utf8")
       .split(/\r?\n/).length;
     expect(stepsEditorLines).toBeLessThanOrEqual(150);
+  });
+
+  it("C26: supports privacy-stripped export menu, community import API, security inspection card, and web hygiene", async () => {
+    const overview = makeSampleOverview();
+    const scopeKey = overview.scopes[0]!.scopeKey;
+
+    // 1. Export URL & community import API client wrappers
+    const api = await importWeb<Record<string, (...args: unknown[]) => unknown>>("../src/web/api.ts");
+    expect(api.getWorldExtensionExportUrl!("group-checkin")).toBe(
+      "/api/world/extensions/group-checkin/export?format=json",
+    );
+    expect(api.getWorldExtensionExportUrl!("group-checkin", "zip")).toBe(
+      "/api/world/extensions/group-checkin/export?format=zip",
+    );
+
+    mocks.apiFetchCalls.length = 0;
+    const inspectRes = (await api.inspectWorldExtensionImport!({
+      url: "https://github.com/org/repo/tree/main/community-poll",
+    })) as { ok: boolean; inspection: { name: string; blocked: boolean } };
+    expect(inspectRes.ok).toBe(true);
+    expect(inspectRes.inspection.name).toBe("community-poll");
+    expect(inspectRes.inspection.blocked).toBe(false);
+    expect(
+      mocks.apiFetchCalls.find((c) => c.path === "/api/world/extensions/import/inspect")?.options,
+    ).toMatchObject({
+      method: "POST",
+      body: { url: "https://github.com/org/repo/tree/main/community-poll" },
+    });
+
+    const confirmRes = (await api.confirmWorldExtensionImport!({
+      jsonText: '{"format":"world-ext-bundle@1"}',
+      initialScopes: [scopeKey],
+      overwrite: true,
+    })) as { ok: boolean; extension: { name: string; mode: string } };
+    expect(confirmRes.ok).toBe(true);
+    expect(confirmRes.extension.mode).toBe("restricted");
+    expect(
+      mocks.apiFetchCalls.find((c) => c.path === "/api/world/extensions/import/confirm")?.options,
+    ).toMatchObject({
+      method: "POST",
+      body: {
+        jsonText: '{"format":"world-ext-bundle@1"}',
+        initialScopes: [scopeKey],
+        overwrite: true,
+      },
+    });
+
+    // 2. ExtensionRowActions overflow menu includes both privacy-stripped export formats
+    const { ExtensionRowActions } = await importWeb<{
+      ExtensionRowActions: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionRowActions.tsx");
+    const sampleExt = {
+      name: "group-checkin",
+      title: "每日签到",
+      description: "群签到",
+      filePath: "/tmp/world-extensions/group-checkin.mjs",
+      scopeKey: "*",
+      enabled: true,
+      mode: "standard" as const,
+      status: "active" as const,
+      consecutiveFailures: 0,
+      activeRevision: 1,
+      manifest: {
+        name: "group-checkin",
+        title: "每日签到",
+        version: "1.0.0",
+        description: "群签到",
+        hooks: ["onCommand" as const],
+        commands: [{ name: "签到", description: "每日签到", permission: "anyone" as const }],
+      },
+      createdAt: "2026-12-22T01:00:00Z",
+      updatedAt: "2026-12-22T02:00:00Z",
+    };
+    const onExport = vi.fn();
+    mocks.renderedButtons.length = 0;
+    const rowMenuHtml = renderToStaticMarkup(
+      h(ExtensionRowActions as never, {
+        extension: sampleExt,
+        disabled: false,
+        defaultMenuOpen: true,
+        onOpenWorkbench: vi.fn(),
+        onReload: vi.fn(),
+        onToggleEnabled: vi.fn(),
+        onExport,
+        onRequestDelete: vi.fn(),
+      }),
+    );
+    expect(rowMenuHtml).toContain("导出分享包 (.wext.json)");
+    expect(rowMenuHtml).toContain("导出压缩包 (.zip)");
+    mocks.renderedButtons.find((b) => b.label === "导出分享包 (.wext.json)")?.onClick?.();
+    mocks.renderedButtons.find((b) => b.label === "导出压缩包 (.zip)")?.onClick?.();
+    expect(onExport).toHaveBeenCalledWith("group-checkin", "json");
+    expect(onExport).toHaveBeenCalledWith("group-checkin", "zip");
+
+    // 3. ExtensionCreateDrawer mounts 「导入社区包」
+    const { ExtensionCreateDrawer } = await importWeb<{
+      ExtensionCreateDrawer: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionCreateDrawer.tsx");
+    const drawerHtml = renderToStaticMarkup(
+      h(ExtensionCreateDrawer as never, {
+        open: true,
+        bindings: overview.bindings,
+        scopes: overview.scopes,
+        defaultScopeKey: scopeKey,
+        initialPacks: [],
+        onCreated: vi.fn(),
+        onRefresh: vi.fn(async () => undefined),
+        onClose: vi.fn(),
+      }),
+    );
+    expect(drawerHtml).toContain("导入社区包");
+
+    // 4. ExtensionImportSection: clean vs warning+conflict vs blocked security inspection cards
+    const { ExtensionImportSection } = await importWeb<{
+      ExtensionImportSection: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionImportSection.tsx");
+
+    const baseBundle = {
+      format: "world-ext-bundle@1" as const,
+      exportedAt: "2026-12-22T09:00:00Z",
+      name: "community-poll",
+      packageKind: "directory" as const,
+      manifest: {
+        name: "community-poll",
+        title: "群内投票助手",
+        version: "1.2.0",
+        description: "社区分享的轻量群聊投票插件",
+        hooks: ["onCommand" as const],
+        commands: [{ name: "投票", description: "发起投票", permission: "anyone" as const }],
+      },
+      files: { "manifest.json": '{"name":"community-poll"}', "index.mjs": "export async function onCommand() {}" },
+      sha256: "aabbccddeeff00112233",
+    };
+
+    const cleanInspection = {
+      ok: true,
+      blocked: false,
+      name: "community-poll",
+      title: "群内投票助手",
+      version: "1.2.0",
+      description: "社区分享的轻量群聊投票插件",
+      packageKind: "directory" as const,
+      sha256: "aabbccddeeff00112233",
+      hooks: ["onCommand" as const],
+      commands: ["投票"],
+      schedules: [],
+      conflictingExtension: false,
+      conflictingCommands: [],
+      capabilities: {
+        usesFetch: true,
+        usesAction: true,
+        usesSessionRun: true,
+        usesFs: true,
+        usesNetworkModules: false,
+        usesProcessModules: false,
+      },
+      findings: [],
+      files: [
+        { relPath: "manifest.json", size: 220, content: '{"name":"community-poll"}' },
+        { relPath: "index.mjs", size: 480, content: "export async function onCommand() { return { action: 'reply', text: 'ok' }; }" },
+      ],
+      bundle: baseBundle,
+    };
+
+    const onImported = vi.fn();
+    mocks.renderedButtons.length = 0;
+    const cleanHtml = renderToStaticMarkup(
+      h(ExtensionImportSection as never, {
+        scopes: overview.scopes,
+        initialInspection: cleanInspection,
+        onImported,
+        onRefresh: vi.fn(async () => undefined),
+      }),
+    );
+    expect(cleanHtml).toContain("安全体检单");
+    expect(cleanHtml).toContain("体检通过（未发现高危代码）");
+    expect(cleanHtml).toContain("外网请求");
+    expect(cleanHtml).toContain("平台动作");
+    expect(cleanHtml).toContain("隔离 AI");
+    expect(cleanHtml).toContain("文件读取");
+    expect(cleanHtml).toContain("查看源码（2 个文件）");
+    expect(cleanHtml).toContain("默认不在任何群自动生效，可勾选 1 个测试群试跑");
+    expect(cleanHtml).not.toContain("覆盖同名扩展");
+
+    const cleanImportBtn = mocks.renderedButtons.find((b) => b.label === "安全导入（受限模式）");
+    expect(cleanImportBtn).toBeDefined();
+    expect(cleanImportBtn?.disabled).toBe(false);
+    mocks.apiFetchCalls.length = 0;
+    cleanImportBtn!.onClick?.();
+    await vi.waitFor(() => {
+      expect(
+        mocks.apiFetchCalls.find((c) => c.path === "/api/world/extensions/import/confirm")?.options?.body,
+      ).toMatchObject({ initialScopes: [], bundle: baseBundle });
+      expect(onImported).toHaveBeenCalledWith(expect.objectContaining({ name: "community-poll" }));
+    });
+
+    // Warning + conflicting extension requires overwrite checkbox
+    mocks.renderedButtons.length = 0;
+    const warnConflictHtml = renderToStaticMarkup(
+      h(ExtensionImportSection as never, {
+        scopes: overview.scopes,
+        initialInspection: {
+          ...cleanInspection,
+          conflictingExtension: true,
+          conflictingCommands: ["签到"],
+          findings: [
+            { severity: "warn" as const, file: "index.mjs", code: "EXT_FETCH", message: "检测到外部 HTTP 请求调用" },
+          ],
+        },
+        onImported: vi.fn(),
+      }),
+    );
+    expect(warnConflictHtml).toContain("需留意（发现 1 项提醒）");
+    expect(warnConflictHtml).toContain("指令冲突：/签到");
+    expect(warnConflictHtml).toContain("覆盖同名扩展");
+    expect(warnConflictHtml).toContain('data-tone="attention"');
+    const conflictImportBtn = mocks.renderedButtons.find((b) => b.label === "安全导入（受限模式）");
+    expect(conflictImportBtn?.disabled).toBe(true);
+
+    // Blocked inspection strictly disables import & renders danger finding
+    mocks.renderedButtons.length = 0;
+    const blockedHtml = renderToStaticMarkup(
+      h(ExtensionImportSection as never, {
+        scopes: overview.scopes,
+        initialInspection: {
+          ...cleanInspection,
+          ok: false,
+          blocked: true,
+          capabilities: {
+            usesFetch: false,
+            usesAction: false,
+            usesSessionRun: false,
+            usesFs: false,
+            usesNetworkModules: false,
+            usesProcessModules: true,
+          },
+          findings: [
+            {
+              severity: "block" as const,
+              file: "index.mjs",
+              code: "NODE_CHILD_PROCESS",
+              message: "禁止导入：引用了系统进程模块 child_process",
+            },
+          ],
+        },
+        onImported: vi.fn(),
+      }),
+    );
+    expect(blockedHtml).toContain("已拦截（含高危代码，禁止导入）");
+    expect(blockedHtml).toContain("禁止导入：引用了系统进程模块 child_process");
+    expect(blockedHtml).toContain('data-tone="danger"');
+    const blockedImportBtn = mocks.renderedButtons.find((b) => b.label === "安全导入（受限模式）");
+    expect(blockedImportBtn).toBeDefined();
+    expect(blockedImportBtn?.disabled).toBe(true);
+
+    // 5. Strict src/web/** hygiene: <= 450L, ExtensionImportSection <= 260L, 0 border-l-2/4, 0 max-w-[Npx]
+    const webFiles: string[] = [];
+    const walkWeb = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walkWeb(full);
+        else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) webFiles.push(full);
+      }
+    };
+    walkWeb(WEB_ROOT);
+    const bannedBorderRe = /border-l-[24]\b/;
+    const bannedMaxWRe = /max-w-\[\d+px\]/;
+    for (const file of webFiles) {
+      const text = fs.readFileSync(file, "utf8");
+      const lines = text.split(/\r?\n/).length;
+      const rel = path.relative(WEB_ROOT, file);
+      expect(lines, `${rel} (${lines} lines) must be <= 450`).toBeLessThanOrEqual(450);
+      expect(bannedBorderRe.test(text), `${rel} must not contain border-l-2/border-l-4`).toBe(false);
+      expect(bannedMaxWRe.test(text), `${rel} must not contain arbitrary max-w-[Npx]`).toBe(false);
+    }
+    const importSectionLines = fs
+      .readFileSync(path.join(WEB_ROOT, "components/extensions/ExtensionImportSection.tsx"), "utf8")
+      .split(/\r?\n/).length;
+    expect(importSectionLines).toBeLessThanOrEqual(260);
   });
 });

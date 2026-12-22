@@ -31,8 +31,10 @@ import type {
 } from "../../../shared/vocabulary.js";
 import {
   deleteWorldExtension,
+  downloadWorldExtensionExport,
   patchWorldExtension,
   reloadWorldExtension,
+  type WorldExtensionExportFormat,
 } from "../../api-extensions";
 import {
   COMMAND_PERMISSION_LABELS,
@@ -141,6 +143,7 @@ function ExtensionsTable({
   onOpenWorkbench,
   onReload,
   onToggleEnabled,
+  onExport,
   onRequestDelete,
 }: {
   extensions: readonly WorldExtensionRecord[];
@@ -148,6 +151,7 @@ function ExtensionsTable({
   onOpenWorkbench: (ext: WorldExtensionRecord, tab: ExtensionWorkbenchTab) => void;
   onReload: (name: string) => void;
   onToggleEnabled: (ext: WorldExtensionRecord) => void;
+  onExport: (name: string, format: WorldExtensionExportFormat) => void;
   onRequestDelete: (name: string) => void;
 }) {
   return (
@@ -202,6 +206,7 @@ function ExtensionsTable({
                   onOpenWorkbench={onOpenWorkbench}
                   onReload={onReload}
                   onToggleEnabled={onToggleEnabled}
+                  onExport={onExport}
                   onRequestDelete={onRequestDelete}
                 />
               </TableCell>
@@ -292,6 +297,15 @@ function useExtensionsSectionState({
     }
   };
 
+  const handleExport = async (name: string, format: WorldExtensionExportFormat) => {
+    try {
+      await downloadWorldExtensionExport(name, format);
+      toastSuccess("已导出分享包（不含聊天记录与凭据）");
+    } catch (err) {
+      toastError(extractExactExtensionError(err, `导出扩展「${name}」失败。`));
+    }
+  };
+
   return {
     actionBusy,
     createOpen,
@@ -305,6 +319,7 @@ function useExtensionsSectionState({
     openWorkbench,
     handleReload,
     handleToggleEnabled,
+    handleExport,
     handleDelete,
   };
 }
@@ -370,6 +385,7 @@ export function ExtensionsSection({
             onOpenWorkbench={st.openWorkbench}
             onReload={(name) => void st.handleReload(name)}
             onToggleEnabled={(ext) => void st.handleToggleEnabled(ext)}
+            onExport={(name, format) => void st.handleExport(name, format)}
             onRequestDelete={st.setDeleteTarget}
           />
         )}

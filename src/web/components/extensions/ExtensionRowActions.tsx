@@ -13,8 +13,15 @@ import {
   MenuItem,
   MenuSeparator,
   TextAction,
+  toastError,
+  toastSuccess,
 } from "@prismshadow/penguin-ui";
 import type { WorldExtensionRecord } from "../../../shared/vocabulary.js";
+import {
+  downloadWorldExtensionExport,
+  type WorldExtensionExportFormat,
+} from "../../api-extensions";
+import { extractExactExtensionError } from "./extension-helpers";
 import type { ExtensionWorkbenchTab } from "./ExtensionWorkbenchDrawer";
 
 export interface ExtensionRowActionsProps {
@@ -24,6 +31,7 @@ export interface ExtensionRowActionsProps {
   onOpenWorkbench: (ext: WorldExtensionRecord, tab: ExtensionWorkbenchTab) => void;
   onReload: (name: string) => void;
   onToggleEnabled: (ext: WorldExtensionRecord) => void;
+  onExport?: (name: string, format: WorldExtensionExportFormat) => void;
   onRequestDelete: (name: string) => void;
 }
 
@@ -34,10 +42,22 @@ export function ExtensionRowActions({
   onOpenWorkbench,
   onReload,
   onToggleEnabled,
+  onExport,
   onRequestDelete,
 }: ExtensionRowActionsProps) {
   const [menuOpen, setMenuOpen] = useState(defaultMenuOpen);
   const displayName = extension.title || extension.name;
+
+  const triggerExport = (format: WorldExtensionExportFormat) => {
+    setMenuOpen(false);
+    if (onExport) {
+      onExport(extension.name, format);
+      return;
+    }
+    void downloadWorldExtensionExport(extension.name, format)
+      .then(() => toastSuccess("已导出分享包（不含聊天记录与凭据）"))
+      .catch((err) => toastError(extractExactExtensionError(err, `导出扩展「${extension.name}」失败。`)));
+  };
 
   return (
     <span className="inline-flex items-center gap-2">
@@ -51,7 +71,7 @@ export function ExtensionRowActions({
         open={menuOpen}
         setOpen={setMenuOpen}
         portal={{ direction: "down", align: "right" }}
-        menuClass="w-36"
+        menuClass="w-48"
         button={
           <Button
             variant="ghost"
@@ -87,6 +107,15 @@ export function ExtensionRowActions({
               setMenuOpen(false);
               onToggleEnabled(extension);
             }}
+          />
+          <MenuSeparator />
+          <MenuItem
+            label="导出分享包 (.wext.json)"
+            onSelect={() => triggerExport("json")}
+          />
+          <MenuItem
+            label="导出压缩包 (.zip)"
+            onSelect={() => triggerExport("zip")}
           />
           <MenuSeparator />
           <MenuItem

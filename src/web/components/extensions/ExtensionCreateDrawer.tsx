@@ -32,6 +32,7 @@ import type {
 import { createWorldExtension, listWorldExtensions } from "../../api-extensions";
 import { buildScopeSelectOptions } from "../filter-preset-meta";
 import { CuratedPacksSection } from "./CuratedPacksSection";
+import { ExtensionImportSection } from "./ExtensionImportSection";
 import {
   DEFAULT_WORLD_EXTENSION_TEMPLATES,
   extractExactExtensionError,
@@ -348,6 +349,13 @@ export function ExtensionCreateDrawer({
           initialPacks={initialPacks}
           disabled={controlsDisabled}
           onInstalled={onCreated}
+          onRefresh={onRefresh}
+        />
+
+        <ExtensionImportSection
+          scopes={scopes}
+          disabled={controlsDisabled}
+          onImported={onCreated}
           onRefresh={onRefresh}
         />
 

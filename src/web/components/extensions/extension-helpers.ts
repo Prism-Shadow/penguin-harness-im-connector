@@ -7,11 +7,15 @@ import type {
   WorldExtensionDataFileInfo,
   WorldExtensionDecision,
   WorldExtensionHookName,
+  WorldExtensionImportCapabilities,
+  WorldExtensionImportInspection,
   WorldExtensionRecord,
   WorldExtensionRevisionRecord,
   WorldExtensionRevisionStatus,
+  WorldExtensionSecuritySeverity,
   WorldExtensionTemplateInfo,
   WorldRegisteredCommandInfo,
+  WorldScopeNode,
 } from "../../../shared/vocabulary.js";
 import { friendlyWorldError } from "../../api-meta";
 
@@ -238,4 +242,82 @@ export function formatStringListInput(value: unknown): string {
   }
   if (typeof value === "string") return value;
   return "";
+}
+
+/** Resolves header dot tone and Chinese summary label for a security inspection card. */
+export function resolveImportStatusMeta(
+  inspection: WorldExtensionImportInspection,
+): { tone: "danger" | "attention" | "success"; label: string } {
+  if (inspection.blocked) {
+    return { tone: "danger", label: "已拦截（含高危代码，禁止导入）" };
+  }
+  const warnCount = inspection.findings.filter((f) => f.severity === "warn").length;
+  if (warnCount > 0) {
+    return { tone: "attention", label: `需留意（发现 ${warnCount} 项提醒）` };
+  }
+  return { tone: "success", label: "体检通过（未发现高危代码）" };
+}
+
+/** Maps a security finding severity to its native Penguin UI `Dot` tone. */
+export function resolveFindingDotTone(
+  severity: WorldExtensionSecuritySeverity,
+): "danger" | "attention" | "neutral" {
+  if (severity === "block") return "danger";
+  if (severity === "warn") return "attention";
+  return "neutral";
+}
+
+/** Extracts active capability declarations into concise Chinese badge labels. */
+export function collectImportCapabilityLabels(
+  caps: WorldExtensionImportCapabilities,
+): string[] {
+  const labels: string[] = [];
+  if (caps.usesFetch) labels.push("外网请求");
+  if (caps.usesAction) labels.push("平台动作");
+  if (caps.usesSessionRun) labels.push("隔离 AI");
+  if (caps.usesFs) labels.push("文件读取");
+  if (caps.usesNetworkModules) labels.push("底层网络模块");
+  if (caps.usesProcessModules) labels.push("系统进程模块");
+  return labels;
+}
+
+/** Formats registered commands, hooks, and schedules from an import inspection. */
+export function formatImportTriggers(
+  inspection: Pick<WorldExtensionImportInspection, "commands" | "hooks" | "schedules">,
+): string {
+  const parts: string[] = [];
+  if (inspection.commands.length > 0) {
+    parts.push(inspection.commands.map((c) => (c.startsWith("/") ? c : `/${c}`)).join(" · "));
+  }
+  for (const h of inspection.hooks) {
+    if (h === "onCommand" && inspection.commands.length > 0) continue;
+    const label = EXTENSION_HOOK_LABELS[h] ?? h;
+    if (!parts.includes(label)) parts.push(label);
+  }
+  if (inspection.schedules.length > 0 && !parts.includes("定时任务")) {
+    parts.push(`定时 ${inspection.schedules.length} 项`);
+  }
+  return parts.join(" · ") || "无触发器";
+}
+
+/** Deduplicates scopes and orders bound scopes before discovered-only ones. */
+export function sortScopesBoundFirst(scopes: readonly WorldScopeNode[]): WorldScopeNode[] {
+  const seen = new Set<string>();
+  const out: WorldScopeNode[] = [];
+  for (const s of scopes) {
+    if (!s.scopeKey || seen.has(s.scopeKey)) continue;
+    seen.add(s.scopeKey);
+    out.push(s);
+  }
+  return out.sort((a, b) => Number(Boolean(a.discovered)) - Number(Boolean(b.discovered)));
+}
+
+/** Encodes a binary `ArrayBuffer` into a Base64 string without stack-overflowing on large buffers. */
+export function encodeArrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length))));
+  }
+  return btoa(chunks.join(""));
 }

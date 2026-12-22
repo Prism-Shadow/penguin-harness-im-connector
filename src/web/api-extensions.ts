@@ -5,9 +5,11 @@
  */
 import { apiFetch } from "@prismshadow/penguin-web-plugin";
 import type {
+  WorldExtensionBundle,
   WorldExtensionDryRunInput,
   WorldExtensionDryRunResult,
   WorldExtensionDryRunStepResult,
+  WorldExtensionImportInspection,
   WorldExtensionKvEntry,
   WorldExtensionMode,
   WorldExtensionRecord,
@@ -15,6 +17,7 @@ import type {
   WorldExtensionRevisionSource,
   WorldExtensionScopePolicy,
   WorldExtensionScopePolicyMode,
+  WorldExtensionSecurityFinding,
   WorldExtensionTemplateInfo,
   WorldRegisteredCommandInfo,
 } from "../shared/vocabulary.js";
@@ -22,15 +25,18 @@ import type {
 export * from "./api-extensions-pkg";
 
 export type {
+  WorldExtensionBundle,
   WorldExtensionDryRunInput,
   WorldExtensionDryRunResult,
   WorldExtensionDryRunStepResult,
+  WorldExtensionImportInspection,
   WorldExtensionKvEntry,
   WorldExtensionMode,
   WorldExtensionRecord,
   WorldExtensionRevisionRecord,
   WorldExtensionScopePolicy,
   WorldExtensionScopePolicyMode,
+  WorldExtensionSecurityFinding,
   WorldExtensionTemplateInfo,
   WorldRegisteredCommandInfo,
 };
