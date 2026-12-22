@@ -169,8 +169,8 @@ Use `world_extension` to inspect capabilities, install bundled curated packs, or
 ### Step 0 Cold-Start Rule (ALWAYS First!)
 
 1. **Always call `world_extension(action="capabilities")` FIRST** (1 step, `< 5ms`): inspect all 6 lifecycle hooks, flat `ctx` primitives, online platform real action matrix (including `nativeButtons`), reserved commands, currently installed extensions, and bundled curated packs (`group-digest`, `feed-catcher`, `room-sense`, `point-checkin`).
-2. **Prefer `install_pack` (3s) over reinventing the wheel**: if a curated pack fits (or fits after `set_config` tuning), run `world_extension(action="install_pack", packId=...)` (or CLI `penguin world ext install <packId> [--scope <key>] [--overwrite]`).
-3. **Only write custom code for tailored workflows**: create a Level 2 package via `save_package` (or small Level 1 file via `save`), verify multi-step state via `dry_run` (`steps` + `mockSessionText` + `buttonId`), and inspect runtime issues via `action="logs"`.
+2. **Prefer `install_pack` (3s) over reinventing the wheel**: if a curated pack fits (or fits after `set_config` / `set_scope_policy` tuning), run `world_extension(action="install_pack", packId=...)` (or CLI `penguin world ext install <packId> [--scope <key>] [--overwrite]`).
+3. **Only write custom code for tailored workflows**: create a Level 2 package via `save_package` (or small Level 1 file via `save`), verify multi-step state via `dry_run` (`steps` + `mockSessionText` + `mockAttachment` + `buttonId`), manage per-scope allow/deny lists via `set_scope_policy` without editing code, and inspect persistent SQLite logs + `stats` (`totalRuns`, `totalSessionRuns`, `errorRuns`, `avgDurationMs`) via `action="logs"`.
 
 ### 4-Stage Mental Model
 
@@ -186,11 +186,12 @@ Think of every World extension as a clean 4-stage pipeline:
 
 | API | Purpose |
 |---|---|
-| `ctx.reply(text \| { text, markdown?, files?, buttons? })` | Immediate **0-Token** reply to the triggering chat (supports `dataFile` attachments & clickable buttons). |
+| `ctx.reply(text \| { text, markdown?, files?, buttons?, updateOrigin? })` | Immediate **0-Token** reply to the triggering chat (supports `dataFile` attachments, clickable `wext:` buttons, and `updateOrigin: true` on button clicks to update the original card/message in-place with automatic platform ACK). |
+| `ctx.downloadAttachment(att)` | Lazy on-demand download of inbound multimodal attachments (image/voice/file) into isolated local cache (`{ ok, localPath, mimeType, size, fileName }`; supports `mockAttachment` in `dry_run`). |
 | `ctx.send(scopeKey, text \| { text, markdown?, files? })` | Proactively send a message/attachment to any target `scopeKey` (no-op logged in `dry_run`). |
 | `ctx.history(scopeKey?, { hours?, limit? })` | Read retained local chat history (`hours` window & `limit`, default current scope). |
 | `ctx.action(scopeKey, name, args?)` | Invoke a platform atomic action (blocked when `mode: "restricted"`). |
-| `ctx.session.run({ prompt, skill?, isolate?: true, timeoutMs? })` | Run an isolated Agent task (auto-loads package `SKILL.md` unless `skill: false`; mocked in `dry_run`). |
+| `ctx.session.run({ prompt, skill?, isolate?: true, json?, timeoutMs? })` | Run an isolated Agent task (auto-loads package `SKILL.md` unless `skill: false`; `json: true` strips fences, parses JSON into `res.data`, and performs 1 corrective retry on invalid JSON; shows 👀 progress and honors `/stop` abort; mocked in `dry_run`). |
 | `ctx.session.handoff(prompt)` | Escalate the triggering message directly into the bound main AI Session (`{ action: "handoff", prompt }`). |
 | `ctx.kv.get(k, scope?)` / `set(k, v, scope?)` / `del` / `list(prefix?)` / `incr(k, delta?, scope?)` | Extension-isolated SQLite KV store with atomic numeric `incr` (ephemeral in `dry_run`, never mutates live data). |
 | `ctx.config.get(key?)` | Read effective merged config (`configSchema` defaults → `"*"` global → current `scopeKey` override). |
@@ -265,12 +266,12 @@ export default function setup(api) {
 
 1. **Zero External Dependencies**: NEVER import npm packages (`axios`, `lodash`, etc.). Use ONLY pure JS or Node built-ins (`node:crypto`, `node:url`, etc.).
 2. **Never Shadow Reserved Commands**: `/stop`, `/status`, `/sessions`, `/relay`, `/confirm`, and `/help` are strictly reserved by the runtime.
-3. **Always Verify via Multi-Step `dry_run` & `logs`**: After `save`, `save_package`, `write_file`, or `scaffold`, confirm `dryRun.ok === true` and the expected `decision` before replying. Use `dry_run` with `steps` (sequential stateful KV checks), `mockSessionText` (mock `ctx.session.run`), and `buttonId` (test `wext:` button callbacks), and inspect live runs with `action="logs"`.
+3. **Always Verify via Multi-Step `dry_run`, `scopePolicy` & Persistent `logs`**: After `save`, `save_package`, `write_file`, or `scaffold`, confirm `dryRun.ok === true` and the expected `decision` before replying. Use `dry_run` with `steps` (sequential stateful KV checks), `mockSessionText` (mock `ctx.session.run`), `mockAttachment` (mock `ctx.downloadAttachment`), and `buttonId` (test `wext:` button callbacks). Configure per-scope whitelist/blacklist (`mode: "all" | "only" | "except"`) via `set_scope_policy` / `PATCH /extensions/:name` without editing plugin code, and inspect SQLite-persisted `logs` + `stats` (`totalSessionRuns`, `errorRuns`, `avgDurationMs`) via `action="logs"`.
 4. **3-Tier Self-Modification Guard**:
-   - `local_desktop`: `install_pack` / `save` / `save_package` / `write_file` / `scaffold` syntax-checks, hot-reloads, and auto-dry-runs immediately.
-   - External IM (`trusted_controller`): may run `install_pack` for trusted first-party bundled packs; custom code writes & `delete` syntax-check + dry-run in isolation and create a local `extension_write` approval (`status: "approval_required"`) for owner confirmation in「待处理中心」.
+   - `local_desktop`: `install_pack` / `save` / `save_package` / `write_file` / `scaffold` / `set_scope_policy` syntax-checks, hot-reloads, and auto-dry-runs immediately.
+   - External IM (`trusted_controller`): may run `install_pack`, `set_config`, and `set_scope_policy` without code-write approval; custom code writes & `delete` syntax-check + dry-run in isolation and create a local `extension_write` approval (`status: "approval_required"`) for owner confirmation in「待处理中心」.
    - `untrusted_member`: strictly limited to read-only actions (`capabilities`, `packs`, `logs`, `list`, `templates`, `read`, `list_files`, `read_file`, `get_config`, `data_files`, `commands`, `kv`, `dry_run`).
 5. **Curated Packs, Templates & CLI Parity**:
    - Curated packs (`action="packs"` / `install_pack`): `group-digest`, `feed-catcher`, `room-sense`, `point-checkin`.
    - Built-in templates (`action="templates"`): `point-checkin`, `keyword-reply`, `member-welcome`, `scheduled-digest`.
-   - CLI: `penguin world ext capabilities|packs|install|logs|ls|templates|create|read|save|test|reload|revisions|rollback|toggle|mode|delete|commands|kv|files|config|data`.
+   - CLI: `penguin world ext capabilities|packs|install|logs|ls|templates|create|read|save|test|reload|revisions|rollback|toggle|mode|scope-policy|delete|commands|kv|files|config|data`.

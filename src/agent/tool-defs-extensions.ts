@@ -48,6 +48,7 @@ import {
   executeExtensionPkgReadAction,
   handleSavePackageAction,
   handleSetConfigAction,
+  handleSetScopePolicyAction,
   handleWriteFileAction,
   parseDryRunInput,
   parseMode,
@@ -69,6 +70,7 @@ const VALID_EXTENSION_ACTIONS = new Set([
   "write_file",
   "get_config",
   "set_config",
+  "set_scope_policy",
   "data_files",
   "dry_run",
   "reload",
@@ -438,12 +440,14 @@ async function* executeExtensionReadAction(
         ? Math.min(200, rawLimit)
         : undefined;
     const logs = extMgr.listExtensionLogs(name, limit);
+    const stats = extMgr.getExtensionLogStats(name);
     return yield* emitJsonResult(execCtx, {
       ok: true,
       action: "logs",
       name,
       count: logs.length,
       logs,
+      stats,
     });
   }
   const result = await extMgr.dryRunExtension(name, parseDryRunInput(args));
@@ -466,7 +470,7 @@ async function* executeExtensionTool(
     return yield* failFatal(
       execCtx,
       "invalid_action",
-      '参数 action 必须为 "capabilities"、"packs"、"install_pack"、"logs"、"list"、"templates"、"scaffold"、"read"、"save"、"save_package"、"list_files"、"read_file"、"write_file"、"get_config"、"set_config"、"data_files"、"dry_run"、"reload"、"rollback"、"toggle"、"mode"、"delete"、"commands" 或 "kv" 之一。',
+      '参数 action 必须为 "capabilities"、"packs"、"install_pack"、"logs"、"list"、"templates"、"scaffold"、"read"、"save"、"save_package"、"list_files"、"read_file"、"write_file"、"get_config"、"set_config"、"set_scope_policy"、"data_files"、"dry_run"、"reload"、"rollback"、"toggle"、"mode"、"delete"、"commands" 或 "kv" 之一。',
     );
   }
 
@@ -524,6 +528,9 @@ async function* executeExtensionTool(
     }
     if (action === "set_config") {
       return yield* handleSetConfigAction(deps, extMgr, args, execCtx);
+    }
+    if (action === "set_scope_policy") {
+      return yield* handleSetScopePolicyAction(extMgr, args, execCtx);
     }
 
     const name = asNonEmptyString(args["name"]);
@@ -585,7 +592,7 @@ export function buildExtensionTool(
       permission: "rw",
       description:
         "开发或推荐 IM 扩展插件前，第一步务必先调用 action='capabilities' 一次性获取全部钩子、ctx 原语、在线平台真实动作矩阵与内置精选包清单！" +
-        "管理 World 零依赖 ESM 扩展插件（Level 1 单文件与 Level 2 分层目录包：manifest.json + index.mjs + lib/* + SKILL.md + templates/*）：支持 capabilities、packs、install_pack、logs、list、templates、scaffold、read、save、save_package、list_files、read_file、write_file、get_config、set_config、data_files、dry_run（支持 steps 多步连续状态试跑 + mockSessionText + buttonId）、reload、rollback、toggle、mode、delete、commands、kv。" +
+        "管理 World 零依赖 ESM 扩展插件（Level 1 单文件与 Level 2 分层目录包：manifest.json + index.mjs + lib/* + SKILL.md + templates/*）：支持 capabilities、packs、install_pack、logs（含 stats 汇总）、list、templates、scaffold、read、save、save_package、list_files、read_file、write_file、get_config、set_config、set_scope_policy（按群白名单/黑名单启停）、data_files、dry_run（支持 steps 多步连续状态试跑 + mockSessionText + mockAttachment + buttonId）、reload、rollback、toggle、mode、delete、commands、kv。" +
         "内置 3 级自改安全守卫：普通群友仅允许只读与 dry_run；电脑端主人与可信主人可一键 install_pack 安装官方精选包；电脑端主人 save/save_package/scaffold/write_file 自动执行语法校验、热加载并立即 dry_run 验证；外部 IM 会话触发自定义代码写入/删除时自动校验并提交 extension_write 本机审批，待主人在「待处理中心」确认后生效。\n" +
         "FIRST STEP before recommending or building any IM extension: ALWAYS call action='capabilities' to inspect all 6 lifecycle hooks, flat ctx primitives, live platform action matrix, and bundled curated packs (group-digest, feed-catcher, room-sense, point-checkin). Prefer install_pack (3s) when a curated pack fits; use save_package + multi-step dry_run (steps + mockSessionText) for tailored extensions. Enforces 3-tier self-modification guard.",
       parameters: {
@@ -608,6 +615,7 @@ export function buildExtensionTool(
             "write_file",
             "get_config",
             "set_config",
+            "set_scope_policy",
             "data_files",
             "dry_run",
             "reload",
@@ -638,6 +646,9 @@ export function buildExtensionTool(
           skillMd: strProp("Optional SKILL.md prompt file content for save_package / 目录包 SKILL.md 内容"),
           relPath: strProp("Package-relative or data-relative path for read_file, write_file, or data_files / 相对文件路径"),
           config: objProp("Config patch key-value object for set_config / 扩展配置补丁对象"),
+          scopePolicy: objProp(
+            'Per-scope allow/deny policy for set_scope_policy ({ mode: "all" | "only" | "except", scopes: string[] }) / 按群白名单或黑名单作用域策略',
+          ),
           scopeKey: strProp('Target scopeKey or "*" wildcard (default "*") / 生效空间或筛选空间'),
           scope_key: strProp("Alias of scopeKey / scopeKey 别名"),
           title: strProp("Human-readable extension title / 扩展展示标题"),
@@ -683,6 +694,9 @@ export function buildExtensionTool(
             "Optional targetMessageId for reaction/interaction dry_run / 试运行目标消息 ID",
           ),
           rawMeta: objProp("Optional rawMeta payload for dry_run / 试运行附加元数据对象"),
+          mockAttachment: objProp(
+            "Optional mocked inbound attachment for dry_run ({ fileName?, mimeType?, content?, localPath? }) / dry_run 模拟多模态附件对象",
+          ),
           steps: {
             type: "array" as const,
             items: { type: "object" as const },

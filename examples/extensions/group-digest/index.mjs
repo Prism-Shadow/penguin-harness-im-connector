@@ -134,7 +134,7 @@ function formatConciseReply(payload, htmlUrl) {
   return lines.join("\n");
 }
 
-async function handleRenderView(args, cfg, ctx) {
+async function handleRenderView(args, cfg, ctx, opts = {}) {
   const rawLatest = await ctx.files.read("digests/latest.json");
   if (!rawLatest) {
     return ctx.reply("尚未找到已落盘的梳理数据（digests/latest.json），请先执行 `/群梳理` 生成数据。", {
@@ -165,25 +165,38 @@ async function handleRenderView(args, cfg, ctx) {
   const html = renderDigestHtml(loadDigestTemplate(), nextPayload);
   await ctx.files.write(htmlRel, html);
   const htmlUrl = ctx.files.url(htmlRel);
+  const fromButton = opts.fromButton === true;
 
-  return ctx.reply(
-    [
-      `🎨 已零 Token 重新渲染 HTML 视图（复用 digests/latest.json）`,
-      `• 主题：${THEME_LABELS[theme] || theme}`,
-      `• 日期：${dateStr}`,
-      `• 视图链接：${htmlUrl}`,
-    ].join("\n"),
-    {
-      reason: "digest_view_rerender_zero_token",
-      files: [
-        {
-          dataFile: htmlRel,
-          name: `group-digest-${dateStr}.html`,
-          mimeType: "text/html",
-        },
-      ],
-    },
-  );
+  const replyLines = fromButton
+    ? [
+        `✅ 网页看板已生成（已零 Token 重新渲染 HTML 视图）`,
+        `• 主题：${THEME_LABELS[theme] || theme}`,
+        `• 日期：${dateStr}`,
+        `• 视图链接：${htmlUrl}`,
+      ]
+    : [
+        `🎨 已零 Token 重新渲染 HTML 视图（复用 digests/latest.json）`,
+        `• 主题：${THEME_LABELS[theme] || theme}`,
+        `• 日期：${dateStr}`,
+        `• 视图链接：${htmlUrl}`,
+      ];
+
+  const replyOpts = {
+    reason: "digest_view_rerender_zero_token",
+    files: [
+      {
+        dataFile: htmlRel,
+        name: `group-digest-${dateStr}.html`,
+        mimeType: "text/html",
+      },
+    ],
+  };
+  if (fromButton) {
+    replyOpts.updateOrigin = true;
+    replyOpts.buttons = [{ id: "render_html", label: "🔄 刷新网页看板" }];
+  }
+
+  return ctx.reply(replyLines.join("\n"), replyOpts);
 }
 
 async function executeDigestPipeline({ scopeKey, scopeLabel, hours, wantHtml, theme, minMessages, nowMs, ctx }) {
@@ -204,11 +217,19 @@ async function executeDigestPipeline({ scopeKey, scopeLabel, hours, wantHtml, th
   const sessionRes = await ctx.session.run({
     prompt,
     isolate: true,
+    json: true,
     timeoutMs: 45_000,
   });
 
-  const analysis =
-    sessionRes && sessionRes.ok && typeof sessionRes.text === "string" && sessionRes.text.trim()
+  const hasStructuredData =
+    sessionRes &&
+    sessionRes.ok &&
+    sessionRes.data !== null &&
+    typeof sessionRes.data === "object" &&
+    !Array.isArray(sessionRes.data);
+  const analysis = hasStructuredData
+    ? parseDigestAnalysis(JSON.stringify(sessionRes.data), stats)
+    : sessionRes && sessionRes.ok && typeof sessionRes.text === "string" && sessionRes.text.trim()
       ? parseDigestAnalysis(sessionRes.text, stats)
       : parseDigestAnalysis(
           `近 ${hours} 小时共 ${stats.messageCount} 条消息，活跃成员 ${stats.activeSpeakers} 位。`,
@@ -313,7 +334,7 @@ export default {
       return { action: "next" };
     }
     const cfg = (await ctx.config.get()) || {};
-    return await handleRenderView([], cfg, ctx);
+    return await handleRenderView([], cfg, ctx, { fromButton: true });
   },
 
   async onSchedule(schedule, ctx) {

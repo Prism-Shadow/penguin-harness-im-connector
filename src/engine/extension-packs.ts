@@ -47,7 +47,7 @@ const CAPABILITY_PLATFORMS_ORDER: readonly WorldPlatform[] = [
 const NATIVE_BUTTON_PLATFORMS = new Set<WorldPlatform>(["feishu", "discord", "telegram"]);
 
 export const EXTENSION_COLD_START_RECOMMENDATION =
-  "优先先看 curatedPacks，若 3 秒一键 install_pack 或微调配置即可满足则勿重造轮子；长尾个性需求再通过 save_package 创建分层包，并用 steps + mockSessionText 完成多步试跑。";
+  "优先先看 curatedPacks，若 3 秒一键 install_pack 或微调配置与按群启停策略（scopePolicy / set_scope_policy）即可满足则勿重造轮子；长尾个性需求再通过 save_package 创建分层包，并用 steps + mockSessionText + mockAttachment 完成多步试跑。";
 
 /** First-party bundled curated packs shipped under `examples/extensions/`. */
 export const CURATED_EXTENSION_PACKS: readonly CuratedExtensionPackDef[] = [
@@ -163,8 +163,15 @@ const RUNTIME_HOOKS_CATALOG: WorldExtensionCapabilitiesReport["hooks"] = [
 const CTX_PRIMITIVES_CATALOG: WorldExtensionCapabilitiesReport["ctxPrimitives"] = [
   {
     name: "ctx.reply",
-    signature: "ctx.reply(text | { text, markdown?, replyToOrigin?, reason?, files?, buttons? })",
-    description: "0 Token 即时回复触发空间；支持 dataFile 附件与 wext: 原生交互按钮。",
+    signature: "ctx.reply(text | { text, markdown?, replyToOrigin?, updateOrigin?, reason?, files?, buttons? })",
+    description:
+      "0 Token 即时回复触发空间；支持 dataFile 附件、wext: 原生交互按钮，以及按钮点击时 updateOrigin: true 原地更新卡片/消息。",
+  },
+  {
+    name: "ctx.downloadAttachment",
+    signature: "ctx.downloadAttachment(att)",
+    description:
+      "按需懒加载下载入站多模态附件（图片/语音/文件）至本机缓存，返回 localPath/mimeType/size（dry_run 支持 mockAttachment）。",
   },
   {
     name: "ctx.send",
@@ -183,8 +190,9 @@ const CTX_PRIMITIVES_CATALOG: WorldExtensionCapabilitiesReport["ctxPrimitives"] 
   },
   {
     name: "ctx.session.run",
-    signature: "ctx.session.run({ prompt, skill?, isolate?: true, timeoutMs? })",
-    description: "拉起隔离 Agent 执行归纳分析（自动注入包内 SKILL.md，不污染主会话；dry_run 支持 mockSessionText）。",
+    signature: "ctx.session.run({ prompt, skill?, isolate?: true, json?, timeoutMs? })",
+    description:
+      "拉起隔离 Agent 执行归纳分析（自动注入包内 SKILL.md，不污染主会话；json: true 自动剥离围栏解析结构化 JSON 并自动容错重试 1 次，运行期提供 👀 进度反馈与 /stop 中止；dry_run 支持 mockSessionText）。",
   },
   {
     name: "ctx.session.handoff",

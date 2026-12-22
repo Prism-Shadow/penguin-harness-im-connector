@@ -29,6 +29,8 @@ import type {
   WorldExtensionDryRunInput,
   WorldExtensionMode,
   WorldExtensionRevisionSource,
+  WorldExtensionScopePolicy,
+  WorldExtensionScopePolicyMode,
   WorldPlatform,
   WorldSenderTrustTier,
 } from "../../shared/vocabulary.js";
@@ -113,6 +115,64 @@ function parseOptionalMode(raw: unknown): WorldExtensionMode | undefined {
     throw badRequest('mode 必须为 "standard" 或 "restricted"。');
   }
   return raw;
+}
+
+const VALID_SCOPE_POLICY_MODES = new Set<WorldExtensionScopePolicyMode>(["all", "only", "except"]);
+
+function parseOptionalScopePolicy(
+  raw: unknown,
+): { provided: false } | { provided: true; policy: WorldExtensionScopePolicy | null } {
+  if (raw === undefined) return { provided: false };
+  if (raw === null) return { provided: true, policy: null };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw badRequest('scopePolicy 必须为 null 或 { mode: "all" | "only" | "except", scopes: string[] }。');
+  }
+  const obj = raw as Record<string, unknown>;
+  const mode = typeof obj.mode === "string" ? obj.mode.trim() : "";
+  if (!VALID_SCOPE_POLICY_MODES.has(mode as WorldExtensionScopePolicyMode)) {
+    throw badRequest('scopePolicy.mode 必须为 "all"、"only" 或 "except"。');
+  }
+  const rawScopes = obj.scopes;
+  if (rawScopes !== undefined && !Array.isArray(rawScopes)) {
+    throw badRequest("scopePolicy.scopes 必须为字符串数组。");
+  }
+  const scopes: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawScopes ?? []) {
+    if (typeof item !== "string") {
+      throw badRequest("scopePolicy.scopes 中的每一项必须为字符串。");
+    }
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    scopes.push(trimmed);
+  }
+  const typedMode = mode as WorldExtensionScopePolicyMode;
+  return {
+    provided: true,
+    policy: typedMode === "all" && scopes.length === 0 ? null : { mode: typedMode, scopes },
+  };
+}
+
+function parseMockAttachmentBody(
+  raw: unknown,
+): NonNullable<WorldExtensionDryRunInput["mockAttachment"]> {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw badRequest("mockAttachment 必须为 JSON 对象。");
+  }
+  const obj = raw as Record<string, unknown>;
+  const fileName = optionalString(obj, "fileName", { maxLen: 240 })?.trim();
+  const mimeType = optionalString(obj, "mimeType", { maxLen: 120 })?.trim();
+  const localPath = optionalString(obj, "localPath", { maxLen: 500 })?.trim();
+  if (obj.content !== undefined && typeof obj.content !== "string") {
+    throw badRequest("mockAttachment.content 必须为字符串。");
+  }
+  return {
+    ...(fileName ? { fileName } : {}),
+    ...(mimeType ? { mimeType } : {}),
+    ...(typeof obj.content === "string" ? { content: obj.content } : {}),
+    ...(localPath ? { localPath } : {}),
+  };
 }
 
 function parseOptionalSource(raw: unknown): WorldExtensionRevisionSource | undefined {
@@ -205,6 +265,9 @@ function parseDryRunStepBody(
       throw badRequest("rawMeta 必须为 JSON 对象。");
     }
     out.rawMeta = body.rawMeta as Record<string, unknown>;
+  }
+  if (body.mockAttachment !== undefined) {
+    out.mockAttachment = parseMockAttachmentBody(body.mockAttachment);
   }
   if (allowSteps && body.steps !== undefined) {
     if (!Array.isArray(body.steps)) throw badRequest("steps 必须为对象数组。");
@@ -364,8 +427,14 @@ async function handlePatchExtension(c: Context<AppEnv>, deps: WorldRouteDeps) {
   const enabled = optionalBoolean(body, "enabled");
   const mode = parseOptionalMode(body.mode);
   const scopeKey = optionalString(body, "scopeKey", { maxLen: 240 })?.trim();
-  if (enabled === undefined && mode === undefined && scopeKey === undefined) {
-    throw badRequest("请至少提供 enabled、mode 或 scopeKey 之一。");
+  const scopePolicyOpt = parseOptionalScopePolicy(body.scopePolicy);
+  if (
+    enabled === undefined &&
+    mode === undefined &&
+    scopeKey === undefined &&
+    !scopePolicyOpt.provided
+  ) {
+    throw badRequest("请至少提供 enabled、mode、scopeKey 或 scopePolicy 之一。");
   }
 
   const extMgr = requireExtensionManager(deps);
@@ -380,6 +449,9 @@ async function handlePatchExtension(c: Context<AppEnv>, deps: WorldRouteDeps) {
       const all = deps.worldState.listExtensions();
       extMgr.getCommandRegistry().syncFromExtensions(all);
       extMgr.getHost().syncSchedules(all);
+    }
+    if (scopePolicyOpt.provided) {
+      ext = extMgr.setExtensionScopePolicy(ext.name, scopePolicyOpt.policy);
     }
     if (mode !== undefined) {
       ext = extMgr.setExtensionMode(ext.name, mode);
@@ -434,7 +506,8 @@ function registerExtensionMetaRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps): v
     const limit = parsePositiveIntQuery(c.req.query("limit"), "limit", 200);
     const extMgr = requireExtensionManager(deps);
     const logs = extMgr.listExtensionLogs(name, limit);
-    return c.json({ ok: true, name, logs }, 200);
+    const stats = extMgr.getExtensionLogStats(name);
+    return c.json({ ok: true, name, logs, stats }, 200);
   });
 }
 

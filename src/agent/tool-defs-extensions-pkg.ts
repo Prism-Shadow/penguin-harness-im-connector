@@ -25,6 +25,8 @@ import type {
   WorldExtensionHookName,
   WorldExtensionMode,
   WorldExtensionRecord,
+  WorldExtensionScopePolicy,
+  WorldExtensionScopePolicyMode,
   WorldPlatform,
   WorldSenderTrustTier,
 } from "../shared/vocabulary.js";
@@ -55,6 +57,19 @@ const isPlainRecord = (val: unknown): val is Record<string, unknown> =>
 export function parseMode(raw: unknown): WorldExtensionMode | undefined {
   const s = asNonEmptyString(raw);
   return s === "standard" || s === "restricted" ? s : undefined;
+}
+
+function parseMockAttachment(
+  raw: unknown,
+): WorldExtensionDryRunInput["mockAttachment"] | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const out = stripUndefined({
+    fileName: asNonEmptyString(raw["fileName"]),
+    mimeType: asNonEmptyString(raw["mimeType"]),
+    content: typeof raw["content"] === "string" ? raw["content"] : undefined,
+    localPath: asNonEmptyString(raw["localPath"]),
+  });
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function parseSingleDryRunStep(
@@ -92,6 +107,7 @@ function parseSingleDryRunStep(
     buttonId: asNonEmptyString(raw["buttonId"]),
     targetMessageId: asNonEmptyString(raw["targetMessageId"]),
     rawMeta: isPlainRecord(raw["rawMeta"]) ? raw["rawMeta"] : undefined,
+    mockAttachment: parseMockAttachment(raw["mockAttachment"]),
   });
 }
 
@@ -131,6 +147,7 @@ function hasExplicitDryRunInput(args: Record<string, unknown>): boolean {
       args["outboundText"] !== undefined ||
       args["scheduleId"] !== undefined ||
       args["buttonId"] !== undefined ||
+      args["mockAttachment"] !== undefined ||
       args["steps"] !== undefined,
   );
 }
@@ -636,4 +653,76 @@ export async function* handleSetConfigAction(
   const ext = extMgr.findExtension(name)!;
   const persisted = deps.worldState.getExtensionConfig(ext.name, scopeKey);
   return yield* emitJsonResult(execCtx, { ok: true, action: "set_config", name: ext.name, scopeKey, effective, persisted });
+}
+
+const VALID_SCOPE_POLICY_MODES = new Set<WorldExtensionScopePolicyMode>(["all", "only", "except"]);
+
+/** Handles `action="set_scope_policy"` for `local_desktop` and `trusted_controller`. */
+export async function* handleSetScopePolicyAction(
+  extMgr: WorldExtensionManager,
+  args: Record<string, unknown>,
+  execCtx: ToolExecutionContext,
+) {
+  const name = asNonEmptyString(args["name"]);
+  if (!name) {
+    return yield* failFatal(execCtx, "missing_extension_name", "操作 set_scope_policy 缺少必填参数 name。", {
+      action: "set_scope_policy",
+    });
+  }
+  const rawPolicy = args["scopePolicy"];
+  let normalizedPolicy: WorldExtensionScopePolicy | null;
+  if (rawPolicy === null) {
+    normalizedPolicy = null;
+  } else {
+    if (!isPlainRecord(rawPolicy)) {
+      return yield* failFatal(
+        execCtx,
+        "invalid_scope_policy",
+        '操作 set_scope_policy 必须提供 scopePolicy 对象（{ mode: "all" | "only" | "except", scopes: string[] }）或 null。',
+        { action: "set_scope_policy", name },
+      );
+    }
+    const mode = asNonEmptyString(rawPolicy["mode"]) as WorldExtensionScopePolicyMode | undefined;
+    if (!mode || !VALID_SCOPE_POLICY_MODES.has(mode)) {
+      return yield* failFatal(
+        execCtx,
+        "invalid_scope_policy",
+        'scopePolicy.mode 必须为 "all"、"only" 或 "except"。',
+        { action: "set_scope_policy", name },
+      );
+    }
+    const rawScopes = rawPolicy["scopes"];
+    if (rawScopes !== undefined && !Array.isArray(rawScopes)) {
+      return yield* failFatal(
+        execCtx,
+        "invalid_scope_policy",
+        "scopePolicy.scopes 必须为字符串数组。",
+        { action: "set_scope_policy", name },
+      );
+    }
+    const scopes: string[] = [];
+    const seen = new Set<string>();
+    for (const item of rawScopes ?? []) {
+      if (typeof item !== "string") {
+        return yield* failFatal(
+          execCtx,
+          "invalid_scope_policy",
+          "scopePolicy.scopes 中的每一项都必须为字符串。",
+          { action: "set_scope_policy", name },
+        );
+      }
+      const trimmed = item.trim();
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      scopes.push(trimmed);
+    }
+    normalizedPolicy = mode === "all" && scopes.length === 0 ? null : { mode, scopes };
+  }
+
+  const extension = extMgr.setExtensionScopePolicy(name, normalizedPolicy);
+  return yield* emitJsonResult(execCtx, {
+    ok: true,
+    action: "set_scope_policy",
+    extension,
+  });
 }

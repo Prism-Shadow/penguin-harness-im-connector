@@ -15,6 +15,8 @@ import type {
   WorldExtensionPackageKind,
   WorldExtensionRecord,
   WorldExtensionRuntimeLogEntry,
+  WorldExtensionRuntimeLogStats,
+  WorldExtensionScopePolicyMode,
 } from "../shared/vocabulary.js";
 import {
   buildAuthHeaders,
@@ -457,21 +459,38 @@ export async function runExtLogs(
     ok?: boolean;
     name?: string;
     logs?: WorldExtensionRuntimeLogEntry[];
+    stats?: WorldExtensionRuntimeLogStats;
   }>(config, "GET", `/api/world/extensions/${encodeURIComponent(name)}/logs${qs}`);
   if (!res.ok) {
     io.stderr.write(`${res.message}\n`);
     return 1;
   }
   const logs = res.data.logs ?? [];
+  const stats = res.data.stats;
   if (parsed.booleans.json) {
-    io.stdout.write(`${JSON.stringify({ ok: true, name, count: logs.length, logs }, null, 2)}\n`);
+    io.stdout.write(
+      `${JSON.stringify(
+        { ok: true, name, count: logs.length, logs, ...(stats ? { stats } : {}) },
+        null,
+        2,
+      )}\n`,
+    );
     return 0;
   }
+  const statsHeader = stats
+    ? `总触发 ${stats.totalRuns} · 隔离 AI ${stats.totalSessionRuns} 次 · 失败 ${stats.errorRuns} 次 · 平均 ${stats.avgDurationMs}ms`
+    : null;
   if (logs.length === 0) {
-    io.stdout.write(`扩展 ${name} 暂无近期运行日志。\n`);
+    const emptyLines = statsHeader
+      ? [statsHeader, `扩展 ${name} 暂无近期运行日志。`]
+      : [`扩展 ${name} 暂无近期运行日志。`];
+    io.stdout.write(`${emptyLines.join("\n")}\n`);
     return 0;
   }
-  const lines = [`扩展 ${name} 运行日志（${logs.length}）：`];
+  const lines = [
+    `扩展 ${name} 运行日志（${logs.length}）：`,
+    ...(statsHeader ? [statsHeader] : []),
+  ];
   for (const entry of logs) {
     const mark = entry.ok ? "✅" : "❌";
     const extra = entry.error
@@ -484,5 +503,60 @@ export async function runExtLogs(
     );
   }
   io.stdout.write(`${lines.join("\n")}\n`);
+  return 0;
+}
+
+const VALID_SCOPE_POLICY_MODES = new Set<string>(["all", "only", "except"]);
+
+/** Implements `penguin world ext scope-policy <name> --mode <all|only|except> [--scopes s1,s2] [--json]`. */
+export async function runExtScopePolicy(
+  subRest: readonly string[],
+  config: WorldServerRequestConfig,
+  io: Pick<WorldCliIo, "stdout" | "stderr">,
+): Promise<number> {
+  const parsed = parseSubcommandArgs(subRest, {
+    stringFlags: ["name", "mode", "scopes"],
+    booleanFlags: ["json"],
+  });
+  if (parsed.booleans.help) {
+    io.stdout.write(
+      "用法：penguin world [--server <url>] ext scope-policy <name> --mode <all|only|except> [--scopes s1,s2] [--json]\n",
+    );
+    return 0;
+  }
+  if (parsed.error) {
+    io.stderr.write(`${parsed.error}\n`);
+    return 1;
+  }
+  const name = parsed.positionals[0]?.trim() || parsed.strings.name?.trim();
+  if (!name) {
+    io.stderr.write("ext scope-policy 缺少必填参数 <name>。\n");
+    return 1;
+  }
+  const mode = (parsed.strings.mode || parsed.positionals[1] || "").trim().toLowerCase();
+  if (!VALID_SCOPE_POLICY_MODES.has(mode)) {
+    io.stderr.write("ext scope-policy 必须指定 --mode all、only 或 except。\n");
+    return 1;
+  }
+  const rawScopes = parsed.strings.scopes ?? "";
+  const scopes = [...new Set(rawScopes.split(",").map((s) => s.trim()).filter(Boolean))];
+  const scopePolicy = { mode: mode as WorldExtensionScopePolicyMode, scopes };
+
+  const res = await requestWorldApi<{ extension?: WorldExtensionRecord }>(
+    config,
+    "PATCH",
+    `/api/world/extensions/${encodeURIComponent(name)}`,
+    { scopePolicy },
+  );
+  if (!res.ok) {
+    io.stderr.write(`${res.message}\n`);
+    return 1;
+  }
+  if (parsed.booleans.json) {
+    io.stdout.write(`${JSON.stringify(res.data, null, 2)}\n`);
+    return 0;
+  }
+  const scopeSummary = scopes.length > 0 ? ` scopes=${scopes.join(",")}` : "";
+  io.stdout.write(`✅ 扩展 ${name} 作用域策略已更新：mode=${mode}${scopeSummary}\n`);
   return 0;
 }

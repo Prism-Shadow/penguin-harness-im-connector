@@ -30,6 +30,7 @@ import {
   runExtInstall,
   runExtLogs,
   runExtPacks,
+  runExtScopePolicy,
 } from "./ext-pkg-cmds.js";
 
 const VALID_MODES = new Set<string>(["standard", "restricted"]);
@@ -52,6 +53,7 @@ function formatExtUsage(): string {
     "  penguin world [--server <url>] ext rollback <name> <rev> [--json]",
     "  penguin world [--server <url>] ext toggle <name> --on|--off [--json]",
     "  penguin world [--server <url>] ext mode <name> standard|restricted [--json]",
+    "  penguin world [--server <url>] ext scope-policy <name> --mode <all|only|except> [--scopes s1,s2] [--json]",
     "  penguin world [--server <url>] ext delete <name> [--json]",
     "  penguin world [--server <url>] ext commands [--scope <scopeKey>] [--json]",
     "  penguin world [--server <url>] ext kv <name> [--scope <scopeKey>] [--prefix <p>] [--limit <n>] [--json]",
@@ -749,6 +751,7 @@ export async function runExtSubcommand(
   if (sub === "rollback") return await runExtRollback(subRest, config, io);
   if (sub === "toggle") return await runExtToggle(subRest, config, io);
   if (sub === "mode") return await runExtMode(subRest, config, io);
+  if (sub === "scope-policy" || sub === "scope") return await runExtScopePolicy(subRest, config, io);
   if (sub === "delete" || sub === "rm" || sub === "remove") {
     return await runExtReloadOrDelete("delete", subRest, config, io);
   }
@@ -759,7 +762,7 @@ export async function runExtSubcommand(
   if (sub === "data") return await runExtData(subRest, config, io);
 
   io.stderr.write(
-    `未知的 ext 子命令：${sub}（支持 capabilities、packs、install、logs、ls、templates、create、read、save、test、reload、revisions、rollback、toggle、mode、delete、commands、kv、files、config、data）。\n`,
+    `未知的 ext 子命令：${sub}（支持 capabilities、packs、install、logs、ls、templates、create、read、save、test、reload、revisions、rollback、toggle、mode、scope-policy、delete、commands、kv、files、config、data）。\n`,
   );
   return 1;
 }
