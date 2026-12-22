@@ -175,7 +175,8 @@ function ExtensionsTable({
               </TableCell>
               <TableCell>
                 <span
-                  className="block max-w-[140px] truncate font-mono text-fg-subtle"
+                  className="block truncate font-mono text-fg-subtle"
+                  style={{ maxWidth: 140 }}
                   title={ext.scopeKey || "*"}
                 >
                   {ext.scopeKey || "*"}
