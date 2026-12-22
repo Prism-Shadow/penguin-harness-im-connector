@@ -25,6 +25,7 @@ import {
 
 const PKG_DIR = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATE_PATH = path.resolve(PKG_DIR, "templates", "digest.html");
+const NATIVE_BUTTON_PLATFORMS = new Set(["feishu", "discord", "telegram"]);
 
 function loadDigestTemplate() {
   return fs.readFileSync(TEMPLATE_PATH, "utf8");
@@ -133,7 +134,7 @@ function formatConciseReply(payload, htmlUrl) {
   return lines.join("\n");
 }
 
-async function handleViewRerender(args, cfg, ctx) {
+async function handleRenderView(args, cfg, ctx) {
   const rawLatest = await ctx.files.read("digests/latest.json");
   if (!rawLatest) {
     return ctx.reply("尚未找到已落盘的梳理数据（digests/latest.json），请先执行 `/群梳理` 生成数据。", {
@@ -172,7 +173,16 @@ async function handleViewRerender(args, cfg, ctx) {
       `• 日期：${dateStr}`,
       `• 视图链接：${htmlUrl}`,
     ].join("\n"),
-    { reason: "digest_view_rerender_zero_token" },
+    {
+      reason: "digest_view_rerender_zero_token",
+      files: [
+        {
+          dataFile: htmlRel,
+          name: `group-digest-${dateStr}.html`,
+          mimeType: "text/html",
+        },
+      ],
+    },
   );
 }
 
@@ -255,7 +265,7 @@ export default {
 
     // 0-Token HTML theme re-render from saved digests/latest.json
     if (isViewSubcommand(args)) {
-      return await handleViewRerender(args, cfg, ctx);
+      return await handleRenderView(args, cfg, ctx);
     }
 
     const { hours, wantHtml, theme } = parseCommandOptions(args, cfg);
@@ -266,6 +276,11 @@ export default {
       (cmd && cmd.event && cmd.event.chatLabel) ||
       (cmd && cmd.chatLabel) ||
       scopeKey;
+    const platform = String(
+      (cmd && cmd.platform) || (cmd && cmd.event && cmd.event.platform) || scopeKey.split("/")[0] || "",
+    )
+      .trim()
+      .toLowerCase();
 
     const result = await executeDigestPipeline({
       scopeKey,
@@ -278,9 +293,27 @@ export default {
       ctx,
     });
 
-    return ctx.reply(result.replyText, {
+    const replyOpts = {
       reason: result.enough ? "digest_generated" : "digest_below_threshold_zero_token",
-    });
+    };
+    if (result.enough && !wantHtml && NATIVE_BUTTON_PLATFORMS.has(platform)) {
+      replyOpts.buttons = [{ id: "render_html", label: "🌐 生成网页看板" }];
+    }
+    return ctx.reply(result.replyText, replyOpts);
+  },
+
+  async onEvent(event, ctx) {
+    if (
+      !event ||
+      event.kind !== "interaction" ||
+      event.subType !== "button" ||
+      !event.rawMeta ||
+      event.rawMeta.buttonId !== "render_html"
+    ) {
+      return { action: "next" };
+    }
+    const cfg = (await ctx.config.get()) || {};
+    return await handleRenderView([], cfg, ctx);
   },
 
   async onSchedule(schedule, ctx) {

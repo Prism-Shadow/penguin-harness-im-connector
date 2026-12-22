@@ -5,6 +5,7 @@
   "description": "梳理近期群聊话题、结论与待办，将数据落盘为 JSON/MD 并按需渲染多主题 HTML 视图（数据与呈现解耦）。",
   "entry": "index.mjs",
   "packageKind": "directory",
+  "hooks": ["onCommand", "onEvent", "onSchedule"],
   "commands": [
     {
       "name": "群梳理",

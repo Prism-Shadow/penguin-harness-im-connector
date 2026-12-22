@@ -32,6 +32,10 @@ import {
 } from "./approvals.js";
 import type { WorldExtensionManager } from "./extension-manager.js";
 import {
+  extractExtensionButtonInteraction,
+  runExtensionButtonInteraction,
+} from "./extension-button-router.js";
+import {
   runExtensionBeforeAgent,
   runExtensionPreGate,
   runNonMessageExtensionEvent,
@@ -439,6 +443,10 @@ async function tryHandleFastPathCallbacks(
   const questionCb = extractQuestionCallback(req);
   if (questionCb) {
     return await handleQuestionCallbackFrame(host.getQuestionsPort(), req, questionCb, nowMs);
+  }
+  const extButton = extractExtensionButtonInteraction(req, nowMs);
+  if (extButton) {
+    return await runExtensionButtonInteraction(host, { parsed: extButton, nowMs });
   }
   const slashCmd = extractDiscordSlashCommand(req);
   if (

@@ -152,7 +152,8 @@ function resolveExplainScenario(
   if (req.preset && req.preset in PRESET_SCENARIO_BUILDERS) {
     return PRESET_SCENARIO_BUILDERS[req.preset](req, ctx);
   }
-  const eventType = req.eventType ?? "message.created";
+  const eventType =
+    req.eventType ?? (req.eventKind === "interaction" ? "interaction.created" : "message.created");
   const parts = Array.isArray(req.parts) ? req.parts : [];
   const kind = inferResourceKind({
     chatKind: ctx.kind,
@@ -527,6 +528,9 @@ function formatNonMessageEventLabel(
 ): string {
   const code = eventSubType ? `${eventKind}/${eventSubType}` : eventKind;
   if (eventKind === "schedule") return `定时触发 (${code})`;
+  if (eventKind === "interaction") {
+    return eventSubType === "button" ? `扩展交互按钮 (${code})` : `交互回调 (${code})`;
+  }
   if (eventKind === "reaction") {
     return eventSubType === "reaction_remove" ? `取消表情回应 (${code})` : `表情回应 (${code})`;
   }
@@ -534,6 +538,23 @@ function formatNonMessageEventLabel(
   if (eventSubType === "member_leave") return `退群通知 (${code})`;
   if (eventSubType === "message_recall") return `消息撤回 (${code})`;
   return `系统通知 (${code})`;
+}
+
+function parseExplainWextAction(
+  req: WorldExplainRequest,
+  scenario: ResolvedScenario,
+): { extName: string; buttonId: string; callbackData: string } | null {
+  for (const raw of [req.action, scenario.action, req.text]) {
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    if (!trimmed.startsWith("wext:")) continue;
+    const rest = trimmed.slice(5);
+    const sep = rest.indexOf(":");
+    if (sep <= 0) continue;
+    const extName = rest.slice(0, sep).trim();
+    const buttonId = rest.slice(sep + 1).trim();
+    if (extName && buttonId) return { extName, buttonId, callbackData: trimmed };
+  }
+  return null;
 }
 
 function findMatchingEventExtensions(
@@ -693,6 +714,37 @@ function buildExplainPipelineSteps(params: {
   );
   const identityFact = `会话类型 ${scenario.kind} · 来源 ${effectiveScopeKey} · ${describeTrustTierSummary(req.senderId, matchedAccount)}`;
 
+  const wextTarget = parseExplainWextAction(req, scenario);
+  if (wextTarget || req.eventKind === "interaction") {
+    const matchedExts = findMatchingEventExtensions("interaction", effectiveScopeKey, ctx);
+    const targetExt = wextTarget ? matchedExts.find((e) => e.name === wextTarget.extName) : matchedExts[0];
+    const label = wextTarget
+      ? `扩展交互按钮 (${wextTarget.callbackData})`
+      : formatNonMessageEventLabel("interaction", req.eventSubType ?? "button");
+    const controlFact = targetExt
+      ? wextTarget
+        ? `命中扩展「${targetExt.title}」onEvent 按钮回调（${wextTarget.buttonId}，0 Token 直达路由）`
+        : `命中扩展「${targetExt.title}」（0 Token 扩展按钮交互处理）${matchedExts.length > 1 ? ` 等 ${matchedExts.length} 个扩展` : ""}`
+      : wextTarget
+        ? `扩展按钮目标「${wextTarget.extName}」不可用或未声明 onEvent，已安全忽略（0 Token）`
+        : "无扩展订阅此类交互按钮事件，已静默忽略（0 Token）";
+    return makeShortCircuitSteps({
+      ingestFact: `平台 ${scenario.platform} · 空间 ${scopeDisplay} · ${label}`,
+      identityFact,
+      controlState: targetExt ? "done" : "stopped",
+      controlFact,
+      extensionName: targetExt?.name,
+      skipFact: targetExt ? "已被第 3 步 0 Token 扩展按钮交互短路，跳过大模型队列" : "扩展按钮事件未命中可用扩展，已在第 3 步安全忽略",
+      outboundFact: targetExt ? "扩展按钮回复直通送达" : "无出站消息，跳过出站把关",
+      deliverState: !targetExt ? "pending" : platformManifest.readOnly ? "failed" : "done",
+      deliverFact: !targetExt
+        ? "无可用目标扩展，无需送达"
+        : platformManifest.readOnly
+          ? `只读平台 ${scenario.platform} 不支持出站送达`
+          : `经 Layer 0 sendChecked 原路送达 · 目标 ${effectiveScopeKey}`,
+    });
+  }
+
   if (req.eventKind === "notice" || req.eventKind === "reaction" || req.eventKind === "schedule") {
     const label = formatNonMessageEventLabel(req.eventKind, req.eventSubType);
     const matchedExts = findMatchingEventExtensions(req.eventKind, effectiveScopeKey, ctx);
@@ -816,7 +868,10 @@ export function evaluateExplain(
   });
 
   const isNonMsg =
-    req.eventKind === "notice" || req.eventKind === "reaction" || req.eventKind === "schedule";
+    req.eventKind === "notice" ||
+    req.eventKind === "reaction" ||
+    req.eventKind === "schedule" ||
+    req.eventKind === "interaction";
 
   return {
     sideEffects: false,

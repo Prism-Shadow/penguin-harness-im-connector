@@ -50,7 +50,7 @@ export interface WorldRequestExtensionWriteApprovalInput {
   sessionId?: string;
 }
 
-function mapReplyButtons(
+export function mapReplyButtons(
   extName: string | undefined,
   buttons?: readonly WorldExtensionReplyButton[],
 ): WorldOutboundButton[][] | undefined {
