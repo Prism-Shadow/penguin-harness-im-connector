@@ -6,6 +6,7 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import {
+  Badge,
   Button,
   CollapsibleSection,
   ConfirmModal,
@@ -157,7 +158,14 @@ function ExtensionsTable({
           return (
             <TableRow key={ext.name}>
               <TableCell nowrap>
-                <div className="font-medium text-fg">{ext.title || ext.name}</div>
+                <div className="flex items-center gap-2">
+                  <span className="font-medium text-fg">{ext.title || ext.name}</span>
+                  {ext.packageKind === "directory" && (
+                    <Badge tone="neutral" size="sm">
+                      扩展包
+                    </Badge>
+                  )}
+                </div>
                 {ext.title && ext.title !== ext.name && (
                   <div className="font-mono text-xs text-fg-muted">{ext.name}</div>
                 )}
@@ -179,6 +187,11 @@ function ExtensionsTable({
                   <TextAction disabled={disabled} onClick={() => onOpenWorkbench(ext, "source")}>
                     编辑
                   </TextAction>
+                  {(ext.manifest?.configSchema?.length ?? 0) > 0 && (
+                    <TextAction disabled={disabled} onClick={() => onOpenWorkbench(ext, "config")}>
+                      配置
+                    </TextAction>
+                  )}
                   <TextAction disabled={disabled} onClick={() => onOpenWorkbench(ext, "dryrun")}>
                     试跑
                   </TextAction>

@@ -16,6 +16,8 @@ import type {
   WorldRegisteredCommandInfo,
 } from "../shared/vocabulary.js";
 
+export * from "./api-extensions-pkg";
+
 export type {
   WorldExtensionDryRunInput,
   WorldExtensionDryRunResult,

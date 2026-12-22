@@ -259,6 +259,76 @@ const mocks = vi.hoisted(() => {
         sideEffects: false,
       };
     }
+    if (/^\/api\/world\/extensions\/[^/]+\/files-source$/.test(reqPath)) {
+      const extName = decodeURIComponent(reqPath.split("/")[4] ?? "");
+      const query = (options?.query ?? {}) as Record<string, unknown>;
+      if (options?.method === "PUT") {
+        const body = (options?.body ?? {}) as Record<string, unknown>;
+        return {
+          extension: { name: extName, packageKind: "directory", activeRevision: 3 },
+          relPath: String(body.relPath ?? "index.mjs"),
+          sha256: "deadbeef12345678",
+          revision: { id: 3, extName, revision: 3, contentSha256: "deadbeef12345678", sourceCode: String(body.content ?? ""), source: "local", status: "active", createdAt: "2026-12-22T04:00:00Z" },
+        };
+      }
+      if (query.relPath) {
+        return {
+          name: extName,
+          packageKind: "directory",
+          relPath: String(query.relPath),
+          content: "// package file content\nexport const ok = true;\n",
+          sha256: "1234567890abcdef",
+          updatedAt: "2026-12-22T03:00:00Z",
+        };
+      }
+      return {
+        name: extName,
+        packageKind: "directory",
+        files: [
+          { relPath: "manifest.json", size: 420, editable: true, updatedAt: "2026-12-22T03:00:00Z" },
+          { relPath: "index.mjs", size: 1280, editable: true, updatedAt: "2026-12-22T03:00:00Z" },
+          { relPath: "lib/helper.mjs", size: 640, editable: true, updatedAt: "2026-12-22T03:00:00Z" },
+          { relPath: "SKILL.md", size: 512, editable: true, updatedAt: "2026-12-22T03:00:00Z" },
+        ],
+      };
+    }
+    if (/^\/api\/world\/extensions\/[^/]+\/config$/.test(reqPath)) {
+      const extName = decodeURIComponent(reqPath.split("/")[4] ?? "");
+      if (options?.method === "PATCH") {
+        const body = (options?.body ?? {}) as Record<string, unknown>;
+        const cfg = (body.config ?? {}) as Record<string, unknown>;
+        return {
+          name: extName,
+          scopeKey: String(body.scopeKey ?? "*"),
+          effective: cfg,
+          persisted: cfg,
+        };
+      }
+      const query = (options?.query ?? {}) as Record<string, unknown>;
+      return {
+        name: extName,
+        scopeKey: String(query.scopeKey ?? "*"),
+        schema: [
+          { key: "enabledDigest", label: "启用每日摘要", type: "boolean", default: true },
+          { key: "maxItems", label: "最大条数", type: "number", default: 10, min: 1, max: 50 },
+          { key: "style", label: "输出风格", type: "select", default: "concise", options: ["concise", "detailed"] },
+          { key: "prefix", label: "标题前缀", type: "string", default: "[日报]" },
+        ],
+        effective: { enabledDigest: true, maxItems: 10, style: "concise", prefix: "[日报]" },
+        persisted: { maxItems: 10 },
+        scopes: [{ scopeKey: "*", config: { maxItems: 10 }, updatedAt: "2026-12-22T03:00:00Z" }],
+      };
+    }
+    if (/^\/api\/world\/extensions\/[^/]+\/data-files$/.test(reqPath)) {
+      const extName = decodeURIComponent(reqPath.split("/")[4] ?? "");
+      return {
+        name: extName,
+        files: [
+          { relPath: "reports/daily.md", size: 2048, mimeType: "text/markdown", url: `/api/world/extensions/${extName}/data-files/reports/daily.md`, updatedAt: "2026-12-22T03:30:00Z" },
+          { relPath: "charts/trend.svg", size: 4096, mimeType: "image/svg+xml", url: `/api/world/extensions/${extName}/data-files/charts/trend.svg`, updatedAt: "2026-12-22T03:31:00Z" },
+        ],
+      };
+    }
     if (/^\/api\/world\/extensions\/[^/]+\/kv$/.test(reqPath)) {
       const extName = decodeURIComponent(reqPath.split("/")[4] ?? "");
       return {
@@ -1782,6 +1852,16 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       "components/WorldPlatformIcon.tsx",
       "components/WorldSimpleIntents.ts",
       "components/WorldSimpleView.tsx",
+      "api-extensions.ts",
+      "api-extensions-pkg.ts",
+      "components/extensions/ExtensionWorkbenchDrawer.tsx",
+      "components/extensions/ExtensionSourceTab.tsx",
+      "components/extensions/useExtensionSourceState.ts",
+      "components/extensions/ExtensionConfigTab.tsx",
+      "components/extensions/extension-config-helpers.ts",
+      "components/extensions/ExtensionKvTab.tsx",
+      "components/extensions/ExtensionDataFilesSection.tsx",
+      "components/extensions/ExtensionsSection.tsx",
     ]) {
       const full = path.join(WEB_ROOT, gated);
       const count = fs.readFileSync(full, "utf8").split(/\r?\n/).length;
@@ -2102,9 +2182,10 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       }),
     );
     expect(wbSourceHtml).toContain("源码编辑");
+    expect(wbSourceHtml).toContain("配置");
     expect(wbSourceHtml).toContain("版本对比");
     expect(wbSourceHtml).toContain("模拟试跑");
-    expect(wbSourceHtml).toContain("状态数据");
+    expect(wbSourceHtml).toContain("数据与文件");
     expect(wbSourceHtml).toContain("height:380px");
     expect(wbSourceHtml).toContain("热重载");
     expect(wbSourceHtml).toContain("保存快照");
@@ -2224,5 +2305,293 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     );
     expect(explainExtHtml).toContain("扩展/指令 (1)");
     expect(explainExtHtml).toContain("查看扩展 →");
+  });
+
+  it("C10: upgrades ExtensionWorkbenchDrawer with multi-file package switcher, declarative Config tab, and Data & Files preview tab", async () => {
+    const overview = makeSampleOverview();
+    const scopeKey = overview.scopes[0]!.scopeKey;
+    const dirExtension = {
+      name: "daily-digest-pkg",
+      title: "每日群聊日报包",
+      description: "支持多文件、参数配置与产物报告生成的目录扩展包",
+      filePath: "/tmp/world-extensions/daily-digest-pkg/index.mjs",
+      packageKind: "directory" as const,
+      packageDir: "/tmp/world-extensions/daily-digest-pkg",
+      scopeKey,
+      enabled: true,
+      mode: "standard" as const,
+      status: "active" as const,
+      consecutiveFailures: 0,
+      activeRevision: 3,
+      manifest: {
+        name: "daily-digest-pkg",
+        title: "每日群聊日报包",
+        version: "2.0.0",
+        description: "支持多文件、参数配置与产物报告生成的目录扩展包",
+        entry: "index.mjs",
+        packageKind: "directory" as const,
+        hooks: ["onCommand" as const, "onSchedule" as const],
+        commands: [{ name: "日报", description: "生成今日群聊摘要", permission: "anyone" as const }],
+        configSchema: [
+          { key: "enabledDigest", label: "启用每日摘要", type: "boolean" as const, default: true, description: "定时发送群聊摘要" },
+          { key: "maxItems", label: "最大条数", type: "number" as const, default: 10, min: 1, max: 50 },
+          { key: "style", label: "输出风格", type: "select" as const, default: "concise", options: ["concise", "detailed"] },
+          { key: "prefix", label: "标题前缀", type: "string" as const, default: "[日报]" },
+          { key: "keywords", label: "重点关注词", type: "string_list" as const, default: ["发布", "告警"] },
+        ],
+      },
+      createdAt: "2026-12-22T01:00:00Z",
+      updatedAt: "2026-12-22T03:00:00Z",
+    };
+
+    // 1. Verify all 7 new API wrappers are exported from src/web/api.ts and hit exact REST routes
+    const api = await importWeb<Record<string, (...args: unknown[]) => Promise<unknown>>>("../src/web/api.ts");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("# 今日群聊摘要\n一切正常。", { status: 200, headers: { "content-type": "text/markdown" } }),
+    );
+    try {
+      await api.listWorldExtensionPackageFiles!("daily-digest-pkg");
+      await api.fetchWorldExtensionPackageFile!("daily-digest-pkg", "lib/helper.mjs");
+      await api.saveWorldExtensionPackageFile!("daily-digest-pkg", {
+        relPath: "lib/helper.mjs",
+        content: "export const v = 2;",
+        note: "更新辅助模块",
+      });
+      await api.fetchWorldExtensionConfig!("daily-digest-pkg", "*");
+      await api.patchWorldExtensionConfig!("daily-digest-pkg", {
+        scopeKey,
+        config: { enabledDigest: true, maxItems: 20, style: "detailed", prefix: "[核心日报]" },
+      });
+      await api.listWorldExtensionDataFiles!("daily-digest-pkg", "reports/");
+      const previewText = await api.fetchWorldExtensionDataFileText!("daily-digest-pkg", "reports/daily.md");
+      expect(previewText).toContain("今日群聊摘要");
+      expect(fetchSpy).toHaveBeenCalledWith(
+        "/api/world/extensions/daily-digest-pkg/data-files/reports/daily.md",
+        expect.objectContaining({ credentials: "same-origin" }),
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    const calls = mocks.apiFetchCalls.map((c) => `${String(c.options?.method ?? "GET")} ${c.path}`);
+    expect(calls).toContain("GET /api/world/extensions/daily-digest-pkg/files-source");
+    expect(calls).toContain("PUT /api/world/extensions/daily-digest-pkg/files-source");
+    expect(calls).toContain("GET /api/world/extensions/daily-digest-pkg/config");
+    expect(calls).toContain("PATCH /api/world/extensions/daily-digest-pkg/config");
+    expect(calls).toContain("GET /api/world/extensions/daily-digest-pkg/data-files");
+
+    // 2. ExtensionWorkbenchDrawer renders all 5 tabs
+    const { ExtensionWorkbenchDrawer } = await importWeb<{
+      ExtensionWorkbenchDrawer: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionWorkbenchDrawer.tsx");
+    const onRefresh = vi.fn(async () => undefined);
+
+    const wbFiveTabsHtml = renderToStaticMarkup(
+      h(ExtensionWorkbenchDrawer as never, {
+        open: true,
+        extension: dirExtension,
+        overview,
+        defaultScopeKey: scopeKey,
+        initialTab: "source",
+        initialPackageFiles: [
+          { relPath: "manifest.json", size: 420, editable: true, updatedAt: "2026-12-22T03:00:00Z" },
+          { relPath: "index.mjs", size: 1280, editable: true, updatedAt: "2026-12-22T03:00:00Z" },
+          { relPath: "lib/helper.mjs", size: 640, editable: true, updatedAt: "2026-12-22T03:00:00Z" },
+          { relPath: "SKILL.md", size: 512, editable: true, updatedAt: "2026-12-22T03:00:00Z" },
+        ],
+        initialPackageFile: {
+          name: "daily-digest-pkg",
+          packageKind: "directory",
+          relPath: "index.mjs",
+          content: "export async function onCommand() { return { action: 'next' }; }",
+          sha256: "abcdef0123456789",
+          updatedAt: "2026-12-22T03:00:00Z",
+        },
+        onRefresh,
+        onClose: vi.fn(),
+      }),
+    );
+    expect(wbFiveTabsHtml).toContain("源码编辑");
+    expect(wbFiveTabsHtml).toContain("配置");
+    expect(wbFiveTabsHtml).toContain("版本对比");
+    expect(wbFiveTabsHtml).toContain("模拟试跑");
+    expect(wbFiveTabsHtml).toContain("数据与文件");
+
+    // 3. ExtensionSourceTab renders multi-file switcher for directory packages & keeps single-file clean
+    expect(wbFiveTabsHtml).toContain('data-testid="extension-package-file-switcher"');
+    expect(wbFiveTabsHtml).toContain("manifest.json");
+    expect(wbFiveTabsHtml).toContain("index.mjs");
+    expect(wbFiveTabsHtml).toContain("lib/helper.mjs");
+    expect(wbFiveTabsHtml).toContain("SKILL.md");
+
+    const { ExtensionSourceTab } = await importWeb<{
+      ExtensionSourceTab: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionSourceTab.tsx");
+    const singleFileHtml = renderToStaticMarkup(
+      h(ExtensionSourceTab as never, {
+        extension: { ...dirExtension, packageKind: "single_file", packageDir: undefined },
+        initialSource: {
+          name: "daily-digest-pkg",
+          filePath: "/tmp/world-extensions/daily-digest-pkg.mjs",
+          content: "export const x = 1;",
+          sha256: "1234567890abcdef",
+          activeRevision: 1,
+          updatedAt: "2026-12-22T01:00:00Z",
+        },
+        onSaved: onRefresh,
+      }),
+    );
+    expect(singleFileHtml).not.toContain('data-testid="extension-package-file-switcher"');
+
+    // 4. ExtensionConfigTab renders empty state when schema is empty & renders all field types when populated
+    const { ExtensionConfigTab } = await importWeb<{
+      ExtensionConfigTab: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionConfigTab.tsx");
+    const emptyConfigHtml = renderToStaticMarkup(
+      h(ExtensionConfigTab as never, {
+        extension: { ...dirExtension, manifest: { ...dirExtension.manifest, configSchema: [] } },
+        scopes: overview.scopes,
+        bindings: overview.bindings,
+        initialConfig: {
+          name: "daily-digest-pkg",
+          scopeKey: "*",
+          schema: [],
+          effective: {},
+          persisted: {},
+          scopes: [],
+        },
+      }),
+    );
+    expect(emptyConfigHtml).toContain("此扩展暂无可配置项");
+
+    mocks.renderedButtons.length = 0;
+    const populatedConfigHtml = renderToStaticMarkup(
+      h(ExtensionConfigTab as never, {
+        extension: dirExtension,
+        scopes: overview.scopes,
+        bindings: overview.bindings,
+        defaultScopeKey: scopeKey,
+        initialConfig: {
+          name: "daily-digest-pkg",
+          scopeKey: "*",
+          schema: dirExtension.manifest.configSchema,
+          effective: {
+            enabledDigest: true,
+            maxItems: 15,
+            style: "detailed",
+            prefix: "[核心日报]",
+            keywords: ["发布", "告警"],
+          },
+          persisted: { maxItems: 15 },
+          scopes: [{ scopeKey: "*", config: { maxItems: 15 }, updatedAt: "2026-12-22T03:00:00Z" }],
+        },
+        onSaved: onRefresh,
+      }),
+    );
+    expect(populatedConfigHtml).toContain("全局默认 (*)");
+    expect(populatedConfigHtml).toContain("核心研发群");
+    expect(populatedConfigHtml).toContain("启用每日摘要");
+    expect(populatedConfigHtml).toContain('role="switch"');
+    expect(populatedConfigHtml).toContain("最大条数");
+    expect(populatedConfigHtml).toContain('type="number"');
+    expect(populatedConfigHtml).toContain("输出风格");
+    expect(populatedConfigHtml).toContain("concise");
+    expect(populatedConfigHtml).toContain("detailed");
+    expect(populatedConfigHtml).toContain("标题前缀");
+    expect(populatedConfigHtml).toContain("[核心日报]");
+    expect(populatedConfigHtml).toContain("重点关注词");
+    expect(populatedConfigHtml).toContain("保存配置");
+
+    const saveConfigBtn = mocks.renderedButtons.find((b) => b.label === "保存配置");
+    expect(saveConfigBtn).toBeDefined();
+    saveConfigBtn!.onClick?.();
+    await vi.waitFor(() => {
+      expect(mocks.apiFetch).toHaveBeenCalledWith(
+        "/api/world/extensions/daily-digest-pkg/config",
+        expect.objectContaining({
+          method: "PATCH",
+          body: expect.objectContaining({
+            scopeKey: "*",
+            config: expect.objectContaining({
+              enabledDigest: true,
+              maxItems: 15,
+              style: "detailed",
+              prefix: "[核心日报]",
+              keywords: ["发布", "告警"],
+            }),
+          }),
+        }),
+      );
+    });
+
+    // 5. ExtensionKvTab renders both ctx.kv and 产物文件 (ctx.files) with inline preview + new-tab link
+    const { ExtensionKvTab } = await importWeb<{
+      ExtensionKvTab: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionKvTab.tsx");
+    const kvAndFilesHtml = renderToStaticMarkup(
+      h(ExtensionKvTab as never, {
+        extensionName: "daily-digest-pkg",
+        initialEntries: [
+          { extName: "daily-digest-pkg", scopeKey, key: "cursor:last", value: { msgId: "m42" }, updatedAt: "2026-12-22T03:00:00Z" },
+        ],
+        initialDataFiles: [
+          {
+            relPath: "reports/daily.md",
+            size: 2048,
+            mimeType: "text/markdown",
+            url: "/api/world/extensions/daily-digest-pkg/data-files/reports/daily.md",
+            updatedAt: "2026-12-22T03:30:00Z",
+          },
+          {
+            relPath: "charts/trend.svg",
+            size: 4096,
+            mimeType: "image/svg+xml",
+            url: "/api/world/extensions/daily-digest-pkg/data-files/charts/trend.svg",
+            updatedAt: "2026-12-22T03:31:00Z",
+          },
+          {
+            relPath: "dashboard.html",
+            size: 8192,
+            mimeType: "text/html",
+            url: "/api/world/extensions/daily-digest-pkg/data-files/dashboard.html",
+            updatedAt: "2026-12-22T03:32:00Z",
+          },
+        ],
+        initialFilePreview: {
+          relPath: "reports/daily.md",
+          content: "# 今日群聊日报\n- 完成 C10 升级",
+        },
+      }),
+    );
+    expect(kvAndFilesHtml).toContain("隔离 KV 存储");
+    expect(kvAndFilesHtml).toContain("cursor:last");
+    expect(kvAndFilesHtml).toContain("产物文件");
+    expect(kvAndFilesHtml).toContain("reports/daily.md");
+    expect(kvAndFilesHtml).toContain("charts/trend.svg");
+    expect(kvAndFilesHtml).toContain("dashboard.html");
+    expect(kvAndFilesHtml).toContain("预览");
+    expect(kvAndFilesHtml).toContain("新窗口打开");
+    expect(kvAndFilesHtml).toContain('target="_blank"');
+    expect(kvAndFilesHtml).toContain('rel="noopener noreferrer"');
+    expect(kvAndFilesHtml).toContain("完成 C10 升级");
+
+    // 6. ExtensionsSection shows package indicator badge for directory packages
+    const { ExtensionsSection } = await importWeb<{
+      ExtensionsSection: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionsSection.tsx");
+    const sectionHtml = renderToStaticMarkup(
+      h(ExtensionsSection as never, {
+        extensions: [dirExtension],
+        commands: [],
+        bindings: overview.bindings,
+        scopes: overview.scopes,
+        defaultScopeKey: scopeKey,
+        overview,
+        busy: false,
+        onRefresh,
+      }),
+    );
+    expect(sectionHtml).toContain("扩展包");
+    expect(sectionHtml).toContain("配置");
   });
 });

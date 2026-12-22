@@ -1,27 +1,37 @@
 /**
- * Right-side `Drawer` (`max-w-2xl`) workbench for a persisted World extension with 4 `Tabs`:
- * 1. `源码编辑` (`ExtensionSourceTab`)
- * 2. `版本对比` (`ExtensionRevisionsTab`)
- * 3. `模拟试跑` (`ExtensionDryRunTab`)
- * 4. `状态数据` (`ExtensionKvTab`)
+ * Right-side `Drawer` (`max-w-2xl`) workbench for a persisted World extension with 5 `Tabs`:
+ * 1. `源码编辑` (`ExtensionSourceTab`, single-file or multi-file package switcher)
+ * 2. `配置` (`ExtensionConfigTab`, declarative `manifest.configSchema` per-scope settings)
+ * 3. `版本对比` (`ExtensionRevisionsTab`)
+ * 4. `模拟试跑` (`ExtensionDryRunTab`)
+ * 5. `数据与文件` (`ExtensionKvTab`, `ctx.kv` table + `ctx.files` artifact preview)
  */
 import { useCallback, useEffect, useState } from "react";
 import { Drawer, Tabs } from "@prismshadow/penguin-ui";
 import type {
+  WorldExtensionDataFileInfo,
   WorldExtensionDryRunResult,
   WorldExtensionKvEntry,
+  WorldExtensionPackageFileInfo,
   WorldExtensionRecord,
   WorldExtensionRevisionRecord,
   WorldOverviewResponse,
 } from "../../../shared/vocabulary.js";
-import { listWorldExtensionRevisions, type WorldExtensionSourceRecord } from "../../api-extensions";
+import {
+  listWorldExtensionRevisions,
+  type WorldExtensionConfigResponse,
+  type WorldExtensionPackageFileSource,
+  type WorldExtensionSourceRecord,
+} from "../../api-extensions";
 import { extractExactExtensionError } from "./extension-helpers";
+import { ExtensionConfigTab } from "./ExtensionConfigTab";
+import type { ExtensionDataFilePreview } from "./ExtensionDataFilesSection";
 import { ExtensionDryRunTab } from "./ExtensionDryRunTab";
 import { ExtensionKvTab } from "./ExtensionKvTab";
 import { ExtensionRevisionsTab } from "./ExtensionRevisionsTab";
 import { ExtensionSourceTab } from "./ExtensionSourceTab";
 
-export type ExtensionWorkbenchTab = "source" | "revisions" | "dryrun" | "kv";
+export type ExtensionWorkbenchTab = "source" | "config" | "revisions" | "dryrun" | "kv";
 
 export interface ExtensionWorkbenchDrawerProps {
   open: boolean;
@@ -30,18 +40,24 @@ export interface ExtensionWorkbenchDrawerProps {
   defaultScopeKey?: string;
   overview?: WorldOverviewResponse | null;
   initialSource?: WorldExtensionSourceRecord | null;
+  initialPackageFiles?: readonly WorldExtensionPackageFileInfo[];
+  initialPackageFile?: WorldExtensionPackageFileSource | null;
+  initialConfig?: WorldExtensionConfigResponse | null;
   initialRevisions?: readonly WorldExtensionRevisionRecord[];
   initialDryRunResult?: WorldExtensionDryRunResult | null;
   initialKvEntries?: readonly WorldExtensionKvEntry[];
+  initialDataFiles?: readonly WorldExtensionDataFileInfo[];
+  initialFilePreview?: ExtensionDataFilePreview | null;
   onRefresh: () => Promise<void>;
   onClose: () => void;
 }
 
 const WORKBENCH_TABS: ReadonlyArray<{ key: ExtensionWorkbenchTab; label: string }> = [
   { key: "source", label: "源码编辑" },
+  { key: "config", label: "配置" },
   { key: "revisions", label: "版本对比" },
   { key: "dryrun", label: "模拟试跑" },
-  { key: "kv", label: "状态数据" },
+  { key: "kv", label: "数据与文件" },
 ];
 
 export function ExtensionWorkbenchDrawer({
@@ -51,9 +67,14 @@ export function ExtensionWorkbenchDrawer({
   defaultScopeKey,
   overview,
   initialSource,
+  initialPackageFiles,
+  initialPackageFile,
+  initialConfig,
   initialRevisions,
   initialDryRunResult,
   initialKvEntries,
+  initialDataFiles,
+  initialFilePreview,
   onRefresh,
   onClose,
 }: ExtensionWorkbenchDrawerProps) {
@@ -116,6 +137,8 @@ export function ExtensionWorkbenchDrawer({
           <ExtensionSourceTab
             extension={extension}
             initialSource={initialSource}
+            initialPackageFiles={initialPackageFiles}
+            initialPackageFile={initialPackageFile}
             onSaved={async () => {
               await loadRevisions();
               await onRefresh();
@@ -124,6 +147,16 @@ export function ExtensionWorkbenchDrawer({
               setTab("dryrun");
               setDryRunSignal((n) => n + 1);
             }}
+          />
+        )}
+        {tab === "config" && (
+          <ExtensionConfigTab
+            extension={extension}
+            scopes={overview?.scopes}
+            bindings={overview?.bindings}
+            defaultScopeKey={defaultScopeKey}
+            initialConfig={initialConfig}
+            onSaved={onRefresh}
           />
         )}
         {tab === "revisions" && (
@@ -146,7 +179,12 @@ export function ExtensionWorkbenchDrawer({
           />
         )}
         {tab === "kv" && (
-          <ExtensionKvTab extensionName={extension.name} initialEntries={initialKvEntries} />
+          <ExtensionKvTab
+            extensionName={extension.name}
+            initialEntries={initialKvEntries}
+            initialDataFiles={initialDataFiles}
+            initialFilePreview={initialFilePreview}
+          />
         )}
       </div>
     </Drawer>

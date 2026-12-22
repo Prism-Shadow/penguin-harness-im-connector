@@ -1,6 +1,8 @@
 /**
- * Tab 4 of `ExtensionWorkbenchDrawer`:
- * Read-only KV state table previewing `listWorldExtensionKv` (`作用范围 | 键 | 值 | 更新时间`).
+ * Tab 5 of `ExtensionWorkbenchDrawer` (`数据与文件`):
+ * - Upper `RuledSection`: Read-only `ctx.kv` table (`作用范围 | 键 | 值 | 更新时间`)
+ * - Lower `RuledSection`: Extension-generated `ctx.files` table (`产物文件`) with inline text
+ *   preview and new-window open.
  */
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -16,20 +18,34 @@ import {
   TableRow,
   TextAction,
 } from "@prismshadow/penguin-ui";
-import type { WorldExtensionKvEntry } from "../../../shared/vocabulary.js";
+import type {
+  WorldExtensionDataFileInfo,
+  WorldExtensionKvEntry,
+} from "../../../shared/vocabulary.js";
 import { listWorldExtensionKv } from "../../api-extensions";
 import {
   extractExactExtensionError,
   formatExtensionTimestamp,
   formatKvValuePreview,
 } from "./extension-helpers";
+import {
+  ExtensionDataFilesSection,
+  type ExtensionDataFilePreview,
+} from "./ExtensionDataFilesSection";
 
 export interface ExtensionKvTabProps {
   extensionName: string;
   initialEntries?: readonly WorldExtensionKvEntry[];
+  initialDataFiles?: readonly WorldExtensionDataFileInfo[];
+  initialFilePreview?: ExtensionDataFilePreview | null;
 }
 
-export function ExtensionKvTab({ extensionName, initialEntries }: ExtensionKvTabProps) {
+export function ExtensionKvTab({
+  extensionName,
+  initialEntries,
+  initialDataFiles,
+  initialFilePreview,
+}: ExtensionKvTabProps) {
   const [entries, setEntries] = useState<WorldExtensionKvEntry[]>(() =>
     initialEntries ? [...initialEntries] : [],
   );
@@ -131,6 +147,12 @@ export function ExtensionKvTab({ extensionName, initialEntries }: ExtensionKvTab
           </Table>
         )}
       </RuledSection>
+
+      <ExtensionDataFilesSection
+        extensionName={extensionName}
+        initialFiles={initialDataFiles}
+        initialPreview={initialFilePreview}
+      />
     </div>
   );
 }

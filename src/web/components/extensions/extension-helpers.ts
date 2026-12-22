@@ -4,6 +4,7 @@
  */
 import type {
   WorldCommandPermission,
+  WorldExtensionDataFileInfo,
   WorldExtensionDecision,
   WorldExtensionHookName,
   WorldExtensionRecord,
@@ -200,4 +201,41 @@ export function formatKvValuePreview(value: unknown): string {
 export function extractExactExtensionError(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message.trim()) return err.message.trim();
   return friendlyWorldError(err, fallback);
+}
+
+/** Formats a byte count into a compact human-readable size label (`512 B`, `2.4 KB`, `1.2 MB`). */
+export function formatExtensionFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+const TEXT_PREVIEW_EXT_RE = /\.(md|markdown|json|jsonl|txt|log|csv|yml|yaml)$/i;
+
+/** Returns true when an extension data file is safe and appropriate for inline text preview. */
+export function isExtensionTextPreviewable(
+  file: Pick<WorldExtensionDataFileInfo, "relPath" | "mimeType">,
+): boolean {
+  if (TEXT_PREVIEW_EXT_RE.test(file.relPath)) return true;
+  const mime = (file.mimeType || "").toLowerCase();
+  if (mime === "application/json" || mime === "application/x-ndjson") return true;
+  return mime.startsWith("text/") && !mime.startsWith("text/html");
+}
+
+/** Splits comma- or newline-separated text into a clean trimmed `string[]`. */
+export function parseStringListInput(raw: string): string[] {
+  return raw
+    .split(/[\r\n,，]+/)
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+/** Serializes a `string_list` value into newline-separated editor text. */
+export function formatStringListInput(value: unknown): string {
+  if (Array.isArray(value)) {
+    return value.map((item) => String(item ?? "").trim()).filter(Boolean).join("\n");
+  }
+  if (typeof value === "string") return value;
+  return "";
 }
