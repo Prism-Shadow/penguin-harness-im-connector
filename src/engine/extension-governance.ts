@@ -2,36 +2,53 @@
  * World Extension Governance Helpers (C18):
  * - Scope allow/deny policy normalization & evaluation (`normalizeScopePolicy`, `matchesExtensionScope`)
  * - Extension `data/` directory quota enforcement & oldest-archive auto-eviction
- * - Timezone-aware 5-field cron matching & idempotent missed-window startup catch-up
+ * - Re-exports timezone-aware cron & missed-window startup catch-up from `./extension-scheduler.js`
  * - Runtime invocation log entry builder
  *
  * Strict DAG: imports ONLY `node:crypto`, `node:fs`, `node:path`, L0 vocabulary,
- * `./extension-runtime-utils.js`, `./hook-filters.js`, and `./runtime-bridge.js`.
+ * `./extension-scheduler.js`, `./hook-filters.js`, and `./runtime-bridge.js`.
  */
 
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { WorldState } from "../storage/index.js";
 import type {
+  WorldEvent,
   WorldExtensionDecision,
   WorldExtensionHookName,
+  WorldExtensionManifest,
+  WorldExtensionPackageKind,
   WorldExtensionRecord,
   WorldExtensionRuntimeLogEntry,
-  WorldExtensionScheduleSpec,
   WorldExtensionScopePolicy,
+  WorldRegisteredCommandInfo,
 } from "../shared/vocabulary.js";
-import { matchesCronParts, type CronDateParts } from "./extension-runtime-utils.js";
+import {
+  DEFAULT_CRON_CATCHUP_WINDOW_MS,
+  MAX_CRON_CATCHUP_WINDOW_MS,
+  findMissedCronCatchUpWindow,
+  formatCronWindowKey,
+  matchesCronExpressionInTimezone,
+  runMissedScheduleCatchUp,
+} from "./extension-scheduler.js";
 import { matchesFilterScope } from "./hook-filters.js";
 import { WorldControllerError } from "./runtime-bridge.js";
 
+export {
+  DEFAULT_CRON_CATCHUP_WINDOW_MS,
+  MAX_CRON_CATCHUP_WINDOW_MS,
+  findMissedCronCatchUpWindow,
+  formatCronWindowKey,
+  matchesCronExpressionInTimezone,
+  runMissedScheduleCatchUp,
+};
+
 export const DEFAULT_DATA_DIR_MAX_BYTES = 20 * 1024 * 1024;
 export const DEFAULT_DATA_DIR_MAX_FILES = 200;
-export const DEFAULT_CRON_CATCHUP_WINDOW_MS = 6 * 3_600_000;
-export const MAX_CRON_CATCHUP_WINDOW_MS = 24 * 3_600_000;
 
 const PROTECTED_DATA_FILE_RE = /(^|\/)(latest|index)\.(json|jsonl)$/i;
 const PROTECTED_DATA_BASENAMES = new Set(["latest.json", "index.jsonl", "index.json", "state.json", "meta.json"]);
-const WEEKDAY_MAP: Readonly<Record<string, number>> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
 /** Validates and normalizes a raw `WorldExtensionScopePolicy` payload. */
 export function normalizeScopePolicy(raw: unknown): WorldExtensionScopePolicy | undefined {
@@ -151,139 +168,6 @@ export function enforceExtensionDataDirQuota(
   return { evicted, totalBytes: projectedBytes, fileCount: projectedCount };
 }
 
-interface ZonedDateParts extends CronDateParts {
-  year: number;
-  resolvedTz?: string;
-}
-
-function extractZonedParts(nowMs: number, timezone?: string): ZonedDateParts {
-  const tz = timezone?.trim();
-  if (tz) {
-    try {
-      const fmt = new Intl.DateTimeFormat("en-US", {
-        timeZone: tz,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        weekday: "short",
-        hourCycle: "h23",
-      });
-      const map: Record<string, string> = {};
-      for (const p of fmt.formatToParts(new Date(nowMs))) {
-        if (p.type !== "literal") map[p.type] = p.value;
-      }
-      const rawHour = Number(map.hour ?? 0);
-      return {
-        year: Number(map.year ?? 0),
-        month: Number(map.month ?? 1),
-        day: Number(map.day ?? 1),
-        hour: rawHour === 24 ? 0 : rawHour,
-        minute: Number(map.minute ?? 0),
-        dow: WEEKDAY_MAP[map.weekday ?? ""] ?? new Date(nowMs).getDay(),
-        resolvedTz: tz,
-      };
-    } catch {
-      // Invalid IANA timezone -> gracefully fall back to local Date.
-    }
-  }
-  const d = new Date(nowMs);
-  return {
-    year: d.getFullYear(),
-    month: d.getMonth() + 1,
-    day: d.getDate(),
-    hour: d.getHours(),
-    minute: d.getMinutes(),
-    dow: d.getDay(),
-  };
-}
-
-const pad2 = (n: number): string => String(Math.max(0, Math.floor(n))).padStart(2, "0");
-
-/** Formats a deterministic minute-precision cron window key in the requested IANA timezone. */
-export function formatCronWindowKey(nowMs: number, timezone?: string): string {
-  const p = extractZonedParts(nowMs, timezone);
-  const base = `${p.year}-${pad2(p.month)}-${pad2(p.day)}T${pad2(p.hour)}:${pad2(p.minute)}`;
-  return p.resolvedTz ? `${base}@${p.resolvedTz}` : base;
-}
-
-/** Evaluates a standard 5-field cron expression in an optional IANA timezone. */
-export function matchesCronExpressionInTimezone(cron: string, nowMs: number, timezone?: string): boolean {
-  return matchesCronParts(cron, extractZonedParts(nowMs, timezone));
-}
-
-/**
- * Walks backward minute-by-minute within `catchUpWindowMs` (default 6h, max 24h) to find
- * the most recent scheduled cron window strictly `<= nowMs` that has not yet been executed.
- */
-export function findMissedCronCatchUpWindow(args: {
-  cron: string;
-  nowMs: number;
-  lastWindowKey?: string;
-  catchUpWindowMs?: number;
-  timezone?: string;
-}): string | null {
-  const trimmedCron = args.cron.trim();
-  if (trimmedCron.split(/\s+/).length !== 5) return null;
-
-  const rawWindowMs = args.catchUpWindowMs ?? DEFAULT_CRON_CATCHUP_WINDOW_MS;
-  if (!Number.isFinite(rawWindowMs) || rawWindowMs <= 0) return null;
-
-  const boundedMs = Math.min(rawWindowMs, MAX_CRON_CATCHUP_WINDOW_MS);
-  const maxSteps = Math.floor(boundedMs / 60_000);
-  const baseMinuteMs = Math.floor(args.nowMs / 60_000) * 60_000;
-
-  for (let step = 0; step <= maxSteps; step += 1) {
-    const candidateMs = baseMinuteMs - step * 60_000;
-    if (!matchesCronExpressionInTimezone(trimmedCron, candidateMs, args.timezone)) continue;
-    const windowKey = formatCronWindowKey(candidateMs, args.timezone);
-    return windowKey === args.lastWindowKey ? null : windowKey;
-  }
-  return null;
-}
-
-/** Scans active extensions on startup and executes at most one missed catch-up run per cron schedule. */
-export async function runMissedScheduleCatchUp(args: {
-  extensions: readonly WorldExtensionRecord[];
-  nowMs: number;
-  getLastRun: (extName: string, scheduleId: string) => { windowKey: string; lastTriggeredAt: string } | null;
-  onMissedWindow: (
-    ext: WorldExtensionRecord,
-    schedule: WorldExtensionScheduleSpec,
-    windowKey: string,
-  ) => Promise<void>;
-  log: (line: string) => void;
-}): Promise<number> {
-  let caughtUp = 0;
-  for (const ext of args.extensions) {
-    if (!ext.enabled || ext.status === "tripped" || ext.status === "disabled") continue;
-    for (const schedule of ext.manifest?.schedules ?? []) {
-      if (!schedule?.id || typeof schedule.cron !== "string" || !schedule.cron.trim()) continue;
-      const prev = args.getLastRun(ext.name, schedule.id);
-      const missedKey = findMissedCronCatchUpWindow({
-        cron: schedule.cron,
-        nowMs: args.nowMs,
-        ...(prev?.windowKey ? { lastWindowKey: prev.windowKey } : {}),
-        ...(schedule.catchUpWindowMs !== undefined ? { catchUpWindowMs: schedule.catchUpWindowMs } : {}),
-        ...(schedule.timezone ? { timezone: schedule.timezone } : {}),
-      });
-      if (!missedKey) continue;
-      try {
-        await args.onMissedWindow(ext, schedule, missedKey);
-        caughtUp += 1;
-      } catch (err) {
-        args.log(
-          `[world:ext] catch-up run failed for ${ext.name}/${schedule.id} (${missedKey}): ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    }
-  }
-  return caughtUp;
-}
-
 /** Builds a normalized `WorldExtensionRuntimeLogEntry` for SQLite persistence. */
 export function buildRuntimeLogEntry(args: {
   extName: string;
@@ -321,4 +205,163 @@ export function buildRuntimeLogEntry(args: {
     ...(args.error ? { error: args.error.slice(0, 500) } : {}),
     ...(detail ? { detail } : {}),
   };
+}
+
+/** Hydrates all active on-disk extensions into their respective mode workers during startup. */
+export async function hydrateActiveExtensions(args: {
+  worldState: WorldState;
+  extensions: readonly WorldExtensionRecord[];
+  loadExtension: (ext: WorldExtensionRecord) => Promise<{ manifest: WorldExtensionManifest }>;
+}): Promise<void> {
+  for (const ext of args.extensions) {
+    if (!ext.enabled || ext.status === "tripped" || ext.status === "disabled") continue;
+    if (!ext.filePath || !fs.existsSync(ext.filePath)) continue;
+    try {
+      const loaded = await args.loadExtension(ext);
+      const packageKind: WorldExtensionPackageKind = loaded.manifest.packageKind ?? ext.packageKind ?? "single_file";
+      args.worldState.patchExtension(ext.name, {
+        title: loaded.manifest.title || ext.title,
+        description: loaded.manifest.description || ext.description,
+        manifest: loaded.manifest,
+        packageKind,
+        status: "active",
+        lastError: null,
+      });
+    } catch (err) {
+      args.worldState.patchExtension(ext.name, {
+        status: "error",
+        lastError: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+}
+
+/** Dispatches a matched extension slash command with scope & permission enforcement. */
+export async function dispatchMatchedExtensionCommand<TInvokeResult extends { decision: WorldExtensionDecision }>(args: {
+  worldState: WorldState;
+  event: WorldEvent;
+  spec: WorldRegisteredCommandInfo;
+  call: unknown;
+  checkPermission: (
+    spec: WorldRegisteredCommandInfo,
+    chatKind: WorldEvent["chatKind"],
+    isTrustedOwner: boolean,
+  ) => { allowed: boolean; reason?: string; denyMessage?: string };
+  invoke: (ext: WorldExtensionRecord, payload: unknown) => Promise<TInvokeResult>;
+}): Promise<{
+  handled: boolean;
+  decision: WorldExtensionDecision;
+  extName?: string;
+  commandName?: string;
+  permissionDenied?: boolean;
+  error?: string;
+} | null> {
+  const { event, spec } = args;
+  const ext = spec.extensionName ? args.worldState.findExtension(spec.extensionName) : null;
+  if (!ext || !ext.enabled || ext.status === "tripped" || ext.status === "disabled" || !matchesExtensionScope(ext, event.scopeKey)) {
+    return null;
+  }
+  const isTrustedOwner = event.senderTrustTier === "trusted_controller" || event.senderTrustTier === "local_desktop";
+  const perm = args.checkPermission(spec, event.chatKind, isTrustedOwner);
+  if (!perm.allowed) {
+    return {
+      handled: true,
+      extName: ext.name,
+      commandName: spec.name,
+      permissionDenied: true,
+      decision: { action: "reply", text: perm.denyMessage ?? `权限不足，无法执行 /${spec.name}。`, reason: perm.reason },
+    };
+  }
+  try {
+    const res = await args.invoke(ext, { command: args.call, event });
+    return { handled: res.decision.action !== "next", decision: res.decision, extName: ext.name, commandName: spec.name };
+  } catch (err) {
+    return {
+      handled: false,
+      decision: { action: "next" },
+      extName: ext.name,
+      commandName: spec.name,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/** Executes a single extension hook with persistent runtime log recording and circuit-breaker callbacks. */
+export async function invokeExtensionWithGuard<
+  TInvokeResult extends {
+    decision: WorldExtensionDecision;
+    logs: string[];
+    repliedText?: string;
+    handoffPrompt?: string;
+    durationMs: number;
+    sessionRuns?: number;
+  },
+>(args: {
+  worldState: WorldState;
+  ext: WorldExtensionRecord;
+  hook: WorldExtensionHookName;
+  scopeKey: string;
+  now: () => number;
+  invoke: () => Promise<TInvokeResult>;
+  onSuccess: () => void;
+  onFailure: (errMsg: string) => Promise<void>;
+}): Promise<TInvokeResult> {
+  const startedAt = Date.now();
+  const { ext, hook, scopeKey } = args;
+  try {
+    const res = await args.invoke();
+    args.onSuccess();
+    args.worldState.appendExtensionLog(
+      buildRuntimeLogEntry({
+        extName: ext.name,
+        hook,
+        scopeKey,
+        nowMs: args.now(),
+        durationMs: res.durationMs,
+        sessionRuns: res.sessionRuns ?? 0,
+        decision: res.decision,
+        logs: res.logs,
+        ...(res.repliedText !== undefined ? { repliedText: res.repliedText } : {}),
+        ...(res.handoffPrompt !== undefined ? { handoffPrompt: res.handoffPrompt } : {}),
+      }),
+    );
+    if (ext.consecutiveFailures > 0 || ext.lastError) {
+      args.worldState.patchExtension(ext.name, {
+        consecutiveFailures: 0,
+        lastError: null,
+        status: ext.enabled ? "active" : "disabled",
+      });
+    }
+    return res;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    const errSessions = (err as { sessionRuns?: number } | null)?.sessionRuns ?? 0;
+    args.worldState.appendExtensionLog(
+      buildRuntimeLogEntry({
+        extName: ext.name,
+        hook,
+        scopeKey,
+        nowMs: args.now(),
+        durationMs: Math.max(0, Date.now() - startedAt),
+        sessionRuns: errSessions,
+        error: errMsg,
+      }),
+    );
+    await args.onFailure(errMsg);
+    throw err;
+  }
+}
+
+/** Reads an extension's on-disk source code or falls back to its latest persisted revision. */
+export function readExtensionSourceText(worldState: WorldState, ext: WorldExtensionRecord): string {
+  if (ext.filePath && fs.existsSync(ext.filePath)) {
+    return fs.readFileSync(ext.filePath, "utf8");
+  }
+  const rev =
+    worldState.getActiveExtensionRevision(ext.name) ??
+    worldState.listExtensionRevisions(ext.name, 1)[0];
+  if (!rev) {
+    throw new WorldControllerError(404, "extension_source_not_found", `扩展「${ext.name}」的源码文件不存在。`);
+  }
+  return rev.sourceCode;
 }

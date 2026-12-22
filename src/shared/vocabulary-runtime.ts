@@ -35,6 +35,7 @@ import type {
   WorldEventKind,
   WorldEventSubType,
   WorldExtensionRecord,
+  WorldExtensionRestrictedIsolationInfo,
   WorldRegisteredCommandInfo,
 } from "./vocabulary-extensions.js";
 
@@ -548,6 +549,7 @@ export interface WorldOverviewResponse {
   filters?: WorldInboundFilterRule[];
   extensions?: WorldExtensionRecord[];
   commands?: WorldRegisteredCommandInfo[];
+  restrictedIsolation?: WorldExtensionRestrictedIsolationInfo;
   workers?: WorldWorkerRunRecord[];
   questions?: WorldQuestionRecord[];
 }

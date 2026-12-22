@@ -303,6 +303,8 @@ describe("C15 — Bundled Curated Packs & 1-Step Capabilities Introspection", ()
     const ctxNames = report.ctxPrimitives.map((p) => p.name);
     expect(ctxNames).toContain("ctx.scopes");
     expect(ctxNames).toContain("ctx.kv.get/set/del/list/incr");
+    const kvPrim = report.ctxPrimitives.find((p) => p.name === "ctx.kv.get/set/del/list/incr")!;
+    expect(kvPrim.signature).toContain("Promise<number>");
     expect(ctxNames).toContain("ctx.session.run");
     expect(ctxNames).toContain("ctx.files.read/write/list/url");
 

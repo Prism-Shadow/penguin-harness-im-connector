@@ -1,10 +1,114 @@
 /**
- * Pure leaf helpers for World ExtensionHost: 5-field cron matching and 3-strike circuit breaker.
+ * Pure leaf helpers for World ExtensionHost: 5-field cron matching, 3-strike circuit breaker,
+ * and Telegram 64-byte UTF-8 safe `wext:` button callback short-token codec.
  *
- * Leaf module: ZERO imports.
+ * Leaf module: imports ONLY `node:crypto`.
  */
+import { createHash } from "node:crypto";
 
 export const DEFAULT_EXTENSION_CIRCUIT_BREAKER_THRESHOLD = 3;
+export const WEXT_CALLBACK_PREFIX = "wext:";
+export const WEXT_SHORT_CALLBACK_PREFIX = "wext:~";
+export const WEXT_MAX_CALLBACK_BYTES = 64;
+
+const WEXT_SHORT_TOKEN_MAX_ENTRIES = 2_000;
+const WEXT_SHORT_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
+
+interface WextShortTokenEntry {
+  extName: string;
+  buttonId: string;
+  createdAt: number;
+}
+
+const wextShortTokenRegistry = new Map<string, WextShortTokenEntry>();
+
+function pruneExpiredWextTokens(nowMs: number): void {
+  for (const [hash, entry] of wextShortTokenRegistry.entries()) {
+    if (nowMs - entry.createdAt > WEXT_SHORT_TOKEN_TTL_MS) {
+      wextShortTokenRegistry.delete(hash);
+    }
+  }
+}
+
+/**
+ * Encodes `wext:<extName>:<buttonId>` with a transparent 64-byte UTF-8 guard
+ * (Telegram `callback_data` hard limit). Short IDs (<= 64 UTF-8 bytes) pass through
+ * unchanged; longer IDs map deterministically to `wext:~<sha256-16>` (22 bytes)
+ * backed by a bounded LRU/TTL registry.
+ */
+export function encodeWorldExtensionCallbackData(
+  extName: string,
+  buttonId: string,
+  nowMs = Date.now(),
+): string {
+  const safeExt = extName.trim() || "ext";
+  const safeBtn = buttonId.trim();
+  const plain = `${WEXT_CALLBACK_PREFIX}${safeExt}:${safeBtn}`;
+  if (Buffer.byteLength(plain, "utf8") <= WEXT_MAX_CALLBACK_BYTES) {
+    return plain;
+  }
+
+  const hash = createHash("sha256")
+    .update(`${safeExt}\0${safeBtn}`, "utf8")
+    .digest("hex")
+    .slice(0, 16);
+
+  if (wextShortTokenRegistry.has(hash)) {
+    wextShortTokenRegistry.delete(hash);
+  } else if (wextShortTokenRegistry.size >= WEXT_SHORT_TOKEN_MAX_ENTRIES) {
+    pruneExpiredWextTokens(nowMs);
+    while (wextShortTokenRegistry.size >= WEXT_SHORT_TOKEN_MAX_ENTRIES) {
+      const oldestKey = wextShortTokenRegistry.keys().next().value;
+      if (oldestKey === undefined) break;
+      wextShortTokenRegistry.delete(oldestKey);
+    }
+  }
+
+  wextShortTokenRegistry.set(hash, {
+    extName: safeExt,
+    buttonId: safeBtn,
+    createdAt: nowMs,
+  });
+  return `${WEXT_SHORT_CALLBACK_PREFIX}${hash}`;
+}
+
+/** Strictly parses `wext:<extName>:<buttonId>` or resolves a `wext:~<hash16>` short token. */
+export function parseWextCallbackData(
+  raw: unknown,
+  nowMs = Date.now(),
+): { extName: string; buttonId: string; callbackData: string } | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || !trimmed.startsWith(WEXT_CALLBACK_PREFIX)) return null;
+
+  if (trimmed.startsWith(WEXT_SHORT_CALLBACK_PREFIX)) {
+    const hash = trimmed.slice(WEXT_SHORT_CALLBACK_PREFIX.length).trim();
+    if (!hash) return null;
+    const entry = wextShortTokenRegistry.get(hash);
+    if (!entry) return null;
+    if (nowMs - entry.createdAt > WEXT_SHORT_TOKEN_TTL_MS) {
+      wextShortTokenRegistry.delete(hash);
+      return null;
+    }
+    wextShortTokenRegistry.delete(hash);
+    wextShortTokenRegistry.set(hash, entry);
+    return {
+      extName: entry.extName,
+      buttonId: entry.buttonId,
+      callbackData: trimmed,
+    };
+  }
+
+  const rest = trimmed.slice(WEXT_CALLBACK_PREFIX.length);
+  const sepIdx = rest.indexOf(":");
+  if (sepIdx <= 0) return null;
+  const extName = rest.slice(0, sepIdx).trim();
+  const buttonId = rest.slice(sepIdx + 1).trim();
+  if (!extName || !buttonId) return null;
+  return { extName, buttonId, callbackData: trimmed };
+}
+
+export const parseWorldExtensionButtonId = parseWextCallbackData;
 
 /** Matches a single 5-field cron token (`*`, `star/n`, `a-b`, `a,b,c`, or exact integer). */
 function matchesCronField(field: string, value: number, min: number, max: number): boolean {

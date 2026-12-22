@@ -286,10 +286,10 @@ describe("C24: Node --permission Restricted Worker Hard Isolation", () => {
         export default {
           async onCommand(_cmd, ctx) {
             await ctx.kv.set("label", "aurora");
-            const countRes = await ctx.kv.incr("hits", 2);
+            const count = await ctx.kv.incr("hits", 2);
             const label = await ctx.kv.get("label");
             const tpl = await ctx.template("card.html");
-            const html = renderCard(tpl || "", String(label), Number(countRes.value));
+            const html = renderCard(tpl || "", String(label), Number(count));
             await ctx.files.write("reports/latest.html", html);
             const back = await ctx.files.read("reports/latest.html");
             return ctx.reply("OK|" + process.pid + "|" + back);

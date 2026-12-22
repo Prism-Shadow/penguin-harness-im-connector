@@ -202,8 +202,8 @@ const CTX_PRIMITIVES_CATALOG: WorldExtensionCapabilitiesReport["ctxPrimitives"] 
   {
     name: "ctx.kv.get/set/del/list/incr",
     signature:
-      "ctx.kv.get(key, scope?) / set(key, val, scope?) / del(key, scope?) / list(prefix?, scope?) / incr(key, delta?, scope?)",
-    description: "按扩展与空间隔离的 SQLite KV 存储（含原子自增 incr；dry_run 中为独立内存态）。",
+      "ctx.kv.get(key, scope?) / set(key, val, scope?) / del(key, scope?) / list(prefix?, scope?) / incr(key, delta?, scope?) -> Promise<number>",
+    description: "按扩展与空间隔离的 SQLite KV 存储（含原子自增 incr 直接返回新数值 number；dry_run 中为独立内存态）。",
   },
   {
     name: "ctx.config.get",

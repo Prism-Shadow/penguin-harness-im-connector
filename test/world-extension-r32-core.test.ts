@@ -126,8 +126,9 @@ describe("Round 32 C13 — Extension Runtime Core Foundation", () => {
         commands: [{ name: "bump", description: "Increment counter" }],
         async onCommand(cmd, ctx) {
           const delta = Number(cmd.args?.[0] ?? 1);
-          const entry = await ctx.kv.incr("clicks", Number.isFinite(delta) ? delta : 1);
-          return ctx.reply("clicks=" + entry.value);
+          const count = await ctx.kv.incr("clicks", Number.isFinite(delta) ? delta : 1);
+          if (typeof count !== "number") throw new Error("expected number from ctx.kv.incr");
+          return ctx.reply("clicks=" + count);
         },
       };`,
     });
@@ -412,17 +413,19 @@ describe("Round 32 C13 — Extension Runtime Core Foundation", () => {
         async onCommand(cmd, ctx) {
           if (cmd.name === "init") {
             const c = await ctx.kv.incr("stepCount", 2);
-            await ctx.files.write("notes/run.txt", "draft-v1:" + c.value);
+            if (typeof c !== "number") throw new Error("expected number from dryRun ctx.kv.incr");
+            await ctx.files.write("notes/run.txt", "draft-v1:" + c);
             ctx.log("step1-wrote");
-            return ctx.reply("init-ok:" + c.value);
+            return ctx.reply("init-ok:" + c);
           }
           if (cmd.name === "inspect") {
             const c = await ctx.kv.incr("stepCount", 3);
+            if (typeof c !== "number") throw new Error("expected number from dryRun ctx.kv.incr");
             const fileText = await ctx.files.read("notes/run.txt");
             const llm = await ctx.session.run({ prompt: "Summarize draft" });
             const parsed = JSON.parse(llm.text);
             ctx.log("step2-read");
-            return ctx.reply("count=" + c.value + "|file=" + fileText + "|summary=" + parsed.summary);
+            return ctx.reply("count=" + c + "|file=" + fileText + "|summary=" + parsed.summary);
           }
         },
         async onEvent(ev, ctx) {

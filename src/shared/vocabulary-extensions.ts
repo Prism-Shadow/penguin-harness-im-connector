@@ -443,6 +443,15 @@ export interface WorldExtensionPlatformActionMatrix {
   actions: string[];
 }
 
+export interface WorldExtensionRestrictedIsolationInfo {
+  supported: boolean;
+  flag: "--permission" | "--experimental-permission" | null;
+  nodeVersion: string;
+  networkBlocked: boolean;
+  fsRestricted: boolean;
+  summary: string;
+}
+
 export interface WorldExtensionCapabilitiesReport {
   runtimeVersion: string;
   hooks: Array<{ name: WorldExtensionHookName; stage: string; description: string }>;
@@ -465,6 +474,7 @@ export interface WorldExtensionCapabilitiesReport {
     hooks: WorldExtensionHookName[];
   }>;
   coldStartRecommendation: string;
+  restrictedIsolation?: WorldExtensionRestrictedIsolationInfo;
 }
 
 export interface WorldExtensionTemplateInfo {
@@ -507,6 +517,13 @@ export interface WorldExtensionImportCapabilities {
   usesProcessModules: boolean;
 }
 
+export interface WorldExtensionUpgradeDiffEntry {
+  path: string;
+  status: "added" | "modified" | "removed";
+  oldText: string;
+  newText: string;
+}
+
 export interface WorldExtensionImportInspection {
   ok: boolean;
   blocked: boolean;
@@ -526,4 +543,5 @@ export interface WorldExtensionImportInspection {
   findings: WorldExtensionSecurityFinding[];
   files: Array<{ relPath: string; size: number; content: string }>;
   bundle: WorldExtensionBundle;
+  upgradeDiff?: WorldExtensionUpgradeDiffEntry[];
 }

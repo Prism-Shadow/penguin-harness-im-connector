@@ -5,8 +5,15 @@ export * from "./controller.js";
 export * from "./command-registry.js";
 export * from "./extension-templates.js";
 export * from "./extension-packs.js";
+export * from "./extension-worker-rpc.js";
+export * from "./extension-scheduler.js";
 export * from "./extension-host.js";
 export * from "./extension-governance.js";
+export {
+  encodeWorldExtensionCallbackData,
+  parseWextCallbackData,
+  parseWorldExtensionButtonId,
+} from "./extension-button-router.js";
 export * from "./extension-packages.js";
 export * from "./extension-zip.js";
 export * from "./extension-bundle.js";

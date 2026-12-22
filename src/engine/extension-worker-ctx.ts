@@ -162,9 +162,10 @@ function buildContext(opts) {
         const next = base + safeDelta;
         ephemeralDeleted.delete(composite);
         ephemeralKv.set(composite, next);
-        return { extName, scopeKey: targetScope, key: k, value: next, updatedAt: new Date().toISOString() };
+        return next;
       }
-      return await callHost("kv.incr", { extName, scopeKey: targetScope, key: k, delta: safeDelta }, callId);
+      const res = await callHost("kv.incr", { extName, scopeKey: targetScope, key: k, delta: safeDelta }, callId);
+      return typeof res === "number" ? res : Number(res?.value ?? 0);
     },
     async del(key, kvScope) {
       const targetScope = kvScope || scopeKey || "*";

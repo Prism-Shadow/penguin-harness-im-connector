@@ -193,7 +193,7 @@ Think of every World extension as a clean 4-stage pipeline:
 | `ctx.action(scopeKey, name, args?)` | Invoke a platform atomic action (blocked when `mode: "restricted"`). |
 | `ctx.session.run({ prompt, skill?, isolate?: true, json?, timeoutMs? })` | Run an isolated Agent task (auto-loads package `SKILL.md` unless `skill: false`; `json: true` strips fences, parses JSON into `res.data`, and performs 1 corrective retry on invalid JSON; shows 👀 progress and honors `/stop` abort; mocked in `dry_run`). |
 | `ctx.session.handoff(prompt)` | Escalate the triggering message directly into the bound main AI Session (`{ action: "handoff", prompt }`). |
-| `ctx.kv.get(k, scope?)` / `set(k, v, scope?)` / `del` / `list(prefix?)` / `incr(k, delta?, scope?)` | Extension-isolated SQLite KV store with atomic numeric `incr` (ephemeral in `dry_run`, never mutates live data). |
+| `ctx.kv.get(k, scope?)` / `set(k, v, scope?)` / `del` / `list(prefix?)` / `incr(k, delta?, scope?) -> Promise<number>` | Extension-isolated SQLite KV store with atomic numeric `incr` returning the new `number` directly (ephemeral in `dry_run`, never mutates live data). |
 | `ctx.config.get(key?)` | Read effective merged config (`configSchema` defaults → `"*"` global → current `scopeKey` override). |
 | `ctx.files.read(rel)` / `write(rel, data)` / `list(prefix?)` / `url(rel)` | Confined `data/` storage for reports/HTML/CSV/exports; `url(rel)` returns the safe `/api/world/extensions/:name/files/...` link (HTML served with `script-src 'none'` CSP). |
 | `ctx.template(relPath)` | Read-only loader for bundled `templates/*` static assets—zero `node:fs` import needed, fully compatible with Node `--permission` restricted hard-isolation workers and static security inspection (path traversal rejected). |

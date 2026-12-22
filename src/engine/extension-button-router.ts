@@ -27,6 +27,11 @@ import type {
 import type { WorldExtensionManager } from "./extension-manager.js";
 import { buildRuntimeLogEntry, matchesExtensionScope } from "./extension-governance.js";
 import {
+  encodeWorldExtensionCallbackData,
+  parseWextCallbackData,
+  parseWorldExtensionButtonId,
+} from "./extension-runtime-utils.js";
+import {
   ackExtensionButtonOnPlatform,
   tryUpdateOriginButtonMessage,
   type ExtensionButtonTargetMeta,
@@ -93,22 +98,11 @@ export interface ExtensionButtonRouterHost {
   bumpInbound?: (nowMs: number) => void;
 }
 
-const WEXT_PREFIX = "wext:";
-
-/** Strictly parses `wext:<extName>:<buttonId>` (preserving any extra colons inside `buttonId`). */
-export function parseWextCallbackData(
-  raw: unknown,
-): { extName: string; buttonId: string; callbackData: string } | null {
-  const trimmed = asNonEmptyString(raw);
-  if (!trimmed || !trimmed.startsWith(WEXT_PREFIX)) return null;
-  const rest = trimmed.slice(WEXT_PREFIX.length);
-  const sepIdx = rest.indexOf(":");
-  if (sepIdx <= 0) return null;
-  const extName = rest.slice(0, sepIdx).trim();
-  const buttonId = rest.slice(sepIdx + 1).trim();
-  if (!extName || !buttonId) return null;
-  return { extName, buttonId, callbackData: trimmed };
-}
+export {
+  encodeWorldExtensionCallbackData,
+  parseWextCallbackData,
+  parseWorldExtensionButtonId,
+};
 
 function buildButtonScopeKey(
   platform: WorldPlatform,

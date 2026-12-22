@@ -11,8 +11,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AmspRecord } from "@prismshadow/penguin-core";
 import { evaluateExplain } from "../src/capabilities/explain.js";
 import {
+  encodeWorldExtensionCallbackData,
   extractExtensionButtonInteraction,
   parseWextCallbackData,
+  parseWorldExtensionButtonId,
 } from "../src/engine/extension-button-router.js";
 import {
   WorldLiveController,
@@ -346,6 +348,56 @@ describe("C14 wext: Callback Parser & Coexistence Guards", () => {
       expect(extractExtensionButtonInteraction(req)).toBeNull();
     }
   });
+
+  it("enforces Telegram 64-byte UTF-8 guard for wext: callbackData and transparently resolves short tokens", () => {
+    const shortEncoded = encodeWorldExtensionCallbackData("btn-ext", "confirm_item");
+    expect(shortEncoded).toBe("wext:btn-ext:confirm_item");
+    expect(Buffer.byteLength(shortEncoded, "utf8")).toBeLessThanOrEqual(64);
+    expect(parseWorldExtensionButtonId(shortEncoded)).toEqual({
+      extName: "btn-ext",
+      buttonId: "confirm_item",
+      callbackData: "wext:btn-ext:confirm_item",
+    });
+
+    const longChineseId = "切换主题:深度科技暗夜模式:2026年12月22日群聊完整归档视图";
+    const longExt = "group-digest-ultra-extended";
+    expect(Buffer.byteLength(`wext:${longExt}:${longChineseId}`, "utf8")).toBeGreaterThan(64);
+
+    const encodedLong = encodeWorldExtensionCallbackData(longExt, longChineseId);
+    expect(encodedLong.startsWith("wext:~")).toBe(true);
+    expect(Buffer.byteLength(encodedLong, "utf8")).toBeLessThanOrEqual(64);
+    // Deterministic across re-renders
+    expect(encodeWorldExtensionCallbackData(longExt, longChineseId)).toBe(encodedLong);
+    // Transparently decodes back to exact extName + buttonId
+    expect(parseWorldExtensionButtonId(encodedLong)).toEqual({
+      extName: longExt,
+      buttonId: longChineseId,
+      callbackData: encodedLong,
+    });
+    expect(parseWextCallbackData(encodedLong)).toEqual({
+      extName: longExt,
+      buttonId: longChineseId,
+      callbackData: encodedLong,
+    });
+
+    // Long ASCII payload (> 64 bytes)
+    const longAsciiId = "action:" + "a".repeat(80);
+    const encodedAscii = encodeWorldExtensionCallbackData("my-ext", longAsciiId);
+    expect(encodedAscii.startsWith("wext:~")).toBe(true);
+    expect(Buffer.byteLength(encodedAscii, "utf8")).toBeLessThanOrEqual(64);
+    expect(parseWorldExtensionButtonId(encodedAscii)).toEqual({
+      extName: "my-ext",
+      buttonId: longAsciiId,
+      callbackData: encodedAscii,
+    });
+
+    // Unknown short token returns null
+    expect(parseWorldExtensionButtonId("wext:~deadbeef00000000")).toBeNull();
+
+    // Expired short token returns null
+    const expiredToken = encodeWorldExtensionCallbackData("exp-ext", "very-long-button-id-" + "x".repeat(60), 1_000);
+    expect(parseWorldExtensionButtonId(expiredToken, 1_000 + 8 * 24 * 60 * 60 * 1_000)).toBeNull();
+  });
 });
 
 describe("C14 Live Controller E2E Button Routing & Coexistence", () => {
@@ -489,6 +541,76 @@ describe("C14 Live Controller E2E Button Routing & Coexistence", () => {
       },
     });
     expect(waskRes).toMatchObject({ outcome: "observed", reason: "question_answered" });
+  }, 20_000);
+
+  it("transparently encodes >64-byte wext: buttons on reply and routes the short token click back to onEvent", async () => {
+    const h = await createButtonHarness();
+    const mgr = h.controller.getExtensionManager();
+    const longButtonId = "导出完整周报视图:包含中文与长标识符:" + "z".repeat(40);
+    const tgScope = "telegram/tg_bot/group/-100600";
+
+    h.worldState.upsertBinding({
+      name: "b-tg-long",
+      scopeKey: tgScope,
+      sessionId: "sess_tg_long",
+      botId: "tg_bot",
+      platform: "telegram",
+      chatKind: "group",
+      chatLabel: "TG Long Btn",
+      on: "mention",
+      back: "reply",
+      enabled: true,
+    });
+
+    await mgr.saveExtensionSource({
+      name: "long-btn-ext",
+      title: "长按钮编码测试",
+      sourceCode: `export default {
+  commands: [{ name: "longbtn", description: "Emit >64-byte button" }],
+  async onCommand(_cmd, ctx) {
+    return ctx.reply("请选择操作", {
+      buttons: [{ id: ${JSON.stringify(longButtonId)}, label: "📊 导出完整周报" }],
+    });
+  },
+  async onEvent(event, ctx) {
+    if (event.kind !== "interaction" || event.subType !== "button") return { action: "next" };
+    return ctx.reply("RESOLVED_LONG_BTN:" + event.rawMeta?.buttonId);
+  },
+};`,
+    });
+
+    await h.controller.ingestFrame({
+      platform: "telegram",
+      botId: "tg_bot",
+      scopeKey: tgScope,
+      frame: {
+        message: {
+          message_id: 801,
+          chat: { id: -100600, type: "supergroup" },
+          from: { id: 77, first_name: "Alice" },
+          text: "/longbtn",
+        },
+      },
+    });
+
+    const emittedCb = h.sentOutbound.at(-1)?.req.buttons?.[0]?.[0]?.callbackData ?? "";
+    expect(emittedCb.startsWith("wext:~")).toBe(true);
+    expect(Buffer.byteLength(emittedCb, "utf8")).toBeLessThanOrEqual(64);
+
+    const clickRes = await h.controller.ingestFrame({
+      platform: "telegram",
+      botId: "tg_bot",
+      frame: {
+        callback_query: {
+          id: "tg_long_click_1",
+          data: emittedCb,
+          from: { id: 77, first_name: "Alice" },
+          message: { message_id: 802, chat: { id: -100600, type: "supergroup" } },
+        },
+      },
+    });
+    expect(clickRes).toMatchObject({ outcome: "observed", reason: "extension_button_reply" });
+    expect(clickRes.receipts?.[0]?.text).toBe(`RESOLVED_LONG_BTN:${longButtonId}`);
   }, 20_000);
 });
 

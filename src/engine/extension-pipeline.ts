@@ -20,6 +20,7 @@ import type {
   WorldSenderTrustTier,
 } from "../shared/vocabulary.js";
 import type { WorldExtensionManager } from "./extension-manager.js";
+import { encodeWorldExtensionCallbackData } from "./extension-runtime-utils.js";
 import {
   PLATFORM_LABELS,
   safeActivityPreview,
@@ -59,7 +60,7 @@ export function mapReplyButtons(
     .filter((b) => b && typeof b.id === "string" && typeof b.label === "string" && b.label.trim())
     .map((b) => ({
       label: b.label.trim(),
-      callbackData: `wext:${extName ?? "ext"}:${b.id.trim()}`,
+      callbackData: encodeWorldExtensionCallbackData(extName ?? "ext", b.id.trim()),
     }));
   return row.length > 0 ? [row] : undefined;
 }
