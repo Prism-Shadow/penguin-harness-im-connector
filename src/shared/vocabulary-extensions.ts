@@ -90,6 +90,90 @@ export interface WorldExtensionConfigField {
   max?: number;
 }
 
+const VALID_CONFIG_FIELD_TYPES = new Set<WorldExtensionConfigField["type"]>([
+  "string",
+  "number",
+  "boolean",
+  "select",
+  "string_list",
+]);
+
+function normalizeSingleConfigField(
+  key: string,
+  raw: Record<string, unknown>,
+): WorldExtensionConfigField {
+  const rawOptions = Array.isArray(raw.options)
+    ? raw.options
+    : Array.isArray(raw.enum)
+      ? raw.enum
+      : undefined;
+  const options = rawOptions
+    ? rawOptions.filter((v) => v !== null && v !== undefined).map((v) => String(v))
+    : undefined;
+  const rawType = typeof raw.type === "string" ? raw.type.trim().toLowerCase() : "";
+  let type: WorldExtensionConfigField["type"] = "string";
+  if (options && options.length > 0) {
+    type = "select";
+  } else if (VALID_CONFIG_FIELD_TYPES.has(rawType as WorldExtensionConfigField["type"])) {
+    type = rawType as WorldExtensionConfigField["type"];
+  } else if (rawType === "integer") {
+    type = "number";
+  } else if (rawType === "array") {
+    type = "string_list";
+  }
+  const label =
+    typeof raw.label === "string" && raw.label.trim()
+      ? raw.label.trim()
+      : typeof raw.title === "string" && raw.title.trim()
+        ? raw.title.trim()
+        : key;
+  const description =
+    typeof raw.description === "string" && raw.description.trim()
+      ? raw.description.trim()
+      : undefined;
+  const rawMin = typeof raw.min === "number" ? raw.min : raw.minimum;
+  const rawMax = typeof raw.max === "number" ? raw.max : raw.maximum;
+  return {
+    key,
+    label,
+    type,
+    ...(description ? { description } : {}),
+    ...(raw.default !== undefined ? { default: raw.default } : {}),
+    ...(options && options.length > 0 ? { options } : {}),
+    ...(typeof rawMin === "number" && Number.isFinite(rawMin) ? { min: rawMin } : {}),
+    ...(typeof rawMax === "number" && Number.isFinite(rawMax) ? { max: rawMax } : {}),
+  };
+}
+
+/**
+ * Normalizes `manifest.configSchema` from either World's native `WorldExtensionConfigField[]`
+ * array OR standard JSON Schema `{ type: "object", properties: { ... } }` into a uniform field list.
+ */
+export function normalizeWorldExtensionConfigSchema(
+  raw: unknown,
+): WorldExtensionConfigField[] | undefined {
+  if (Array.isArray(raw)) {
+    const out: WorldExtensionConfigField[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const obj = item as Record<string, unknown>;
+      if (typeof obj.key !== "string" || !obj.key.trim()) continue;
+      out.push(normalizeSingleConfigField(obj.key.trim(), obj));
+    }
+    return out.length > 0 ? out : undefined;
+  }
+  if (!raw || typeof raw !== "object") return undefined;
+  const props = (raw as Record<string, unknown>).properties;
+  if (!props || typeof props !== "object" || Array.isArray(props)) return undefined;
+  const out: WorldExtensionConfigField[] = [];
+  for (const [k, v] of Object.entries(props as Record<string, unknown>)) {
+    const key = k.trim();
+    if (!key || !v || typeof v !== "object" || Array.isArray(v)) continue;
+    out.push(normalizeSingleConfigField(key, v as Record<string, unknown>));
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 export interface WorldExtensionPackageFileInfo {
   relPath: string;
   size: number;

@@ -8,13 +8,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { MessagingHistory, WorldState } from "../storage/index.js";
-import type {
-  WorldExtensionDataFileInfo,
-  WorldExtensionPackageFileInfo,
-  WorldExtensionPackageKind,
-  WorldExtensionRecord,
-  WorldExtensionReplyFile,
-  WorldExtensionSessionRunResult,
+import {
+  normalizeWorldExtensionConfigSchema,
+  type WorldExtensionDataFileInfo,
+  type WorldExtensionPackageFileInfo,
+  type WorldExtensionPackageKind,
+  type WorldExtensionRecord,
+  type WorldExtensionReplyFile,
+  type WorldExtensionSessionRunResult,
 } from "../shared/vocabulary.js";
 import type { ExtensionHostCallbacks } from "./extension-host.js";
 import { atomicWriteScriptFile } from "./filter-source.js";
@@ -451,10 +452,10 @@ export function resolveMergedConfig(
   scopeKey?: string,
 ): Record<string, unknown> {
   const merged: Record<string, unknown> = {};
-  const schema = ext.manifest?.configSchema;
-  if (Array.isArray(schema)) {
+  const schema = normalizeWorldExtensionConfigSchema(ext.manifest?.configSchema);
+  if (schema) {
     for (const field of schema) {
-      if (field && typeof field.key === "string" && field.default !== undefined) {
+      if (field.default !== undefined) {
         merged[field.key] = field.default;
       }
     }

@@ -387,6 +387,95 @@ describe("C8 Level 2 Directory Extension Packages & Zero-Jargon Flat ctx", () =>
     expect(h.worldState.listExtensionConfigs("cfg-ext")).toEqual([]);
   });
 
+  it("normalizes standard JSON Schema manifest.configSchema into WorldExtensionConfigField[] for UI & ctx.config", async () => {
+    const h = await createC8Harness();
+    const mgr = h.controller.getExtensionManager();
+
+    const saved = await mgr.saveDirectoryPackage({
+      name: "json-schema-cfg",
+      manifest: {
+        name: "json-schema-cfg",
+        title: "JSON Schema Config Ext",
+        configSchema: {
+          type: "object",
+          properties: {
+            maxNotes: {
+              type: "integer",
+              title: "最大记录数",
+              description: "单次汇总最多展示的条目数",
+              default: 5,
+              minimum: 1,
+              maximum: 50,
+            },
+            mode: {
+              type: "string",
+              title: "输出模式",
+              enum: ["brief", "full"],
+              default: "brief",
+            },
+            tags: {
+              type: "array",
+              title: "默认标签",
+              default: ["standup"],
+            },
+          },
+        },
+        commands: [{ name: "jscfg", description: "Read normalized JSON Schema defaults" }],
+      },
+      entrySource: `
+        export default {
+          async onCommand(_cmd, ctx) {
+            const cfg = await ctx.config.get();
+            return ctx.reply(JSON.stringify(cfg));
+          }
+        };
+      `,
+    });
+
+    expect(saved.extension.manifest.configSchema).toEqual([
+      {
+        key: "maxNotes",
+        label: "最大记录数",
+        type: "number",
+        description: "单次汇总最多展示的条目数",
+        default: 5,
+        min: 1,
+        max: 50,
+      },
+      {
+        key: "mode",
+        label: "输出模式",
+        type: "select",
+        default: "brief",
+        options: ["brief", "full"],
+      },
+      {
+        key: "tags",
+        label: "默认标签",
+        type: "string_list",
+        default: ["standup"],
+      },
+    ]);
+
+    const scopeKey = "telegram/bot1/group/-100J";
+    expect(mgr.getExtensionConfig("json-schema-cfg", scopeKey)).toEqual({
+      maxNotes: 5,
+      mode: "brief",
+      tags: ["standup"],
+    });
+
+    const res = await h.controller.ingestFrame({
+      platform: "telegram",
+      scopeKey,
+      frame: { eventId: "jscfg_1", chatId: "-100J", chatKind: "group", senderId: "u1", text: "/jscfg" },
+    });
+    expect(JSON.parse(res.receipts?.[0]?.text ?? "{}")).toEqual({
+      maxNotes: 5,
+      mode: "brief",
+      tags: ["standup"],
+    });
+  });
+
   it("supports ctx.files write/read/list/url, blocks ../ traversal, and enforces dryRun zero side-effects", async () => {
     const h = await createC8Harness();
     const mgr = h.controller.getExtensionManager();

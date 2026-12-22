@@ -9,17 +9,17 @@
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { parseJsonObject } from "./world-db.js";
-import type {
-  WorldExtensionConfigField,
-  WorldExtensionKvEntry,
-  WorldExtensionManifest,
-  WorldExtensionMode,
-  WorldExtensionPackageKind,
-  WorldExtensionRecord,
-  WorldExtensionRevisionRecord,
-  WorldExtensionRevisionSource,
-  WorldExtensionRevisionStatus,
-  WorldExtensionStatus,
+import {
+  normalizeWorldExtensionConfigSchema,
+  type WorldExtensionKvEntry,
+  type WorldExtensionManifest,
+  type WorldExtensionMode,
+  type WorldExtensionPackageKind,
+  type WorldExtensionRecord,
+  type WorldExtensionRevisionRecord,
+  type WorldExtensionRevisionSource,
+  type WorldExtensionRevisionStatus,
+  type WorldExtensionStatus,
 } from "../shared/vocabulary.js";
 
 export interface WorldExtensionConfigRecord {
@@ -100,9 +100,7 @@ function parseManifest(raw: unknown, fallbackName: string, fallbackTitle: string
   const entry = typeof obj.entry === "string" && obj.entry.trim() ? obj.entry.trim() : undefined;
   const packageKind: WorldExtensionPackageKind | undefined =
     obj.packageKind === "directory" || obj.packageKind === "single_file" ? obj.packageKind : undefined;
-  const configSchema = Array.isArray(obj.configSchema)
-    ? (obj.configSchema as WorldExtensionConfigField[])
-    : undefined;
+  const configSchema = normalizeWorldExtensionConfigSchema(obj.configSchema);
   return {
     name: typeof obj.name === "string" && obj.name.trim() ? obj.name : fallbackName,
     title: typeof obj.title === "string" && obj.title.trim() ? obj.title : fallbackTitle,

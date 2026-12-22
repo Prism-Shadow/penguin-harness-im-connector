@@ -198,7 +198,7 @@ Think of every World extension as a clean 4-stage pipeline:
 
 - **Level 1 Single-File (`action="save"`, `<name>.mjs`)**: Use for small, self-contained automations (< ~120 lines)—a single `/签到` command, keyword auto-reply, member-join welcome, or fail-closed `onBeforeSend` redaction.
 - **Level 2 Layered Package (`action="save_package"`, `<name>/`)**: Use for structured workflows, multi-step reports, configurable group bots, or AI-assisted analyzers:
-  - `manifest.json`: metadata, `commands`, `schedules`, and `configSchema` (`string | number | boolean | select | string_list`, auto-rendered as a per-scope settings form).
+  - `manifest.json`: metadata, `commands`, `schedules`, and `configSchema` (preferred array format `[{ key, label, type: "string"|"number"|"boolean"|"select"|"string_list", default, options?, min?, max? }]`; standard JSON Schema `{ type: "object", properties: { ... } }` is also automatically normalized and rendered in the UI `配置` tab).
   - `index.mjs`: thin orchestration entry—supports both classic `export default { ... }` and **`pi`-style `export default function setup(api)`** (`api.command(spec, fn)`, `api.on("event" | "beforeAgent" | "beforeSend" | "afterSend" | "schedule", fn)`, `api.schedule(spec, fn)`).
   - `lib/*.mjs`: pure-JS parsers, counters, and formatters (0 Token).
   - `SKILL.md`: domain prompt automatically injected by `ctx.session.run(...)`.

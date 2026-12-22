@@ -152,24 +152,55 @@ function sanitizeSchedules(raw) {
   return out.length > 0 ? out : undefined;
 }
 
+function sanitizeSingleConfigField(key, field, validTypes) {
+  const rawOpts = Array.isArray(field.options)
+    ? field.options
+    : Array.isArray(field.enum)
+      ? field.enum
+      : undefined;
+  const options = rawOpts
+    ? rawOpts.filter((o) => o !== null && o !== undefined).map((o) => String(o))
+    : undefined;
+  const rawType = typeof field.type === "string" ? field.type.trim().toLowerCase() : "";
+  let type = "string";
+  if (options && options.length > 0) type = "select";
+  else if (validTypes.has(rawType)) type = rawType;
+  else if (rawType === "integer") type = "number";
+  else if (rawType === "array") type = "string_list";
+  const label =
+    typeof field.label === "string" && field.label.trim()
+      ? field.label.trim()
+      : typeof field.title === "string" && field.title.trim()
+        ? field.title.trim()
+        : key;
+  const entry = { key, label, type };
+  if (typeof field.description === "string" && field.description.trim()) entry.description = field.description.trim();
+  if (field.default !== undefined) entry.default = field.default;
+  if (options && options.length > 0) entry.options = options;
+  const minVal = typeof field.min === "number" ? field.min : field.minimum;
+  const maxVal = typeof field.max === "number" ? field.max : field.maximum;
+  if (typeof minVal === "number" && Number.isFinite(minVal)) entry.min = minVal;
+  if (typeof maxVal === "number" && Number.isFinite(maxVal)) entry.max = maxVal;
+  return entry;
+}
+
 function sanitizeConfigSchema(raw) {
-  if (!Array.isArray(raw)) return undefined;
   const validTypes = new Set(["string", "number", "boolean", "select", "string_list"]);
   const out = [];
-  for (const field of raw) {
-    if (!field || typeof field !== "object" || typeof field.key !== "string" || !field.key.trim()) continue;
-    const type = validTypes.has(field.type) ? field.type : "string";
-    const entry = {
-      key: field.key.trim(),
-      label: typeof field.label === "string" && field.label.trim() ? field.label.trim() : field.key.trim(),
-      type,
-    };
-    if (typeof field.description === "string" && field.description.trim()) entry.description = field.description.trim();
-    if (field.default !== undefined) entry.default = field.default;
-    if (Array.isArray(field.options)) entry.options = field.options.filter((o) => typeof o === "string");
-    if (typeof field.min === "number" && Number.isFinite(field.min)) entry.min = field.min;
-    if (typeof field.max === "number" && Number.isFinite(field.max)) entry.max = field.max;
-    out.push(entry);
+  if (Array.isArray(raw)) {
+    for (const field of raw) {
+      if (!field || typeof field !== "object" || typeof field.key !== "string" || !field.key.trim()) continue;
+      out.push(sanitizeSingleConfigField(field.key.trim(), field, validTypes));
+    }
+    return out.length > 0 ? out : undefined;
+  }
+  if (!raw || typeof raw !== "object") return undefined;
+  const props = raw.properties;
+  if (!props || typeof props !== "object" || Array.isArray(props)) return undefined;
+  for (const [k, v] of Object.entries(props)) {
+    const key = String(k || "").trim();
+    if (!key || !v || typeof v !== "object" || Array.isArray(v)) continue;
+    out.push(sanitizeSingleConfigField(key, v, validTypes));
   }
   return out.length > 0 ? out : undefined;
 }
