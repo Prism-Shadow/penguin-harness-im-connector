@@ -20,11 +20,17 @@ import type {
   WorldBindingRecord,
   WorldChatKind,
   WorldEvent,
+  WorldOutboundButton,
   WorldOutboxReceipt,
   WorldPlatform,
 } from "../shared/vocabulary.js";
 import type { WorldExtensionManager } from "./extension-manager.js";
-import { matchesExtensionScope } from "./extension-governance.js";
+import { buildRuntimeLogEntry, matchesExtensionScope } from "./extension-governance.js";
+import {
+  ackExtensionButtonOnPlatform,
+  tryUpdateOriginButtonMessage,
+  type ExtensionButtonTargetMeta,
+} from "./extension-interactive-helpers.js";
 import { mapReplyButtons } from "./extension-pipeline.js";
 import {
   asNonEmptyString,
@@ -58,6 +64,8 @@ export interface ParsedExtensionButtonInteraction {
   senderLabel?: string;
   targetMessageId?: string;
   callbackQueryId?: string;
+  interactionToken?: string;
+  applicationId?: string;
   timestampMs: number;
 }
 
@@ -69,6 +77,17 @@ export interface ExtensionButtonRouterHost {
   isTrustedController: (platform: WorldPlatform, botId: string, senderId?: string) => boolean;
   recordActivity: (input: ActivityRecordInput) => WorldActivityEntry;
   deliverOutbound: (args: DeliverOutboundArgs) => Promise<WorldOutboxReceipt>;
+  ackButtonInteraction?: (
+    parsed: ExtensionButtonTargetMeta,
+    opts?: { text?: string },
+  ) => Promise<void> | void;
+  updateOriginMessage?: (input: {
+    parsed: ExtensionButtonTargetMeta;
+    botId: string;
+    text: string;
+    markdown?: boolean;
+    buttons?: WorldOutboundButton[][];
+  }) => Promise<{ ok: boolean; messageId?: string; reason?: string }>;
   isDuplicateEvent?: (scopeKey: string, eventId: string) => boolean;
   rememberEvent?: (scopeKey: string, eventId: string) => void;
   bumpInbound?: (nowMs: number) => void;
@@ -160,6 +179,9 @@ function parseDirectExtensionButton(
     senderId,
     senderLabel: firstString(frame.senderLabel, frame.sender, senderId),
     targetMessageId: firstString(asStringId(frame.targetMessageId), asStringId(frame.messageId)),
+    callbackQueryId: asStringId(frame.callbackQueryId),
+    interactionToken: firstString(asNonEmptyString(frame.interactionToken), asNonEmptyString(frame.token)),
+    applicationId: firstString(asStringId(frame.applicationId), asStringId(frame.application_id)),
     timestampMs,
   });
 }
@@ -249,6 +271,8 @@ function parseDiscordExtensionButton(
     senderId,
     senderLabel: firstString(actor.global_name, actor.username, senderId),
     targetMessageId: asStringId(msg.id),
+    interactionToken: firstString(asNonEmptyString(d.token), asNonEmptyString(frame.interactionToken)),
+    applicationId: firstString(asStringId(d.application_id), asStringId(frame.applicationId)),
     timestampMs: nowMs,
   });
 }
@@ -315,6 +339,7 @@ function parseFeishuExtensionButton(
     senderId,
     senderLabel: firstString(operator.name, operator.open_id, operator.user_id, senderId),
     targetMessageId,
+    interactionToken: asNonEmptyString(event.token),
     timestampMs: nowMs,
   });
 }
@@ -375,32 +400,19 @@ function buildButtonDeliveryBinding(
   };
 }
 
-function ackTelegramButtonCallback(
+function ackButtonCallback(
   host: ExtensionButtonRouterHost,
   parsed: ParsedExtensionButtonInteraction,
   botId: string,
   text?: string,
 ): void {
-  if (
-    parsed.platform !== "telegram" ||
-    !parsed.callbackQueryId ||
-    !host.transportSupervisor?.getTransport("telegram", botId)
-  ) {
-    return;
-  }
-  void host.transportSupervisor
-    .callAction("telegram", botId, {
-      scopeKey: parsed.scopeKey,
-      chatId: parsed.chatId,
-      chatKind: parsed.chatKind,
-      ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
-      action: "telegram.callback.answer",
-      args: {
-        callbackQueryId: parsed.callbackQueryId,
-        ...(text ? { text } : {}),
-      },
-    })
-    .catch(() => {});
+  ackExtensionButtonOnPlatform({
+    ...(host.transportSupervisor ? { transportSupervisor: host.transportSupervisor } : {}),
+    ...(host.ackButtonInteraction ? { ackButtonInteraction: host.ackButtonInteraction } : {}),
+    parsed,
+    botId,
+    ...(text ? { text } : {}),
+  });
 }
 
 function resolveTargetButtonExtension(
@@ -438,7 +450,7 @@ function resolveTargetButtonExtension(
       scopeKey,
       summary: `扩展按钮「${parsed.extName}:${parsed.buttonId}」目标扩展不可用或未声明 onEvent`,
     });
-    ackTelegramButtonCallback(host, parsed, parsed.botId, "该按钮对应的扩展暂不可用");
+    ackButtonCallback(host, parsed, parsed.botId, "该按钮对应的扩展暂不可用");
     return {
       early: { outcome: "ignored", reason: "extension_button_target_unavailable", scopeKey, eventId: parsed.interactionId },
     };
@@ -452,7 +464,7 @@ function resolveTargetButtonExtension(
       scopeKey,
       summary: `扩展「${ext.name}」作用域（${ext.scopeKey}）不匹配按钮来源空间`,
     });
-    ackTelegramButtonCallback(host, parsed, parsed.botId, "当前空间未启用该扩展");
+    ackButtonCallback(host, parsed, parsed.botId, "当前空间未启用该扩展");
     return {
       early: { outcome: "ignored", reason: "extension_button_scope_mismatch", scopeKey, eventId: parsed.interactionId },
     };
@@ -479,18 +491,65 @@ async function deliverExtensionButtonDecision(
     const deliveryBinding = buildButtonDeliveryBinding(parsed, botId, nowMs, primary);
     const attachments = decision.files?.length ? manager.resolveReplyAttachments(extName, decision.files) : undefined;
     const buttons = mapReplyButtons(extName, decision.buttons);
+    const markdown = decision.markdown ?? deliveryBinding.markdown;
+
+    if (decision.updateOrigin === true && parsed.targetMessageId && (!attachments || attachments.length === 0)) {
+      const updated = await tryUpdateOriginButtonMessage({
+        ...(host.transportSupervisor ? { transportSupervisor: host.transportSupervisor } : {}),
+        ...(host.updateOriginMessage ? { updateOriginMessage: host.updateOriginMessage } : {}),
+        parsed,
+        botId,
+        text: decision.text,
+        markdown,
+        ...(buttons ? { buttons } : {}),
+      });
+      if (updated.ok) {
+        const editReceipt: WorldOutboxReceipt = {
+          id: `out_edit_${randomUUID().slice(0, 10)}`,
+          scopeKey,
+          platform: parsed.platform,
+          botId,
+          chatId: parsed.chatId,
+          ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
+          sessionId: deliveryBinding.sessionId,
+          text: decision.text,
+          markdown,
+          deliveredAt: new Date(host.now()).toISOString(),
+          remoteMessageId: updated.messageId ?? parsed.targetMessageId,
+          transportDelivered: true,
+        };
+        host.recordActivity({
+          kind: "extension",
+          status: "ok",
+          platform: parsed.platform,
+          scopeKey,
+          chatLabel: deliveryBinding.chatLabel,
+          ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+          summary: `扩展「${extName}」已原地更新按钮消息（零 Token）`,
+          ...(safeActivityPreview(decision.text) ? { detail: safeActivityPreview(decision.text) } : {}),
+        });
+        return {
+          outcome: "observed",
+          reason: "extension_button_updated",
+          scopeKey,
+          eventId: parsed.interactionId,
+          ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+          receipts: [editReceipt],
+        };
+      }
+    }
+
     const receipt = await host.deliverOutbound({
       binding: deliveryBinding,
       chatId: parsed.chatId,
       ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
       ...(decision.replyToOrigin === true && parsed.targetMessageId ? { replyToMessageId: parsed.targetMessageId } : {}),
       text: decision.text,
-      markdown: decision.markdown ?? deliveryBinding.markdown,
+      markdown,
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
       ...(buttons ? { buttons } : {}),
       activitySummary: `扩展「${extName}」响应按钮点击（零 Token）`,
     });
-    ackTelegramButtonCallback(host, parsed, botId);
     host.recordActivity({
       kind: "extension",
       status: "ok",
@@ -511,7 +570,6 @@ async function deliverExtensionButtonDecision(
     };
   }
 
-  ackTelegramButtonCallback(host, parsed, botId);
   host.recordActivity({
     kind: "extension",
     status: "info",
@@ -557,6 +615,9 @@ export async function runExtensionButtonInteraction(
   const botId = primary?.botId ?? parsed.botId;
   const isTrusted = parsed.senderId ? host.isTrustedController(parsed.platform, botId, parsed.senderId) : false;
 
+  // Immediate best-effort non-blocking platform ACK so buttons never spin or time out.
+  ackButtonCallback(host, parsed, botId);
+
   const event: WorldEvent = {
     kind: "interaction",
     subType: "button",
@@ -584,6 +645,7 @@ export async function runExtensionButtonInteraction(
   };
 
   let invokeRes;
+  const invokeStartedAt = Date.now();
   try {
     invokeRes = await manager.getHost().invoke({
       name: ext.name,
@@ -593,8 +655,34 @@ export async function runExtensionButtonInteraction(
       scopeKey,
       filePath: ext.filePath,
     });
+    host.worldState.appendExtensionLog(
+      buildRuntimeLogEntry({
+        extName: ext.name,
+        hook: "onEvent",
+        scopeKey,
+        nowMs: host.now(),
+        durationMs: invokeRes.durationMs,
+        sessionRuns: invokeRes.sessionRuns ?? 0,
+        decision: invokeRes.decision,
+        ...(invokeRes.repliedText !== undefined ? { repliedText: invokeRes.repliedText } : {}),
+        ...(invokeRes.handoffPrompt !== undefined ? { handoffPrompt: invokeRes.handoffPrompt } : {}),
+        logs: invokeRes.logs,
+      }),
+    );
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
+    const errSessions = (err as { sessionRuns?: number } | null)?.sessionRuns ?? 0;
+    host.worldState.appendExtensionLog(
+      buildRuntimeLogEntry({
+        extName: ext.name,
+        hook: "onEvent",
+        scopeKey,
+        nowMs: host.now(),
+        durationMs: Math.max(0, Date.now() - invokeStartedAt),
+        sessionRuns: errSessions,
+        error: errMsg,
+      }),
+    );
     host.recordActivity({
       kind: "extension",
       status: "warning",
@@ -605,7 +693,6 @@ export async function runExtensionButtonInteraction(
       summary: `扩展「${ext.name}」处理按钮点击（${parsed.buttonId}）异常`,
       detail: errMsg.slice(0, 240),
     });
-    ackTelegramButtonCallback(host, parsed, botId, "按钮处理失败");
     return { outcome: "ignored", reason: "extension_button_error", scopeKey, eventId: parsed.interactionId };
   }
 

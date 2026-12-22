@@ -52,6 +52,7 @@ import {
   WorldExtensionHost,
   type ExtensionInvokeResult,
 } from "./extension-host.js";
+import type { RemotePlatformAttachmentDownloader } from "./extension-interactive-helpers.js";
 import {
   buildExtensionHostCallbacks,
   collectExtensionScopes,
@@ -116,7 +117,10 @@ export interface WorldExtensionManagerDeps {
     skillText?: string;
     isolate?: boolean;
     timeoutMs?: number;
+    json?: boolean;
+    messageId?: string;
   }) => Promise<WorldExtensionSessionRunResult>;
+  downloadPlatformAttachment?: RemotePlatformAttachmentDownloader;
   isTrustedController?: (platform: WorldPlatform, botId: string, senderId?: string) => boolean;
   invokeTimeoutMs?: number;
   circuitBreakerThreshold?: number;
@@ -230,6 +234,7 @@ export class WorldExtensionManager {
         ...(deps.callAction ? { callAction: deps.callAction } : {}),
         ...(deps.askUser ? { askUser: deps.askUser } : {}),
         ...(deps.runSessionTask ? { runSessionTask: deps.runSessionTask } : {}),
+        ...(deps.downloadPlatformAttachment ? { downloadPlatformAttachment: deps.downloadPlatformAttachment } : {}),
         onScheduleTick: async (extName, scheduleId, scopeKey, meta) => {
           await this.handleScheduleTick(extName, scheduleId, scopeKey, meta);
         },

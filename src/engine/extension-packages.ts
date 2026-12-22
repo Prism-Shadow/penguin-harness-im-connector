@@ -21,6 +21,10 @@ import {
 } from "../shared/vocabulary.js";
 import type { ExtensionHostCallbacks } from "./extension-host.js";
 import { enforceExtensionDataDirQuota } from "./extension-governance.js";
+import {
+  downloadExtensionAttachment,
+  type RemotePlatformAttachmentDownloader,
+} from "./extension-interactive-helpers.js";
 import { atomicWriteScriptFile } from "./filter-source.js";
 import { resolveSafeExtensionPath, validateExtensionSyntax } from "./extension-storage.js";
 import { sanitizePlatformHistoryNoise } from "./proactive-ops.js";
@@ -680,7 +684,10 @@ export interface HostCallbackWiringInput {
     skillText?: string;
     isolate?: boolean;
     timeoutMs?: number;
+    json?: boolean;
+    messageId?: string;
   }) => Promise<WorldExtensionSessionRunResult>;
+  downloadPlatformAttachment?: RemotePlatformAttachmentDownloader;
   onScheduleTick: (
     extName: string,
     scheduleId: string,
@@ -775,11 +782,16 @@ export function buildExtensionHostCallbacks(input: HostCallbackWiringInput): Ext
       input.askUser ? await input.askUser(scopeKey, question, options) : { ok: false, reason: "ask_unavailable" },
     sessionRun: async (extName, scopeKey, params) => {
       const prompt = String(params.prompt ?? "");
-      if (params.dryRun === true) return { ok: true, text: `[dryRun preview] ${prompt.slice(0, 120)}` };
+      if (params.dryRun === true) {
+        return params.json === true
+          ? { ok: true, text: "{}", data: {} }
+          : { ok: true, text: `[dryRun preview] ${prompt.slice(0, 120)}` };
+      }
       if (!input.runSessionTask) return { ok: false, text: "", error: "session_runner_unavailable" };
       const ext = input.worldState.findExtension(extName);
       const skillRel = typeof params.skill === "string" ? params.skill : undefined;
       const skillText = params.skill === false ? undefined : (readPackageSkill(ext?.packageDir, skillRel) ?? undefined);
+      const messageId = typeof params.messageId === "string" && params.messageId.trim() ? params.messageId.trim() : undefined;
       return await input.runSessionTask({
         extName,
         scopeKey,
@@ -787,8 +799,18 @@ export function buildExtensionHostCallbacks(input: HostCallbackWiringInput): Ext
         ...(skillText ? { skillText } : {}),
         isolate: params.isolate !== false,
         ...(typeof params.timeoutMs === "number" ? { timeoutMs: params.timeoutMs } : {}),
+        ...(params.json === true ? { json: true } : {}),
+        ...(messageId ? { messageId } : {}),
       });
     },
+    downloadAttachment: async (extName, scopeKey, attachment) =>
+      await downloadExtensionAttachment({
+        extensionsDir: input.getExtensionsDir(),
+        extName,
+        scopeKey,
+        attachment,
+        ...(input.downloadPlatformAttachment ? { downloadRemote: input.downloadPlatformAttachment } : {}),
+      }),
     onLog: (extName, level, message) => {
       input.log(`[world:ext:${extName ?? "worker"}:${level}] ${message}`);
     },

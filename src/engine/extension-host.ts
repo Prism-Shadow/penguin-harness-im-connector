@@ -91,6 +91,7 @@ export interface ExtensionHostCallbacks {
   action?: (extName: string, scopeKey: string, action: string, args?: Record<string, unknown>) => Promise<unknown> | unknown;
   ask?: (extName: string, scopeKey: string, question: string, options: unknown[]) => Promise<unknown> | unknown;
   sessionRun?: (extName: string, scopeKey: string, opts: Record<string, unknown>) => Promise<unknown> | unknown;
+  downloadAttachment?: (extName: string, scopeKey: string, attachment: Record<string, unknown>) => Promise<unknown> | unknown;
   onLog?: (extName: string | undefined, level: string, message: string) => void;
   onScheduleTick?: (
     extName: string,
@@ -534,6 +535,11 @@ export class WorldExtensionHost {
           if (pending) pending.sessionRuns += 1;
         }
         return reply(true, await this.runPausedRpc(callId, () => cb.sessionRun!(extName, scopeKey, params)));
+      }
+      if (method === "downloadAttachment") {
+        if (!cb.downloadAttachment) return reply(true, { ok: false, error: "attachment_download_unavailable" });
+        const att = params.attachment && typeof params.attachment === "object" ? (params.attachment as Record<string, unknown>) : {};
+        return reply(true, await this.runPausedRpc(callId, () => cb.downloadAttachment!(extName, scopeKey, att)));
       }
       if (method === "waitNextMessage") {
         const senderId = typeof params.senderId === "string" && params.senderId.trim() ? params.senderId.trim() : "*";

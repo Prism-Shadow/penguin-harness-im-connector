@@ -25,6 +25,7 @@ export const EXTENSION_WORKER_CTX_PART = `function buildReplyDecision(textOrOpts
     text,
     ...(typeof opts.markdown === "boolean" ? { markdown: opts.markdown } : {}),
     ...(typeof opts.replyToOrigin === "boolean" ? { replyToOrigin: opts.replyToOrigin } : {}),
+    ...(typeof opts.updateOrigin === "boolean" ? { updateOrigin: opts.updateOrigin } : {}),
     ...(typeof opts.reason === "string" && opts.reason ? { reason: opts.reason } : {}),
     ...(Array.isArray(opts.files) && opts.files.length > 0 ? { files: opts.files } : {}),
     ...(Array.isArray(opts.buttons) && opts.buttons.length > 0 ? { buttons: opts.buttons } : {}),
@@ -77,6 +78,35 @@ function encodeDataFileUrl(extName, relPath) {
   const norm = String(relPath || "").replace(/\\\\/g, "/").replace(/^\\/+/, "");
   const encoded = norm.split("/").filter(Boolean).map(encodeURIComponent).join("/");
   return "/api/world/extensions/" + encodeURIComponent(extName) + "/files/" + encoded;
+}
+
+function extractJsonFromText(raw) {
+  if (typeof raw !== "string") return { ok: false, error: "invalid_json_output" };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: false, error: "invalid_json_output" };
+  const candidates = [];
+  const fenceRe = /\\x60\\x60\\x60(?:json)?\\s*([\\s\\S]*?)\\x60\\x60\\x60/gi;
+  let m = fenceRe.exec(trimmed);
+  while (m) {
+    if (m[1] && m[1].trim()) candidates.push(m[1].trim());
+    m = fenceRe.exec(trimmed);
+  }
+  candidates.push(trimmed);
+  const slices = [];
+  const objStart = trimmed.indexOf("{");
+  const objEnd = trimmed.lastIndexOf("}");
+  if (objStart >= 0 && objEnd > objStart) slices.push({ pos: objStart, text: trimmed.slice(objStart, objEnd + 1) });
+  const arrStart = trimmed.indexOf("[");
+  const arrEnd = trimmed.lastIndexOf("]");
+  if (arrStart >= 0 && arrEnd > arrStart) slices.push({ pos: arrStart, text: trimmed.slice(arrStart, arrEnd + 1) });
+  slices.sort((a, b) => a.pos - b.pos);
+  for (const s of slices) candidates.push(s.text);
+  for (const cand of candidates) {
+    try {
+      return { ok: true, data: JSON.parse(cand) };
+    } catch {}
+  }
+  return { ok: false, error: "invalid_json_output" };
 }
 
 function createDryRunState() {
@@ -246,10 +276,22 @@ function buildContext(opts) {
       const normalized =
         typeof runOpts === "string" ? { prompt: runOpts } : (runOpts && typeof runOpts === "object" ? runOpts : {});
       const prompt = typeof normalized.prompt === "string" ? normalized.prompt : String(normalized.prompt ?? "");
+      const wantJson = normalized.json === true;
+      const originMessageId =
+        (typeof normalized.messageId === "string" && normalized.messageId) ||
+        (event && (event.targetMessageId || event.eventId)) ||
+        (payload && (payload.targetMessageId || payload.eventId)) ||
+        undefined;
       if (dryRun) {
         if (mockSessionText !== undefined) {
           logs.push("[dryRun:session.run:mock] " + prompt.slice(0, 120));
-          return { ok: true, dryRun: true, text: String(mockSessionText) };
+          const text = String(mockSessionText);
+          if (wantJson) {
+            const parsed = extractJsonFromText(text);
+            if (!parsed.ok) return { ok: false, dryRun: true, text, error: parsed.error };
+            return { ok: true, dryRun: true, text, data: parsed.data };
+          }
+          return { ok: true, dryRun: true, text };
         }
         logs.push("[dryRun:session.run] " + prompt.slice(0, 120));
         const res = await callHost(
@@ -261,11 +303,13 @@ function buildContext(opts) {
             ...(normalized.skill !== undefined ? { skill: normalized.skill } : {}),
             ...(normalized.isolate !== undefined ? { isolate: normalized.isolate } : {}),
             ...(normalized.timeoutMs !== undefined ? { timeoutMs: normalized.timeoutMs } : {}),
+            ...(wantJson ? { json: true } : {}),
             dryRun: true,
           },
           callId,
         ).catch(() => null);
         if (res && res.ok) return res;
+        if (wantJson) return { ok: true, dryRun: true, text: "{}", data: {} };
         return { ok: true, dryRun: true, text: "[dryRun:session.run] " + prompt.slice(0, 120) };
       }
       return await callHost(
@@ -277,6 +321,8 @@ function buildContext(opts) {
           ...(normalized.skill !== undefined ? { skill: normalized.skill } : {}),
           ...(normalized.isolate !== undefined ? { isolate: normalized.isolate } : {}),
           ...(normalized.timeoutMs !== undefined ? { timeoutMs: normalized.timeoutMs } : {}),
+          ...(wantJson ? { json: true } : {}),
+          ...(originMessageId ? { messageId: String(originMessageId) } : {}),
         },
         callId,
       );
@@ -364,6 +410,38 @@ function buildContext(opts) {
         return { ok: true, dryRun: true, scopeKey: targetScope, question };
       }
       return await callHost("ask", { extName, scopeKey: targetScope, question, options }, callId);
+    },
+    async downloadAttachment(att) {
+      const attObj = att && typeof att === "object" ? att : {};
+      if (dryRun) {
+        const mockAtt =
+          (event && event.rawMeta && event.rawMeta.__mockAttachment) ||
+          (payload && payload.rawMeta && payload.rawMeta.__mockAttachment) ||
+          null;
+        const localPath =
+          (typeof attObj.localPath === "string" && attObj.localPath) ||
+          (mockAtt && typeof mockAtt.localPath === "string" && mockAtt.localPath) ||
+          "/tmp/dryrun-attachment.bin";
+        const fileName =
+          (typeof attObj.fileName === "string" && attObj.fileName) ||
+          (mockAtt && typeof mockAtt.fileName === "string" && mockAtt.fileName) ||
+          "dryrun-attachment.bin";
+        const mimeType =
+          (typeof attObj.mimeType === "string" && attObj.mimeType) ||
+          (mockAtt && typeof mockAtt.mimeType === "string" && mockAtt.mimeType) ||
+          "application/octet-stream";
+        const size =
+          typeof attObj.sizeBytes === "number" && Number.isFinite(attObj.sizeBytes)
+            ? attObj.sizeBytes
+            : typeof attObj.size === "number" && Number.isFinite(attObj.size)
+              ? attObj.size
+              : mockAtt && typeof mockAtt.content === "string"
+                ? Buffer.byteLength(mockAtt.content, "utf8")
+                : 0;
+        logs.push("[dryRun:downloadAttachment] " + fileName);
+        return { ok: true, dryRun: true, localPath, fileName, mimeType, size };
+      }
+      return await callHost("downloadAttachment", { extName, scopeKey, attachment: attObj }, callId);
     },
     async waitNextMessage(waitOpts) {
       if (dryRun) {

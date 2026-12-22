@@ -40,6 +40,10 @@ import {
   runExtensionPreGate,
   runNonMessageExtensionEvent,
 } from "./extension-pipeline.js";
+import {
+  abortExtensionRunsForScope,
+  tryStopExtensionRunsForTextCommand,
+} from "./extension-interactive-helpers.js";
 import { normalizeNonMessageFrame } from "./frame-normalizers.js";
 import type { DeferredScopeBuffer } from "./hook-filters.js";
 import {
@@ -438,7 +442,9 @@ async function tryHandleFastPathCallbacks(
   }
   const stopCb = extractStopCallback(req);
   if (stopCb) {
-    return await handleStopCallbackFrame(host.getImCommandsPort(), req, stopCb, nowMs);
+    const res = await handleStopCallbackFrame(host.getImCommandsPort(), req, stopCb, nowMs);
+    if (res.outcome !== "denied") await abortExtensionRunsForScope(res.scopeKey);
+    return res;
   }
   const questionCb = extractQuestionCallback(req);
   if (questionCb) {
@@ -458,7 +464,9 @@ async function tryHandleFastPathCallbacks(
       slashCmd.commandName === "sessions" ||
       slashCmd.commandName === "relay")
   ) {
-    return await handleDiscordSlashCommand(host.getImCommandsPort(), slashCmd, req, nowMs);
+    const res = await handleDiscordSlashCommand(host.getImCommandsPort(), slashCmd, req, nowMs);
+    if (slashCmd.commandName === "stop" && res.outcome !== "denied") await abortExtensionRunsForScope(res.scopeKey);
+    return res;
   }
   return null;
 }
@@ -555,6 +563,9 @@ async function handleBindingControlFastPaths(
 
   const textApprovalRes = await handleTextApprovalCommand({ host: imPort, trimmedText, scopeKey, activePrimary, normalized, req });
   if (textApprovalRes) return textApprovalRes;
+
+  const extStopRes = await tryStopExtensionRunsForTextCommand(host, { trimmedText, scopeKey, activePrimary, normalized });
+  if (extStopRes) return extStopRes;
 
   const unifiedCmdRes = await handleUnifiedControlCommand({ host: imPort, trimmedText, scopeKey, activePrimary, normalized });
   if (unifiedCmdRes) return unifiedCmdRes;

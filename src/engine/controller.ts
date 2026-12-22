@@ -18,7 +18,7 @@ import { manageScopeBinding, splitScopeToIndependentSession } from "./binding-ma
 import { buildAccountSettingsPort, buildApprovalsPort, buildAuthVaultHost, buildAutoSessionPort, buildDeliveryPort, buildImCommandsPort, buildLifecycleHost, buildProactiveOpsPort, buildQuestionsPort, buildTransportStatusPort, buildTurnDispatcherPort, buildWorkersHost, type ControllerPortsSource } from "./controller-ports.js";
 import { WorldExtensionManager } from "./extension-manager.js";
 import { buildExtWriteApprovalInput, type WorldRequestExtensionWriteApprovalInput } from "./extension-pipeline.js";
-import { buildExtensionManagerDeps } from "./extension-runtime-wiring.js";
+import { abortScopeTurnWithExtensions, buildExtensionManagerDeps } from "./extension-runtime-wiring.js";
 import { captureScriptSnapshotForRule, dispatchCircuitBreakerAlert, FilterCircuitBreakerTracker, FilterSourceError, readFilterSource, rollbackFilterRevision, syncFilterRulesFromDir, testFilterRule, writeFilterSource, type FilterCircuitBreakerTripEvent, type SyncFilterRulesFromDirOptions, type TestFilterRuleInput, type WorldFilterDirSyncResult, type WorldFilterRollbackResult, type WriteFilterSourceResult } from "./filter-revisions.js";
 import { compilePersistedInboundRule, compilePersistedOutboundRule, evaluateOutboundFilterChain, PERSISTED_FILTER_PREFIX, validatePersistedFilterInput, type CompiledPersistedInboundRule, type CompiledPersistedOutboundRule, type DeferredScopeBuffer, type WorldOutboundFilterFn } from "./hook-filters.js";
 import { relaySession } from "./im-commands.js";
@@ -754,7 +754,7 @@ export class WorldLiveController {
     return callScopeAction(buildProactiveOpsPort(this.portsSource), args);
   }
   abortScopeTurn(scopeKey: string, opts?: { sessionId?: string; actor?: string; reason?: string }): Promise<WorldStopTurnResult> {
-    return abortScopeTurn(buildTurnDispatcherPort(this.portsSource), scopeKey, opts);
+    return abortScopeTurnWithExtensions(() => abortScopeTurn(buildTurnDispatcherPort(this.portsSource), scopeKey, opts), scopeKey);
   }
   relaySession(args: { fromScopeKey: string; toScopeKey: string; force?: boolean; actor?: string }): Promise<WorldRelaySessionResult> {
     return relaySession(buildImCommandsPort(this.portsSource), args);

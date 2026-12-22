@@ -24,6 +24,7 @@ import type {
   WorldExtensionRevisionRecord,
   WorldExtensionRevisionSource,
   WorldExtensionRuntimeLogEntry,
+  WorldHistoryAttachment,
   WorldPlatform,
 } from "../shared/vocabulary.js";
 import { sanitizeFilterChildEnv } from "./hook-filters.js";
@@ -193,9 +194,38 @@ export function buildDryRunContext(
   const platform: WorldPlatform = input.platform ?? "telegram";
   const chatKind: WorldChatKind = input.chatKind === "private" ? "private" : "group";
   const mergedRawMeta: Record<string, unknown> | undefined =
-    input.rawMeta || input.buttonId
-      ? { ...(input.rawMeta ?? {}), ...(input.buttonId ? { buttonId: input.buttonId } : {}) }
+    input.rawMeta || input.buttonId || input.mockAttachment
+      ? {
+          ...(input.rawMeta ?? {}),
+          ...(input.buttonId ? { buttonId: input.buttonId } : {}),
+          ...(input.mockAttachment ? { __mockAttachment: input.mockAttachment } : {}),
+        }
       : undefined;
+  let dryRunAttachments: WorldHistoryAttachment[] | undefined;
+  if (input.mockAttachment) {
+    const mockMime = input.mockAttachment.mimeType?.trim() || "application/octet-stream";
+    const mockName = input.mockAttachment.fileName?.trim() || "dryrun-attachment.bin";
+    const mockKind: WorldHistoryAttachment["kind"] = mockMime.startsWith("image/")
+      ? "image"
+      : mockMime.startsWith("audio/")
+        ? "voice"
+        : "file";
+    const mockSize =
+      typeof input.mockAttachment.content === "string"
+        ? Buffer.byteLength(input.mockAttachment.content, "utf8")
+        : undefined;
+    dryRunAttachments = [
+      {
+        kind: mockKind,
+        label: mockName,
+        fileName: mockName,
+        mimeType: mockMime,
+        ...(mockSize !== undefined ? { sizeBytes: mockSize } : {}),
+        ...(input.mockAttachment.localPath ? { localPath: input.mockAttachment.localPath } : {}),
+        mediaId: "dryrun_mock_att_1",
+      },
+    ];
+  }
   const event: WorldEvent = {
     kind: input.kind ?? (input.buttonId ? "interaction" : input.scheduleId ? "schedule" : "message"),
     subType: input.subType ?? (input.buttonId ? "button" : "text"),
@@ -210,6 +240,7 @@ export function buildDryRunContext(
     senderTrustTier: input.senderTrustTier ?? "trusted_controller",
     mentioned: input.mentioned ?? false,
     ...(input.text !== undefined ? { text: input.text } : {}),
+    ...(dryRunAttachments ? { attachments: dryRunAttachments } : {}),
     ...(input.targetMessageId ? { targetMessageId: input.targetMessageId } : {}),
     ...(input.scheduleId ? { scheduleId: input.scheduleId } : {}),
     ...(mergedRawMeta ? { rawMeta: mergedRawMeta } : {}),
@@ -645,6 +676,7 @@ export async function executeDryRunExtension(args: {
         ...(input.senderLabel ? { senderLabel: input.senderLabel } : {}),
         ...(input.senderTrustTier ? { senderTrustTier: input.senderTrustTier } : {}),
         ...(input.mockSessionText !== undefined ? { mockSessionText: input.mockSessionText } : {}),
+        ...(input.mockAttachment ? { mockAttachment: input.mockAttachment } : {}),
         ...step,
       };
       const ctx = buildDryRunContext(ext, mergedStep, commandRegistry, nowMs + idx);

@@ -22,18 +22,39 @@ import {
   buildQuestionsPort,
   type ControllerPortsSource,
 } from "./controller-ports.js";
+import {
+  abortExtensionRunsForScope,
+  abortScopeTurnWithExtensions,
+  extractJsonFromText,
+  hasActiveExtensionRuns,
+  registerActiveExtensionRun,
+  tryStopExtensionRunsForTextCommand,
+  type ActiveExtensionSessionRun,
+} from "./extension-interactive-helpers.js";
 import type { WorldExtensionManagerDeps } from "./extension-manager.js";
 import { collectExtensionScopes } from "./extension-packages.js";
 import { callScopeAction, getScopeHistory, sendProactiveMessage } from "./proactive-ops.js";
 import { askUser } from "./questions.js";
 import {
   dispatchRunnerTask,
+  isWorldPlatform,
+  parseScopeKey,
   toFallbackMarkdown,
   type WorldChannelEvent,
   type WorldLiveControllerDeps,
 } from "./runtime-bridge.js";
 
 const DEFAULT_SESSION_RUN_TIMEOUT_MS = 90_000;
+const PROGRESS_REACTION_TIMEOUT_MS = 1_500;
+const JSON_RETRY_PROMPT =
+  "你上一次输出不是合法 JSON，请只输出一个严格合法的 JSON 对象或数组，不要包含任何解释文字或 Markdown 围栏。";
+
+export {
+  abortExtensionRunsForScope,
+  abortScopeTurnWithExtensions,
+  hasActiveExtensionRuns,
+  tryStopExtensionRunsForTextCommand,
+};
 
 function stripThinkingTags(raw: string): string {
   return raw.replace(/<thinking>[\s\S]*?<\/thinking>/gi, "").trim();
@@ -82,59 +103,84 @@ async function resolveSessionIdForTask(
   return created.sessionId;
 }
 
-async function executeIsolatedSessionRun(
+function resolveOriginMessageIdForRun(
+  source: ControllerPortsSource,
+  scopeKey: string,
+  explicitMessageId?: string,
+): string | undefined {
+  const direct = explicitMessageId?.trim();
+  if (direct) return direct;
+  if (!scopeKey || scopeKey.includes("*")) return undefined;
+  try {
+    const recent = source.deps.messagingHistory.query(scopeKey, { limit: 5 });
+    for (let i = recent.messages.length - 1; i >= 0; i -= 1) {
+      const m = recent.messages[i];
+      if (m?.direction === "inbound" && m.eventId?.trim()) return m.eventId.trim();
+    }
+  } catch {
+    // ignore history lookup errors
+  }
+  return undefined;
+}
+
+async function tryAddProgressReaction(
+  source: ControllerPortsSource,
+  scopeKey: string,
+  messageId: string | undefined,
+  emoji: string,
+): Promise<void> {
+  if (!scopeKey || scopeKey.includes("*") || !messageId) return;
+  const firstSeg = scopeKey.split("/")[0];
+  if (!isWorldPlatform(firstSeg)) return;
+  const parsed = parseScopeKey(scopeKey, firstSeg);
+  if (!source.transportSupervisor.getTransport(parsed.platform, parsed.botId)) return;
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    await Promise.race([
+      callScopeAction(buildProactiveOpsPort(source), {
+        scopeKey,
+        action: "reaction.add",
+        args: { messageId, emoji },
+      }).catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, PROGRESS_REACTION_TIMEOUT_MS);
+        timer.unref?.();
+      }),
+    ]);
+  } catch {
+    // best-effort reaction; silently ignore unsupported platforms
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function runSingleIsolatedTurn(
   source: ControllerPortsSource,
   args: {
-    extName: string;
-    scopeKey: string;
+    sessionId: string;
     prompt: string;
-    skillText?: string;
-    isolate?: boolean;
-    timeoutMs?: number;
+    timeoutMs: number;
+    startedAt: number;
+    setCancel: (fn: () => void) => void;
+    isAborted: () => boolean;
   },
 ): Promise<WorldExtensionSessionRunResult> {
-  const startedAt = Date.now();
-  if (!source.deps.runner || !source.deps.channels || (!source.deps.createSession && args.isolate !== false)) {
-    return { ok: false, text: "", error: "session_runner_unavailable", durationMs: 0 };
-  }
-
-  let sessionId: string | null = null;
-  try {
-    sessionId = await resolveSessionIdForTask(source, args);
-  } catch (err) {
+  if (args.isAborted()) {
     return {
       ok: false,
       text: "",
-      error: err instanceof Error ? err.message : String(err),
-      durationMs: Math.max(0, Date.now() - startedAt),
+      sessionId: args.sessionId,
+      error: "extension_session_aborted",
+      durationMs: Math.max(0, Date.now() - args.startedAt),
     };
   }
-  if (!sessionId) {
-    return {
-      ok: false,
-      text: "",
-      error: "session_runner_unavailable",
-      durationMs: Math.max(0, Date.now() - startedAt),
-    };
-  }
-
-  const fullPrompt = args.skillText?.trim()
-    ? `${args.skillText.trim()}\n\n---\n\n${args.prompt}`
-    : args.prompt;
-  const effectiveTimeoutMs = Math.max(
-    500,
-    Math.min(300_000, Math.floor(args.timeoutMs ?? DEFAULT_SESSION_RUN_TIMEOUT_MS)),
-  );
 
   let unsub: (() => void) | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   try {
-    if (source.deps.runner.ensureLoaded) {
-      await source.deps.runner.ensureLoaded(sessionId).catch(() => {});
-    }
-
-    const result = await new Promise<WorldExtensionSessionRunResult>((resolve) => {
+    return await new Promise<WorldExtensionSessionRunResult>((resolve) => {
       let settled = false;
       let inCompaction = false;
       let sawRunning = false;
@@ -147,13 +193,15 @@ async function executeIsolatedSessionRun(
         resolve({
           ok,
           text: lastText,
-          sessionId: sessionId!,
+          sessionId: args.sessionId,
           ...(error ? { error } : {}),
-          durationMs: Math.max(0, Date.now() - startedAt),
+          durationMs: Math.max(0, Date.now() - args.startedAt),
         });
       };
 
-      unsub = source.deps.channels.get(sessionId!).subscribe((evt: WorldChannelEvent) => {
+      args.setCancel(() => finish(false, "extension_session_aborted"));
+
+      unsub = source.deps.channels.get(args.sessionId).subscribe((evt: WorldChannelEvent) => {
         if (settled || typeof evt.data !== "string") return;
         let data: unknown;
         try {
@@ -195,18 +243,16 @@ async function executeIsolatedSessionRun(
       });
 
       timer = setTimeout(() => {
-        finish(false, `session_run_timeout:${effectiveTimeoutMs}ms`);
-      }, effectiveTimeoutMs);
+        finish(false, `session_run_timeout:${args.timeoutMs}ms`);
+      }, args.timeoutMs);
       timer.unref?.();
 
-      void dispatchRunnerTask(source.deps.runner, sessionId!, [userText(fullPrompt)], {
+      void dispatchRunnerTask(source.deps.runner, args.sessionId, [userText(args.prompt)], {
         queueIfBusy: true,
       }).catch((err: unknown) => {
         finish(false, err instanceof Error ? err.message : String(err));
       });
     });
-
-    return result;
   } finally {
     if (timer) clearTimeout(timer);
     if (unsub) {
@@ -216,6 +262,143 @@ async function executeIsolatedSessionRun(
         // ignore unsubscribe errors
       }
     }
+  }
+}
+
+async function resolveJsonSessionOutput(
+  source: ControllerPortsSource,
+  args: {
+    sessionId: string;
+    firstRes: WorldExtensionSessionRunResult;
+    effectiveTimeoutMs: number;
+    startedAt: number;
+    setCancel: (fn: () => void) => void;
+    isAborted: () => boolean;
+  },
+): Promise<WorldExtensionSessionRunResult> {
+  const { sessionId, firstRes, effectiveTimeoutMs, startedAt } = args;
+  if (!firstRes.ok) return { ...firstRes, durationMs: Math.max(0, Date.now() - startedAt) };
+
+  const parsed1 = extractJsonFromText(firstRes.text);
+  if (parsed1.ok) {
+    return { ok: true, text: firstRes.text, data: parsed1.data, sessionId, durationMs: Math.max(0, Date.now() - startedAt) };
+  }
+
+  const remainingMs = Math.max(1_000, effectiveTimeoutMs - (Date.now() - startedAt));
+  const retryRes = await runSingleIsolatedTurn(source, {
+    sessionId,
+    prompt: JSON_RETRY_PROMPT,
+    timeoutMs: remainingMs,
+    startedAt,
+    setCancel: args.setCancel,
+    isAborted: args.isAborted,
+  });
+  if (args.isAborted() || retryRes.error === "extension_session_aborted") {
+    return {
+      ok: false,
+      text: retryRes.text,
+      sessionId,
+      error: "extension_session_aborted",
+      durationMs: Math.max(0, Date.now() - startedAt),
+    };
+  }
+  if (retryRes.ok) {
+    const parsed2 = extractJsonFromText(retryRes.text);
+    if (parsed2.ok) {
+      return { ok: true, text: retryRes.text, data: parsed2.data, sessionId, durationMs: Math.max(0, Date.now() - startedAt) };
+    }
+  }
+  return {
+    ok: false,
+    text: retryRes.text || firstRes.text,
+    sessionId,
+    error: "invalid_json_output",
+    durationMs: Math.max(0, Date.now() - startedAt),
+  };
+}
+
+async function executeIsolatedSessionRun(
+  source: ControllerPortsSource,
+  args: {
+    extName: string;
+    scopeKey: string;
+    prompt: string;
+    skillText?: string;
+    isolate?: boolean;
+    timeoutMs?: number;
+    json?: boolean;
+    messageId?: string;
+  },
+): Promise<WorldExtensionSessionRunResult> {
+  const startedAt = Date.now();
+  if (!source.deps.runner || !source.deps.channels || (!source.deps.createSession && args.isolate !== false)) {
+    return { ok: false, text: "", error: "session_runner_unavailable", durationMs: 0 };
+  }
+
+  let sessionId: string | null = null;
+  try {
+    sessionId = await resolveSessionIdForTask(source, args);
+  } catch (err) {
+    return {
+      ok: false,
+      text: "",
+      error: err instanceof Error ? err.message : String(err),
+      durationMs: Math.max(0, Date.now() - startedAt),
+    };
+  }
+  if (!sessionId) {
+    return { ok: false, text: "", error: "session_runner_unavailable", durationMs: Math.max(0, Date.now() - startedAt) };
+  }
+
+  const fullPrompt = args.skillText?.trim() ? `${args.skillText.trim()}\n\n---\n\n${args.prompt}` : args.prompt;
+  const effectiveTimeoutMs = Math.max(500, Math.min(300_000, Math.floor(args.timeoutMs ?? DEFAULT_SESSION_RUN_TIMEOUT_MS)));
+  const scopeKey = args.scopeKey.trim();
+  const originMessageId = resolveOriginMessageIdForRun(source, scopeKey, args.messageId);
+
+  let aborted = false;
+  let activeCancel: () => void = () => {};
+  const runnerExt = source.deps.runner as typeof source.deps.runner & {
+    abortSession?: (sid: string) => Promise<boolean> | boolean;
+  };
+  const activeEntry: ActiveExtensionSessionRun = {
+    sessionId,
+    extName: args.extName,
+    cancel: () => {
+      aborted = true;
+      activeCancel();
+    },
+    abortRunner: async () => {
+      if (typeof runnerExt.abortSession === "function") await runnerExt.abortSession(sessionId!);
+      if (typeof source.deps.runner.abortTask === "function") await source.deps.runner.abortTask(sessionId!);
+    },
+  };
+
+  const unregisterRun = registerActiveExtensionRun(scopeKey, activeEntry);
+
+  try {
+    if (source.deps.runner.ensureLoaded) await source.deps.runner.ensureLoaded(sessionId).catch(() => {});
+    if (originMessageId) await tryAddProgressReaction(source, scopeKey, originMessageId, "👀");
+
+    const firstRes = await runSingleIsolatedTurn(source, {
+      sessionId,
+      prompt: fullPrompt,
+      timeoutMs: effectiveTimeoutMs,
+      startedAt,
+      setCancel: (fn) => { activeCancel = fn; },
+      isAborted: () => aborted,
+    });
+    if (!args.json) return { ...firstRes, durationMs: Math.max(0, Date.now() - startedAt) };
+    return await resolveJsonSessionOutput(source, {
+      sessionId,
+      firstRes,
+      effectiveTimeoutMs,
+      startedAt,
+      setCancel: (fn) => { activeCancel = fn; },
+      isAborted: () => aborted,
+    });
+  } finally {
+    unregisterRun();
+    if (originMessageId && !aborted) await tryAddProgressReaction(source, scopeKey, originMessageId, "✅");
   }
 }
 
@@ -322,6 +505,9 @@ export function buildExtensionManagerDeps(
     },
     runSessionTask: async (args) => {
       return await executeIsolatedSessionRun(getSource(), args);
+    },
+    downloadPlatformAttachment: async (platform, botId, req) => {
+      return await getSource().transportSupervisor.downloadAttachment(platform, botId, req);
     },
   };
 }
