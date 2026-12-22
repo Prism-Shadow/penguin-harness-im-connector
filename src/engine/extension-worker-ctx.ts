@@ -353,6 +353,9 @@ function buildContext(opts) {
     config,
     files,
     session,
+    async template(relPath) {
+      return await callHost("templateRead", { extName, relPath: String(relPath ?? "") }, callId);
+    },
     reply(textOrOpts, replyOpts) {
       const decision = buildReplyDecision(textOrOpts, replyOpts);
       state.replyDecision = decision;

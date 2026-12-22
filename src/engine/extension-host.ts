@@ -88,6 +88,7 @@ export interface ExtensionHostCallbacks {
   filesRead?: (extName: string, relPath: string) => string | null;
   filesWrite?: (extName: string, relPath: string, data: string, dryRun?: boolean) => unknown;
   filesList?: (extName: string, prefix?: string) => unknown;
+  templateRead?: (extName: string, relPath: string) => string | null;
   action?: (extName: string, scopeKey: string, action: string, args?: Record<string, unknown>) => Promise<unknown> | unknown;
   ask?: (extName: string, scopeKey: string, question: string, options: unknown[]) => Promise<unknown> | unknown;
   sessionRun?: (extName: string, scopeKey: string, opts: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -473,6 +474,7 @@ export class WorldExtensionHost {
       return { matched: true, value: cb.configGet ? cb.configGet(extName, scopeKey, key) : key ? undefined : {} };
     }
     if (method === "filesRead") return { matched: true, value: cb.filesRead ? cb.filesRead(extName, String(params.relPath ?? "")) : null };
+    if (method === "templateRead") return { matched: true, value: cb.templateRead ? cb.templateRead(extName, String(params.relPath ?? "")) : null };
     if (method === "filesList") {
       const prefix = typeof params.prefix === "string" ? params.prefix : undefined;
       return { matched: true, value: cb.filesList ? cb.filesList(extName, prefix) : [] };

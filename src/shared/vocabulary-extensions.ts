@@ -475,3 +475,55 @@ export interface WorldExtensionTemplateInfo {
   hooks: WorldExtensionHookName[];
   sampleTrigger: string;
 }
+
+export type WorldExtensionBundleFormat = "world-ext-bundle@1";
+
+export interface WorldExtensionBundle {
+  format: WorldExtensionBundleFormat;
+  exportedAt: string;
+  name: string;
+  packageKind: WorldExtensionPackageKind;
+  manifest: WorldExtensionManifest;
+  files: Record<string, string>;
+  sha256: string;
+  sourceUrl?: string;
+}
+
+export type WorldExtensionSecuritySeverity = "block" | "warn" | "info";
+
+export interface WorldExtensionSecurityFinding {
+  severity: WorldExtensionSecuritySeverity;
+  file: string;
+  code: string;
+  message: string;
+}
+
+export interface WorldExtensionImportCapabilities {
+  usesFetch: boolean;
+  usesAction: boolean;
+  usesSessionRun: boolean;
+  usesFs: boolean;
+  usesNetworkModules: boolean;
+  usesProcessModules: boolean;
+}
+
+export interface WorldExtensionImportInspection {
+  ok: boolean;
+  blocked: boolean;
+  name: string;
+  title: string;
+  version: string;
+  description: string;
+  packageKind: WorldExtensionPackageKind;
+  sourceUrl?: string;
+  sha256: string;
+  hooks: WorldExtensionHookName[];
+  commands: string[];
+  schedules: string[];
+  conflictingExtension: boolean;
+  conflictingCommands: string[];
+  capabilities: WorldExtensionImportCapabilities;
+  findings: WorldExtensionSecurityFinding[];
+  files: Array<{ relPath: string; size: number; content: string }>;
+  bundle: WorldExtensionBundle;
+}

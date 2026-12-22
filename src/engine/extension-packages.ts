@@ -492,6 +492,27 @@ export function readPackageSkill(extDir: string | undefined, skillRel?: string):
   return fs.readFileSync(fullPath, "utf8");
 }
 
+/**
+ * Reads a template asset strictly confined inside `<extDir>/templates/`.
+ * Accepts either `"digest.html"` (auto-prefixed) or `"templates/digest.html"`.
+ */
+export function readPackageTemplate(extDir: string | undefined, relPath: string): string | null {
+  const normInput = normalizeAndRejectEscape(relPath, "invalid_template_path");
+  const target = normInput.startsWith("templates/") ? normInput : `templates/${normInput}`;
+  if (!extDir) return null;
+  const { relPath: norm, fullPath } = resolveSafePackageFilePath(extDir, target);
+  if (!norm.startsWith("templates/")) {
+    throw new WorldControllerError(400, "invalid_template_path", `模板路径必须位于 templates/ 目录下：「${relPath}」。`);
+  }
+  const tplRoot = path.resolve(extDir, "templates");
+  const relToTpl = path.relative(tplRoot, fullPath);
+  if (!relToTpl || relToTpl.startsWith("..") || path.isAbsolute(relToTpl)) {
+    throw new WorldControllerError(400, "template_path_escape", "模板路径越界，已拒绝访问。");
+  }
+  if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) return null;
+  return fs.readFileSync(fullPath, "utf8");
+}
+
 /** Converts `WorldExtensionReplyFile[]` into validated outbound attachment descriptors. */
 export function resolveReplyFilesToAttachments(
   dataDir: string,
@@ -775,6 +796,10 @@ export function buildExtensionHostCallbacks(input: HostCallbackWiringInput): Ext
       const ext = input.worldState.findExtension(extName.trim());
       const safeName = ext?.name ?? validateExtPackageName(extName);
       return listExtensionDataFiles(resolveDataDir(safeName), safeName, prefix);
+    },
+    templateRead: (extName, relPath) => {
+      const ext = input.worldState.findExtension(extName.trim());
+      return readPackageTemplate(ext?.packageDir, relPath);
     },
     action: async (_extName, scopeKey, action, args) =>
       input.callAction ? await input.callAction(scopeKey, action, args) : { ok: false, reason: "action_unavailable" },

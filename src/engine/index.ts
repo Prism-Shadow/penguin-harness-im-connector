@@ -8,6 +8,8 @@ export * from "./extension-packs.js";
 export * from "./extension-host.js";
 export * from "./extension-governance.js";
 export * from "./extension-packages.js";
+export * from "./extension-zip.js";
+export * from "./extension-bundle.js";
 export * from "./extension-manager.js";
 export * from "./extension-pipeline.js";
 export * from "./extension-runtime-wiring.js";
