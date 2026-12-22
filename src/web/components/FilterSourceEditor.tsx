@@ -53,16 +53,20 @@ function applyCodeTabKey(
 }
 
 /** Monospace code editor with synced line-number gutter, wrap toggle, and Tab=2 spaces support. */
-function LineNumberCodeEditor({
+export function LineNumberCodeEditor({
   value,
   dirty,
   disabled,
+  label = "脚本源码",
+  info = "保存前自动运行 node --check 语法校验，通过后原子写入并生成本地快照；按 Tab 插入 2 个空格，Shift+Tab 减少缩进。",
   onChange,
   onReset,
 }: {
   value: string;
   dirty: boolean;
   disabled: boolean;
+  label?: string;
+  info?: string;
   onChange: (next: string) => void;
   onReset: () => void;
 }) {
@@ -102,14 +106,14 @@ function LineNumberCodeEditor({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1.5">
-            <FieldLabel>脚本源码</FieldLabel>
-            <InfoPopover label="脚本源码校验说明">
-              保存前自动运行 node --check 语法校验，通过后原子写入并生成本地快照；按 Tab 插入 2 个空格，Shift+Tab 减少缩进。
+            <FieldLabel>{label}</FieldLabel>
+            <InfoPopover label={`${label}校验说明`}>
+              {info}
             </InfoPopover>
           </div>
-          <span className="text-[11px] tabular-nums text-fg-muted">{lineCount} 行</span>
+          <span className="text-xs tabular-nums text-fg-muted">{lineCount} 行</span>
           {dirty && (
-            <span className="inline-flex items-center gap-1 text-[11px] text-tone-attention-fg">
+            <span className="inline-flex items-center gap-1 text-xs text-tone-attention-fg">
               <Dot tone="attention" />
               <span>未保存修改</span>
             </span>

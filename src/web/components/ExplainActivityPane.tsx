@@ -101,6 +101,7 @@ export function ActivityStreamPane({
               onChange={(e) => onChangeView(e.target.value as ActivityViewFilter)}
             >
               <option value="messages">消息动态 ({bucketCounts.messages})</option>
+              <option value="extension">扩展/指令 ({bucketCounts.extension})</option>
               <option value="blocked">已拦截 ({bucketCounts.blocked})</option>
               <option value="error">出错 ({bucketCounts.error})</option>
               <option value="transport">连接日志 ({bucketCounts.transport})</option>

@@ -91,9 +91,14 @@ function WorkspaceActiveSubView({
       <WorldFiltersPanel
         overview={ws.overview}
         filters={ws.overview.filters ?? []}
+        extensions={ws.overview.extensions ?? []}
+        commands={ws.overview.commands ?? []}
+        selectedScopeKey={ws.selectedScopeKey}
         busy={ws.busy}
         initialEditRuleName={ws.activeFilterName}
         onConsumeInitialEdit={ws.clearActiveFilterName}
+        initialOpenExtensionName={ws.activeExtensionName}
+        onConsumeInitialExtension={ws.clearActiveExtensionName}
         onUpsertFilter={ws.handleUpsertFilter}
         onDeleteFilter={ws.handleDeleteFilter}
         onRefresh={ws.refresh}
@@ -108,6 +113,7 @@ function WorkspaceActiveSubView({
         currentSessionId={sessionId}
         selectedScopeKey={ws.selectedScopeKey}
         onOpenFilterDrawer={ws.openFilterDrawer}
+        onOpenExtensionDrawer={ws.openExtensionDrawer}
       />
     );
   }

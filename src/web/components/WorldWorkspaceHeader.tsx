@@ -31,7 +31,7 @@ import type { WorldSubView, WorldViewMode } from "../hooks/use-world-workspace";
 const SUB_VIEW_TABS: ReadonlyArray<{ key: WorldSubView; label: string }> = [
   { key: "tree", label: "空间" },
   { key: "bindings", label: "规则" },
-  { key: "scripts", label: "脚本" },
+  { key: "scripts", label: "扩展" },
   { key: "explain", label: "链路" },
 ];
 
@@ -278,7 +278,7 @@ export function WorldWorkspaceHeader({
             <Button
               variant="ghost"
               size="sm"
-              title="展开规则、脚本与链路排查"
+              title="展开规则、扩展与链路排查"
               onClick={() => onEnterAdvanced?.()}
             >
               <GlyphIcon d={ICONS.sliders} size={13} />

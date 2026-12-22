@@ -11,6 +11,7 @@ export const APPROVAL_KIND_TONE: Readonly<Record<WorldApprovalKind, "attention" 
   group_reopen: "info",
   file_send: "danger",
   github_pr_merge: "danger",
+  extension_write: "danger",
 };
 
 /** Fallback Chinese label per approval kind when `item.kindLabel` is omitted. */
@@ -19,6 +20,7 @@ export const APPROVAL_KIND_LABEL: Readonly<Record<WorldApprovalKind, string>> = 
   group_reopen: "单群重开对话",
   file_send: "外部文件发送",
   github_pr_merge: "合并 GitHub PR",
+  extension_write: "写入或修改扩展插件",
 };
 
 /** Status badge metadata for resolved approval history items. */

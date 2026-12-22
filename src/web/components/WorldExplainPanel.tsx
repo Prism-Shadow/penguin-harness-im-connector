@@ -58,6 +58,7 @@ export interface WorldExplainPanelProps {
   currentSessionId?: string;
   selectedScopeKey?: string | null;
   onOpenFilterDrawer?: (filterName: string) => void;
+  onOpenExtensionDrawer?: (extensionName: string) => void;
 }
 
 function useContainerNarrow(ref: React.RefObject<HTMLDivElement | null>): boolean {
@@ -77,9 +78,10 @@ function useContainerNarrow(ref: React.RefObject<HTMLDivElement | null>): boolea
   return isNarrow;
 }
 
-function toStepLineItems(
+export function toStepLineItems(
   steps: readonly WorldExplainPipelineStep[],
   onOpenFilterDrawer?: (filterName: string) => void,
+  onOpenExtensionDrawer?: (extensionName: string) => void,
 ): StepLineStep[] {
   return steps.map((step) => {
     const hasFact = Boolean(step.fact && step.fact.trim());
@@ -89,7 +91,7 @@ function toStepLineItems(
       name: step.title,
       state: step.state,
       aside: STEP_STATE_TAG[step.state] ?? "",
-      ...(hasFact || hasDetail || step.filterName
+      ...(hasFact || hasDetail || step.filterName || step.extensionName
         ? {
             detail: (
               <div className="space-y-1 text-xs text-fg-muted">
@@ -99,6 +101,13 @@ function toStepLineItems(
                   <div>
                     <TextAction onClick={() => onOpenFilterDrawer?.(step.filterName!)}>
                       打开脚本 {step.filterName}
+                    </TextAction>
+                  </div>
+                )}
+                {step.extensionName && (
+                  <div>
+                    <TextAction onClick={() => onOpenExtensionDrawer?.(step.extensionName!)}>
+                      查看扩展 →
                     </TextAction>
                   </div>
                 )}
@@ -116,6 +125,7 @@ export function WorldExplainPanel({
   currentSessionId,
   selectedScopeKey: initialScopeKey,
   onOpenFilterDrawer,
+  onOpenExtensionDrawer,
 }: WorldExplainPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isNarrow = useContainerNarrow(containerRef);
@@ -237,8 +247,8 @@ export function WorldExplainPanel({
   }, [sourceChoice, activeActivity, result, overview]);
 
   const stepLineItems = useMemo(
-    () => toStepLineItems(activePipelineSteps, onOpenFilterDrawer),
-    [activePipelineSteps, onOpenFilterDrawer],
+    () => toStepLineItems(activePipelineSteps, onOpenFilterDrawer, onOpenExtensionDrawer),
+    [activePipelineSteps, onOpenFilterDrawer, onOpenExtensionDrawer],
   );
 
   const showingTransport = Boolean(

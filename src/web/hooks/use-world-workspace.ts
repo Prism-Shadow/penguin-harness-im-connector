@@ -69,7 +69,10 @@ function useWorldWorkspaceNav() {
   const [guideDismissed, setGuideDismissed] = useState<boolean>(() => readGuideDismissed());
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardPreset, setWizardPreset] = useState<WorldWizardPreset | null>(null);
-  const [pendingDrawerFilterName, setPendingDrawerFilterName] = useState<string | null>(null);
+  const [pendingDrawerTarget, setPendingDrawerTarget] = useState<{
+    kind: "filter" | "extension";
+    name: string;
+  } | null>(null);
 
   const prefillChatDraft = useCallback((text: string) => {
     setPendingDraft((prev) => ({ text, seq: prev ? prev.seq + 1 : 1 }));
@@ -115,16 +118,16 @@ function useWorldWorkspaceNav() {
     [openWizard],
   );
 
-  const openFilterDrawer = useCallback((filterName?: string) => {
-    const normalized = filterName?.trim() || null;
-    setPendingDrawerFilterName(normalized);
+  const openWorkbenchDrawer = useCallback((kind: "filter" | "extension", name?: string) => {
+    const normalized = name?.trim() || null;
+    setPendingDrawerTarget(normalized ? { kind, name: normalized } : null);
     setViewMode("advanced");
     setSubViewState("scripts");
   }, []);
+  const openFilterDrawer = useCallback((name?: string) => openWorkbenchDrawer("filter", name), [openWorkbenchDrawer]);
+  const openExtensionDrawer = useCallback((name?: string) => openWorkbenchDrawer("extension", name), [openWorkbenchDrawer]);
 
-  const clearActiveFilterName = useCallback(() => {
-    setPendingDrawerFilterName(null);
-  }, []);
+  const clearDrawerTarget = useCallback(() => setPendingDrawerTarget(null), []);
 
   const openSession = useCallback((targetSessionId: string) => {
     if (!targetSessionId) return;
@@ -167,10 +170,13 @@ function useWorldWorkspaceNav() {
     wizardPreset,
     openWizard,
     closeWizard,
-    activeFilterName: pendingDrawerFilterName,
-    pendingDrawerFilterName,
+    activeFilterName: pendingDrawerTarget?.kind === "filter" ? pendingDrawerTarget.name : null,
+    activeExtensionName: pendingDrawerTarget?.kind === "extension" ? pendingDrawerTarget.name : null,
+    pendingDrawerFilterName: pendingDrawerTarget?.kind === "filter" ? pendingDrawerTarget.name : null,
     openFilterDrawer,
-    clearActiveFilterName,
+    openExtensionDrawer,
+    clearActiveFilterName: clearDrawerTarget,
+    clearActiveExtensionName: clearDrawerTarget,
     openSession,
   };
 }
@@ -276,6 +282,43 @@ function useWorldRuntimeActions(
   return { stoppingTurnKey, handleStopTurn, handleDeleteDiscoveredScope };
 }
 
+function useScopeSelectionSync(
+  overview: WorldOverviewResponse | null,
+  sessionId: string,
+  setSelectedScopeKey: (scopeKey: string | null) => void,
+) {
+  const lastSyncedSessionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!overview) return;
+    const pendingFocus = consumePendingFocusScope();
+    if (pendingFocus) {
+      lastSyncedSessionRef.current = sessionId;
+      const valid =
+        pendingFocus.scopeKey && overview.scopes.some((s) => s.scopeKey === pendingFocus.scopeKey)
+          ? pendingFocus.scopeKey
+          : null;
+      setSelectedScopeKey(valid);
+      return;
+    }
+    if (!sessionId || lastSyncedSessionRef.current === sessionId) return;
+    lastSyncedSessionRef.current = sessionId;
+    // Bound session → auto-select its scope; unbound session → clear selection so Simple View
+    // shows the dedicated "当前对话未绑定远程控制" guide instead of an unrelated scope.
+    setSelectedScopeKey(resolveScopeKeyForSession(overview, sessionId));
+  }, [overview, sessionId, setSelectedScopeKey]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onFocus = (ev: Event) => {
+      const target = (ev as CustomEvent<string | null>).detail;
+      consumePendingFocusScope();
+      setSelectedScopeKey(typeof target === "string" && target.trim() ? target.trim() : null);
+    };
+    window.addEventListener(WORLD_FOCUS_SCOPE_EVENT, onFocus);
+    return () => window.removeEventListener(WORLD_FOCUS_SCOPE_EVENT, onFocus);
+  }, [setSelectedScopeKey]);
+}
+
 /**
  * Loads and polls `/api/world/overview`, resolves available host agents/sessions,
  * and returns state + mutation callbacks for the World workspace UI.
@@ -295,9 +338,7 @@ export function useWorldWorkspace({
 
   const [resolvedProjectId, setResolvedProjectId] = useState<string | undefined>(scopedProjectId);
   const [agents, setAgents] = useState<Array<{ agentId: string; name?: string | null }>>([]);
-  const [availableSessions, setAvailableSessions] = useState<
-    Array<{ sessionId: string; title?: string | null }>
-  >([]);
+  const [availableSessions, setAvailableSessions] = useState<Array<{ sessionId: string; title?: string | null }>>([]);
 
   const defaultAgentId = scopedAgentId || agents[0]?.agentId || "default_agent";
 
@@ -343,8 +384,7 @@ export function useWorldWorkspace({
   useEffect(() => {
     void refresh();
     if (!active) return;
-    const timer =
-      typeof window !== "undefined" ? window.setInterval(() => void refresh(), 3_000) : null;
+    const timer = typeof window !== "undefined" ? window.setInterval(() => void refresh(), 3_000) : null;
     return () => {
       if (timer !== null && typeof window !== "undefined") window.clearInterval(timer);
     };
@@ -354,36 +394,7 @@ export function useWorldWorkspace({
     void refreshHostContext();
   }, [refreshHostContext]);
 
-  const lastSyncedSessionRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!overview) return;
-    const pendingFocus = consumePendingFocusScope();
-    if (pendingFocus) {
-      lastSyncedSessionRef.current = sessionId;
-      const valid =
-        pendingFocus.scopeKey && overview.scopes.some((s) => s.scopeKey === pendingFocus.scopeKey)
-          ? pendingFocus.scopeKey
-          : null;
-      nav.setSelectedScopeKey(valid);
-      return;
-    }
-    if (!sessionId || lastSyncedSessionRef.current === sessionId) return;
-    lastSyncedSessionRef.current = sessionId;
-    // Bound session → auto-select its scope; unbound session → clear selection so Simple View
-    // shows the dedicated "当前对话未绑定远程控制" guide instead of an unrelated scope.
-    nav.setSelectedScopeKey(resolveScopeKeyForSession(overview, sessionId));
-  }, [nav.setSelectedScopeKey, overview, sessionId]);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const onFocus = (ev: Event) => {
-      const target = (ev as CustomEvent<string | null>).detail;
-      consumePendingFocusScope();
-      nav.setSelectedScopeKey(typeof target === "string" && target.trim() ? target.trim() : null);
-    };
-    window.addEventListener(WORLD_FOCUS_SCOPE_EVENT, onFocus);
-    return () => window.removeEventListener(WORLD_FOCUS_SCOPE_EVENT, onFocus);
-  }, [nav.setSelectedScopeKey]);
+  useScopeSelectionSync(overview, sessionId, nav.setSelectedScopeKey);
 
   const approvals = useWorldApprovals(overview, refresh, refreshHostContext);
   const mutations = useWorldMutations({
@@ -407,12 +418,8 @@ export function useWorldWorkspace({
   });
 
   const inboxOpen = approvals.approvalOpen;
-  const openInbox = useCallback(() => {
-    approvals.setApprovalOpen(true);
-  }, [approvals.setApprovalOpen]);
-  const closeInbox = useCallback(() => {
-    approvals.setApprovalOpen(false);
-  }, [approvals.setApprovalOpen]);
+  const openInbox = useCallback(() => approvals.setApprovalOpen(true), [approvals.setApprovalOpen]);
+  const closeInbox = useCallback(() => approvals.setApprovalOpen(false), [approvals.setApprovalOpen]);
 
   return {
     ...nav,

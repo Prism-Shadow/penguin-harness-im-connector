@@ -18,6 +18,7 @@ import {
   TableHead,
   TableHeaderCell,
   TableRow,
+  Tabs,
   TextAction,
   toastError,
   toastSuccess,
@@ -26,8 +27,10 @@ import {
   normalizeWorldHookFilterDirection,
   type WorldActivityEntry,
   type WorldBindingRecord,
+  type WorldExtensionRecord,
   type WorldHookFilterRule,
   type WorldOverviewResponse,
+  type WorldRegisteredCommandInfo,
   type WorldScopeNode,
 } from "../../shared/vocabulary.js";
 import {
@@ -37,13 +40,18 @@ import {
   type UpsertWorldFilterInput,
 } from "../api";
 import { friendlyWorldError } from "../api-meta";
+import { ExtensionsSection } from "./extensions/ExtensionsSection";
 import { isRuleTripped, resolveRuleStatus } from "./filter-preset-meta";
 import { FilterRevisionsDrawer, type FilterDrawerTab } from "./FilterRevisionsDrawer";
 import { FilterRuleForm } from "./FilterRuleForm";
 
+export type WorldExtensionsSubTab = "extensions" | "filters";
+
 /** Props for `WorldFiltersPanel`. */
 export interface WorldFiltersPanelProps {
   filters: readonly WorldHookFilterRule[];
+  extensions?: readonly WorldExtensionRecord[];
+  commands?: readonly WorldRegisteredCommandInfo[];
   bindings?: readonly WorldBindingRecord[];
   scopes?: readonly WorldScopeNode[];
   selectedScopeKey?: string | null;
@@ -51,9 +59,12 @@ export interface WorldFiltersPanelProps {
   onUpsertFilter?: (input: UpsertWorldFilterInput) => Promise<void>;
   onDeleteFilter?: (name: string) => Promise<void>;
   onRefresh: () => Promise<void>;
+  initialSubTab?: WorldExtensionsSubTab;
   initialOpenFilterName?: string | null;
   initialEditRuleName?: string | null;
   onConsumeInitialEdit?: () => void;
+  initialOpenExtensionName?: string | null;
+  onConsumeInitialExtension?: () => void;
   overview?: WorldOverviewResponse | null;
 }
 
@@ -235,29 +246,37 @@ function FiltersTableBody({
   );
 }
 
-/** Scripts Workbench: Table + Create Drawer + Source/Diff/Dry-Run Drawer. */
-export function WorldFiltersPanel(props: WorldFiltersPanelProps) {
-  const { filters, bindings, scopes, selectedScopeKey, busy, onRefresh, overview } = props;
-  const effectiveBindings = bindings ?? overview?.bindings ?? [];
-  const effectiveScopes = scopes ?? overview?.scopes ?? [];
-  const effectiveScope = selectedScopeKey || effectiveScopes[0]?.scopeKey || "*";
-  const recentActivity = overview?.recentActivity ?? [];
-  const st = useWorldFiltersState(props);
-  const controlsDisabled = busy || st.filterBusy;
-
-  const activeRule = useMemo(
-    () => (st.activeRuleName ? (filters.find((r) => r.name === st.activeRuleName) ?? null) : null),
-    [filters, st.activeRuleName],
-  );
-
+function FilterScriptsSection({
+  filters,
+  bindings,
+  scopes,
+  effectiveScope,
+  recentActivity,
+  overview,
+  disabled,
+  activeRule,
+  state: st,
+  onRefresh,
+}: {
+  filters: readonly WorldHookFilterRule[];
+  bindings: readonly WorldBindingRecord[];
+  scopes: readonly WorldScopeNode[];
+  effectiveScope: string;
+  recentActivity: readonly WorldActivityEntry[];
+  overview?: WorldOverviewResponse | null;
+  disabled: boolean;
+  activeRule: WorldHookFilterRule | null;
+  state: ReturnType<typeof useWorldFiltersState>;
+  onRefresh: () => Promise<void>;
+}) {
   return (
-    <div className="space-y-4">
+    <>
       <RuledSection
         title="过滤脚本"
         count={filters.length}
         info="入站脚本在唤醒 AI 前决定放行/暂缓/丢弃；出站脚本在发回平台前脱敏或拦截。"
         actions={
-          <Button variant="primary" size="sm" disabled={controlsDisabled} onClick={() => st.setCreateOpen(true)}>
+          <Button variant="primary" size="sm" disabled={disabled} onClick={() => st.setCreateOpen(true)}>
             + 新建
           </Button>
         }
@@ -266,7 +285,7 @@ export function WorldFiltersPanel(props: WorldFiltersPanelProps) {
           <EmptyState
             title="还没有过滤脚本"
             action={
-              <Button variant="primary" size="sm" disabled={controlsDisabled} onClick={() => st.setCreateOpen(true)}>
+              <Button variant="primary" size="sm" disabled={disabled} onClick={() => st.setCreateOpen(true)}>
                 + 新建
               </Button>
             }
@@ -276,7 +295,7 @@ export function WorldFiltersPanel(props: WorldFiltersPanelProps) {
             filters={filters}
             trippedMap={st.trippedMap}
             recentActivity={recentActivity}
-            disabled={controlsDisabled}
+            disabled={disabled}
             onOpenDrawer={st.openDrawer}
             onRequestDelete={st.setDeleteTarget}
           />
@@ -291,10 +310,10 @@ export function WorldFiltersPanel(props: WorldFiltersPanelProps) {
         widthClass="max-w-lg"
       >
         <FilterRuleForm
-          bindings={effectiveBindings}
-          scopes={effectiveScopes}
+          bindings={bindings}
+          scopes={scopes}
           defaultScopeKey={effectiveScope}
-          busy={controlsDisabled}
+          busy={disabled}
           onSubmit={st.handleSaveRule}
           onCancel={() => st.setCreateOpen(false)}
           onRefresh={onRefresh}
@@ -325,10 +344,103 @@ export function WorldFiltersPanel(props: WorldFiltersPanelProps) {
         confirmLabel="删除"
         cancelLabel="取消"
         tone="danger"
-        busy={controlsDisabled}
+        busy={disabled}
       >
         <p className="text-sm text-fg">确定删除过滤脚本「{st.deleteTarget}」？</p>
       </ConfirmModal>
+    </>
+  );
+}
+
+/** Extensions & Scripts Workbench: `插件与指令` | `收发过滤脚本` Tabs + Drawers. */
+export function WorldFiltersPanel(props: WorldFiltersPanelProps) {
+  const {
+    filters,
+    bindings,
+    scopes,
+    selectedScopeKey,
+    busy,
+    onRefresh,
+    overview,
+    initialSubTab,
+    initialOpenFilterName,
+    initialEditRuleName,
+    initialOpenExtensionName,
+    onConsumeInitialExtension,
+  } = props;
+  const effectiveExtensions = props.extensions ?? overview?.extensions ?? [];
+  const effectiveCommands = props.commands ?? overview?.commands ?? [];
+  const effectiveBindings = bindings ?? overview?.bindings ?? [];
+  const effectiveScopes = scopes ?? overview?.scopes ?? [];
+  const effectiveScope = selectedScopeKey || effectiveScopes[0]?.scopeKey || "*";
+  const recentActivity = overview?.recentActivity ?? [];
+  const st = useWorldFiltersState(props);
+  const controlsDisabled = busy || st.filterBusy;
+
+  const [subTab, setSubTab] = useState<WorldExtensionsSubTab>(() => {
+    if (initialOpenExtensionName) return "extensions";
+    if (initialOpenFilterName || initialEditRuleName) return "filters";
+    if (initialSubTab) return initialSubTab;
+    if (props.extensions === undefined && overview === undefined && filters.length > 0) {
+      return "filters";
+    }
+    return "extensions";
+  });
+
+  useEffect(() => {
+    if (initialOpenExtensionName) setSubTab("extensions");
+  }, [initialOpenExtensionName]);
+
+  useEffect(() => {
+    if (initialOpenFilterName || initialEditRuleName) setSubTab("filters");
+  }, [initialOpenFilterName, initialEditRuleName]);
+
+  const activeRule = useMemo(
+    () => (st.activeRuleName ? (filters.find((r) => r.name === st.activeRuleName) ?? null) : null),
+    [filters, st.activeRuleName],
+  );
+
+  const subTabs = useMemo(
+    () => [
+      { key: "extensions" as const, label: `插件与指令 (${effectiveExtensions.length})` },
+      { key: "filters" as const, label: `收发过滤脚本 (${filters.length})` },
+    ],
+    [effectiveExtensions.length, filters.length],
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="border-b border-line">
+        <Tabs<WorldExtensionsSubTab> items={subTabs} active={subTab} onChange={setSubTab} />
+      </div>
+
+      {subTab === "extensions" ? (
+        <ExtensionsSection
+          extensions={effectiveExtensions}
+          commands={effectiveCommands}
+          bindings={effectiveBindings}
+          scopes={effectiveScopes}
+          defaultScopeKey={effectiveScope}
+          overview={overview}
+          busy={controlsDisabled}
+          initialOpenExtensionName={initialOpenExtensionName}
+          onConsumeInitialExtension={onConsumeInitialExtension}
+          onRefresh={onRefresh}
+        />
+      ) : (
+        <FilterScriptsSection
+          filters={filters}
+          bindings={effectiveBindings}
+          scopes={effectiveScopes}
+          effectiveScope={effectiveScope}
+          recentActivity={recentActivity}
+          overview={overview}
+          disabled={controlsDisabled}
+          activeRule={activeRule}
+          state={st}
+          onRefresh={onRefresh}
+        />
+      )}
     </div>
   );
 }

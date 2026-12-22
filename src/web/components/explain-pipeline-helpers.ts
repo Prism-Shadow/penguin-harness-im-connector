@@ -8,7 +8,7 @@ import type {
 } from "../../shared/vocabulary.js";
 import { getTransportBadgeMeta, WORLD_PLATFORM_META } from "../api-meta";
 
-export type ActivityViewFilter = "messages" | "blocked" | "error" | "transport";
+export type ActivityViewFilter = "messages" | "extension" | "blocked" | "error" | "transport";
 
 export interface CollapsedActivityItem {
   entry: WorldActivityEntry;
@@ -40,6 +40,7 @@ function makeStep(
   fact: string,
   detail?: string,
   filterName?: string,
+  extensionName?: string,
 ): WorldExplainPipelineStep {
   return {
     key,
@@ -48,6 +49,7 @@ function makeStep(
     fact,
     ...(detail ? { detail } : {}),
     ...(filterName ? { filterName } : {}),
+    ...(extensionName ? { extensionName } : {}),
   };
 }
 
@@ -82,7 +84,7 @@ export function activityDotTone(
 ): "success" | "attention" | "danger" | "info" | "neutral" {
   if (entry.status === "error") return "danger";
   if (entry.status === "warning" || entry.kind === "skipped") return "attention";
-  if (entry.status === "ok") return "success";
+  if (entry.status === "ok" || entry.kind === "extension") return "success";
   if (entry.kind === "inbound" || entry.kind === "outbound") return "info";
   return "neutral";
 }
@@ -94,6 +96,7 @@ export function matchesViewFilter(
   const transport = isTransportActivity(entry);
   if (filter === "transport") return transport;
   if (filter === "messages") return !transport;
+  if (filter === "extension") return !transport && entry.kind === "extension";
   const hay = `${entry.summary} ${entry.detail ?? ""}`;
   if (filter === "blocked") {
     return !transport && (entry.kind === "skipped" || /拦截|跳过|drop|blocked|静音|未命中/i.test(hay));
@@ -119,12 +122,14 @@ export function countActivityBuckets(
 ): Record<ActivityViewFilter, number> {
   const counts: Record<ActivityViewFilter, number> = {
     messages: 0,
+    extension: 0,
     blocked: 0,
     error: 0,
     transport: 0,
   };
   for (const entry of entries) {
     if (matchesViewFilter(entry, "messages")) counts.messages += 1;
+    if (matchesViewFilter(entry, "extension")) counts.extension += 1;
     if (matchesViewFilter(entry, "blocked")) counts.blocked += 1;
     if (matchesViewFilter(entry, "error")) counts.error += 1;
     if (matchesViewFilter(entry, "transport")) counts.transport += 1;
@@ -217,16 +222,32 @@ export function synthesizeStepsFromActivity(
   const pLabel = entry.platform ? (WORLD_PLATFORM_META[entry.platform]?.label ?? entry.platform) : "系统";
   const isError = entry.status === "error";
   const isDelivery = entry.kind === "outbound" || entry.kind === "delivery";
+  const isExtension = entry.kind === "extension";
   const stopped = entry.kind === "skipped" || entry.kind === "discovered";
   const detail = entry.detail || entry.summary;
+  const matchedExtension = isExtension
+    ? overview.extensions?.find(
+        (ext) =>
+          entry.summary.includes(ext.name) ||
+          (entry.detail?.includes(ext.name) ?? false) ||
+          (ext.title ? entry.summary.includes(ext.title) : false),
+      )
+    : undefined;
   return [
     makeStep("ingest", "收到平台事件", "done", `${pLabel} · ${entry.chatLabel ?? entry.scopeKey ?? "未指定"}`),
     makeStep("identity", "识别身份与来源", "done", entry.scopeKey ?? `事件 ${entry.kind}`),
     makeStep(
       "fast_path",
-      "控制指令与交互快通道",
-      "done",
-      entry.kind === "action" || entry.kind === "approval" ? "命中交互/控制快通道" : "常规消息",
+      "控制指令与扩展快通道",
+      isExtension && isError ? "failed" : "done",
+      isExtension
+        ? entry.summary
+        : entry.kind === "action" || entry.kind === "approval"
+          ? "命中交互/控制快通道"
+          : "常规消息",
+      isExtension ? detail : undefined,
+      undefined,
+      matchedExtension?.name,
     ),
     makeStep(
       "inbound_gate",

@@ -43,6 +43,7 @@ import type {
 } from "../shared/vocabulary.js";
 
 export * from "./api-accounts";
+export * from "./api-extensions";
 export * from "./api-filters";
 export {
   listWorldFilterPresets,
@@ -103,6 +104,8 @@ export async function getWorldOverview(): Promise<WorldOverviewResponse> {
     ...(Array.isArray(raw?.cursors) ? { cursors: raw.cursors } : {}),
     ...(Array.isArray(raw?.pendingOwners) ? { pendingOwners: raw.pendingOwners } : {}),
     ...(Array.isArray(raw?.filters) ? { filters: raw.filters } : {}),
+    ...(Array.isArray(raw?.extensions) ? { extensions: raw.extensions } : {}),
+    ...(Array.isArray(raw?.commands) ? { commands: raw.commands } : {}),
     ...(Array.isArray(raw?.workers) ? { workers: raw.workers } : {}),
     ...(Array.isArray(raw?.questions) ? { questions: raw.questions } : {}),
     recentActivity: Array.isArray(raw?.recentActivity) ? raw.recentActivity : [],

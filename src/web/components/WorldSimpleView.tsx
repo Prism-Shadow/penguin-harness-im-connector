@@ -26,6 +26,7 @@ import {
 import { ProactiveSendDrawer } from "./scope-detail/ProactiveSendDrawer";
 import { formatScopeHeaderTitle } from "./scope-detail/scope-helpers";
 import { CurrentSessionScopesSection } from "./CurrentSessionScopesSection";
+import { SimpleScopeCommandsRow } from "./extensions/SimpleScopeCommandsRow";
 import { MultiSessionBindingRow } from "./MultiSessionBindingRow";
 import { WorldUnboundSessionPane } from "./WorldUnboundSessionPane";
 import { countBotBoundSessions } from "../hooks/workspace-helpers";
@@ -316,20 +317,14 @@ function SimpleRightPane({ props, st, isNarrow }: {
           </div>
         )}
         {headerName && (
-          <EntityHeader
-            media={headerPlatformKind ? <WorldPlatformIcon platform={headerPlatformKind} size={24} showTitle={false} /> : undefined}
-            name={headerName}
-            level={2}
-            meta={headerMeta}
-          />
+          <EntityHeader media={headerPlatformKind ? <WorldPlatformIcon platform={headerPlatformKind} size={24} showTitle={false} /> : undefined} name={headerName} level={2} meta={headerMeta} />
         )}
         <SimpleDetailActions props={props} st={st} />
         {st.selectedScope && (
-          <MultiSessionBindingRow
-            scope={st.selectedScope} bindings={props.overview.bindings}
-            currentSessionId={props.currentSessionId} availableSessions={props.availableSessions}
-            onOpenSession={props.onOpenSession}
-          />
+          <>
+            <MultiSessionBindingRow scope={st.selectedScope} bindings={props.overview.bindings} currentSessionId={props.currentSessionId} availableSessions={props.availableSessions} onOpenSession={props.onOpenSession} />
+            <SimpleScopeCommandsRow scopeKey={st.selectedScope.scopeKey} commands={props.overview.commands} onViewExtensions={() => props.onOpenAdvanced("scripts", st.selectedScope!.scopeKey)} />
+          </>
         )}
         <RuledSection title="跟 AI 说一声" level={2}>
           <WorldChatComposer

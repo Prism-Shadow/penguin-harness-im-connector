@@ -168,6 +168,117 @@ const mocks = vi.hoisted(() => {
     if (/^\/api\/sessions\/[^/]+\/tasks$/.test(reqPath) && options?.method === "POST") {
       return { taskId: "task-r28-1", queued: false };
     }
+    if (reqPath === "/api/world/extensions") {
+      if (options?.method === "POST") {
+        const body = (options?.body ?? {}) as Record<string, unknown>;
+        const extName = String(body.name ?? "group-checkin");
+        return {
+          extension: {
+            name: extName,
+            title: String(body.title ?? "签到积分指令"),
+            description: String(body.description ?? "群签到与积分榜"),
+            filePath: `/tmp/world-extensions/${extName}.mjs`,
+            scopeKey: String(body.scopeKey ?? "*"),
+            enabled: body.enabled !== false,
+            mode: (body.mode as string) ?? "standard",
+            status: "active",
+            consecutiveFailures: 0,
+            activeRevision: 1,
+            manifest: {
+              name: extName,
+              title: String(body.title ?? "签到积分指令"),
+              version: "1.0.0",
+              description: "群签到与积分榜",
+              hooks: ["onCommand"],
+              commands: [{ name: "签到", description: "每日签到领积分", permission: "anyone" }],
+            },
+            createdAt: "2026-12-22T01:00:00Z",
+            updatedAt: "2026-12-22T01:00:00Z",
+          },
+          revision: {
+            id: 1,
+            extName,
+            revision: 1,
+            contentSha256: "abc1234567890def",
+            sourceCode: "export const manifest = {};",
+            source: "template",
+            status: "active",
+            createdAt: "2026-12-22T01:00:00Z",
+          },
+        };
+      }
+      return { extensions: [], commands: [], templates: [] };
+    }
+    if (/^\/api\/world\/extensions\/[^/]+\/source$/.test(reqPath)) {
+      const extName = decodeURIComponent(reqPath.split("/")[4] ?? "");
+      if (options?.method === "PUT") {
+        const body = (options?.body ?? {}) as Record<string, unknown>;
+        const content = String(body.content ?? "");
+        return {
+          extension: { name: extName, activeRevision: 2 },
+          revision: { id: 2, extName, revision: 2, contentSha256: "fedcba0987654321", sourceCode: content, source: "local", status: "active", createdAt: "2026-12-22T02:00:00Z" },
+          source: { name: extName, filePath: `/tmp/world-extensions/${extName}.mjs`, content, sha256: "fedcba0987654321", activeRevision: 2, updatedAt: "2026-12-22T02:00:00Z" },
+        };
+      }
+      return {
+        name: extName,
+        filePath: `/tmp/world-extensions/${extName}.mjs`,
+        content: "export async function onCommand() { return { action: 'reply', text: '签到成功' }; }",
+        sha256: "abc1234567890def",
+        activeRevision: 1,
+        updatedAt: "2026-12-22T01:00:00Z",
+      };
+    }
+    if (/^\/api\/world\/extensions\/[^/]+\/revisions$/.test(reqPath)) {
+      const extName = decodeURIComponent(reqPath.split("/")[4] ?? "");
+      return {
+        revisions: [
+          { id: 2, extName, revision: 2, contentSha256: "1122334455667788", sourceCode: "export const v = 2;", source: "local", status: "active", note: "修复连签计数", createdAt: "2026-12-22T02:00:00Z" },
+          { id: 1, extName, revision: 1, contentSha256: "9988776655443322", sourceCode: "export const v = 1;", source: "template", status: "history", note: "模板初始化", createdAt: "2026-12-22T01:00:00Z" },
+        ],
+      };
+    }
+    if (/^\/api\/world\/extensions\/[^/]+\/rollback$/.test(reqPath)) {
+      const extName = decodeURIComponent(reqPath.split("/")[4] ?? "");
+      const body = (options?.body ?? {}) as Record<string, unknown>;
+      return {
+        extension: { name: extName, activeRevision: Number(body.revision ?? 1) },
+        revision: { id: 3, extName, revision: Number(body.revision ?? 1), contentSha256: "9988776655443322", sourceCode: "export const v = 1;", source: "rollback", status: "active", createdAt: "2026-12-22T03:00:00Z" },
+      };
+    }
+    if (/^\/api\/world\/extensions\/[^/]+\/dry-run$/.test(reqPath)) {
+      const extName = decodeURIComponent(reqPath.split("/")[4] ?? "");
+      return {
+        ok: true,
+        extName,
+        hook: "onCommand",
+        decision: { action: "reply", text: "签到成功！获得 +18 积分，已连续签到 3 天。" },
+        durationMs: 6,
+        logs: ["[checkin] user=试跑用户 streak=3"],
+        repliedText: "签到成功！获得 +18 积分，已连续签到 3 天。",
+        sideEffects: false,
+      };
+    }
+    if (/^\/api\/world\/extensions\/[^/]+\/kv$/.test(reqPath)) {
+      const extName = decodeURIComponent(reqPath.split("/")[4] ?? "");
+      return {
+        entries: [
+          { extName, scopeKey: "telegram/bot42/group/-10088/topic/7", key: "points:u1", value: { score: 88, streak: 3 }, updatedAt: "2026-12-22T02:30:00Z" },
+        ],
+      };
+    }
+    if (/^\/api\/world\/extensions\/[^/]+\/reload$/.test(reqPath)) {
+      const extName = decodeURIComponent(reqPath.split("/")[4] ?? "");
+      return { ok: true, extension: { name: extName, status: "active" } };
+    }
+    if (/^\/api\/world\/extensions\/[^/]+$/.test(reqPath)) {
+      const extName = decodeURIComponent(reqPath.split("/")[4] ?? "");
+      if (options?.method === "DELETE") return { ok: true, deleted: true };
+      return { extension: { name: extName, ...(options?.body as Record<string, unknown>) } };
+    }
+    if (reqPath === "/api/world/commands") {
+      return { commands: [] };
+    }
     if (reqPath === "/api/world/overview") {
       return { bots: [], scopes: [], bindings: [], accounts: [], approvals: [], recentActivity: [] };
     }
@@ -812,6 +923,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(dockHtml).toContain("接入");
     expect(dockHtml).toContain("高级视图");
     expect(dockHtml).not.toContain(">脚本<");
+    expect(dockHtml).not.toContain(">扩展<");
     expect(dockHtml).not.toContain(">链路<");
     expect(dockHtml).not.toContain(">规则<");
 
@@ -1440,7 +1552,7 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(advancedHeaderHtml).toContain('data-ui="dropdown"');
     expect(advancedHeaderHtml).toContain("空间");
     expect(advancedHeaderHtml).toContain("规则");
-    expect(advancedHeaderHtml).toContain("脚本");
+    expect(advancedHeaderHtml).toContain("扩展");
     expect(advancedHeaderHtml).toContain("链路");
 
     // 2. Simple View renders everyday-Chinese status, compact actions, editable composer, and on-demand advanced link
@@ -1746,5 +1858,371 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(html).toContain("暂无消息流转记录");
     expect(html).toContain("待模拟");
     expect(html).not.toContain("正在自动重连");
+  });
+
+  it("C6: supports api-extensions wrappers, Simple View extension guide & quick-commands row, Extensions Workbench, and Explain extension deep-link", async () => {
+    const overview = makeSampleOverview();
+    const scopeKey = overview.scopes[0]!.scopeKey;
+    const sampleExtension = {
+      name: "group-checkin",
+      title: "签到积分指令",
+      description: "每日签到领积分与连签排行",
+      filePath: "/tmp/world-extensions/group-checkin.mjs",
+      scopeKey,
+      enabled: true,
+      mode: "standard" as const,
+      status: "active" as const,
+      consecutiveFailures: 0,
+      activeRevision: 2,
+      manifest: {
+        name: "group-checkin",
+        title: "签到积分指令",
+        version: "1.0.0",
+        description: "每日签到领积分与连签排行",
+        hooks: ["onCommand" as const],
+        commands: [
+          { name: "签到", description: "每日签到领积分", permission: "anyone" as const },
+          { name: "积分", description: "查看个人积分", permission: "anyone" as const },
+        ],
+      },
+      createdAt: "2026-12-22T01:00:00Z",
+      updatedAt: "2026-12-22T02:00:00Z",
+    };
+    const sampleCommands = [
+      {
+        name: "stop",
+        aliases: ["停止"],
+        usage: "/stop",
+        description: "中止当前正在进行的 AI 回复",
+        permission: "trusted_owner" as const,
+        source: "builtin" as const,
+        scopeKey: "*",
+        reserved: true,
+      },
+      {
+        name: "签到",
+        aliases: ["checkin"],
+        usage: "/签到",
+        description: "每日签到领积分",
+        permission: "anyone" as const,
+        source: "extension" as const,
+        extensionName: "group-checkin",
+        scopeKey,
+      },
+      {
+        name: "积分",
+        aliases: [],
+        usage: "/积分",
+        description: "查看当前积分与连签天数",
+        permission: "anyone" as const,
+        source: "extension" as const,
+        extensionName: "group-checkin",
+        scopeKey,
+      },
+    ];
+
+    // 1. Typed API wrappers re-exported from src/web/api.ts
+    const api = await importWeb<Record<string, (...args: unknown[]) => Promise<unknown>>>("../src/web/api.ts");
+    await api.listWorldExtensions!();
+    await api.createWorldExtension!({ name: "group-checkin", templateId: "checkin", scopeKey });
+    await api.fetchWorldExtensionSource!("group-checkin");
+    await api.saveWorldExtensionSource!("group-checkin", { content: "export const x = 1;", note: "v2" });
+    await api.patchWorldExtension!("group-checkin", { enabled: false, mode: "restricted" });
+    await api.reloadWorldExtension!("group-checkin");
+    await api.listWorldExtensionRevisions!("group-checkin", 10);
+    await api.rollbackWorldExtensionRevision!("group-checkin", 1);
+    await api.dryRunWorldExtension!("group-checkin", { kind: "message", text: "/签到", scopeKey });
+    await api.listWorldExtensionKv!("group-checkin", { scopeKey, prefix: "points:" });
+    await api.listWorldCommands!(scopeKey);
+    await api.deleteWorldExtension!("group-checkin");
+
+    const paths = mocks.apiFetchCalls.map((c) => `${String(c.options?.method ?? "GET")} ${c.path}`);
+    expect(paths).toContain("GET /api/world/extensions");
+    expect(paths).toContain("POST /api/world/extensions");
+    expect(paths).toContain("GET /api/world/extensions/group-checkin/source");
+    expect(paths).toContain("PUT /api/world/extensions/group-checkin/source");
+    expect(paths).toContain("PATCH /api/world/extensions/group-checkin");
+    expect(paths).toContain("POST /api/world/extensions/group-checkin/reload");
+    expect(paths).toContain("GET /api/world/extensions/group-checkin/revisions");
+    expect(paths).toContain("POST /api/world/extensions/group-checkin/rollback");
+    expect(paths).toContain("POST /api/world/extensions/group-checkin/dry-run");
+    expect(paths).toContain("GET /api/world/extensions/group-checkin/kv");
+    expect(paths).toContain("GET /api/world/commands");
+    expect(paths).toContain("DELETE /api/world/extensions/group-checkin");
+
+    // 2. Simple View: preset + inspirations + zero-noise quick-commands row
+    const intentsMod = await importWeb<{
+      buildScopeIntents: (scope: WorldScopeNode) => Array<{
+        id: string;
+        title: string;
+        prompt: string;
+        inspirations: ReadonlyArray<{ label: string; prompt: string }>;
+      }>;
+    }>("../src/web/components/WorldSimpleIntents.ts");
+    const imIntents = intentsMod.buildScopeIntents(overview.scopes[0]!);
+    const extIntent = imIntents.find((i) => i.id === "im-extension-play");
+    expect(extIntent).toBeDefined();
+    expect(extIntent!.title).toBe("给群加个小指令或自动玩法");
+    expect(extIntent!.prompt).toContain("world_extension");
+    expect(extIntent!.inspirations.map((i) => i.label)).toEqual([
+      "加个 /签到 和积分榜",
+      "新人进群自动发欢迎语",
+      "每天定时总结群里聊了什么",
+    ]);
+
+    const { WorldSimpleView } = await importWeb<{
+      WorldSimpleView: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/WorldSimpleView.tsx");
+
+    // Zero-noise when no extension commands match
+    const simpleNoCmdHtml = renderToStaticMarkup(
+      h(WorldSimpleView as never, {
+        overview,
+        busy: false,
+        chatSending: false,
+        onSendChat: vi.fn(async () => true),
+        onOpenAdvanced: vi.fn(),
+        onRefresh: vi.fn(async () => undefined),
+      }),
+    );
+    expect(simpleNoCmdHtml).toContain("给群加个小指令或自动玩法");
+    expect(simpleNoCmdHtml).not.toContain("条快捷指令");
+
+    // Quiet single ListRow when matching extension commands exist + "查看" jumps to scripts tab
+    mocks.renderedButtons.length = 0;
+    const onOpenAdvanced = vi.fn();
+    const simpleWithCmdHtml = renderToStaticMarkup(
+      h(WorldSimpleView as never, {
+        overview: { ...overview, extensions: [sampleExtension], commands: sampleCommands },
+        busy: false,
+        chatSending: false,
+        onSendChat: vi.fn(async () => true),
+        onOpenAdvanced,
+        onRefresh: vi.fn(async () => undefined),
+      }),
+    );
+    expect(simpleWithCmdHtml).toContain("已启用 2 条快捷指令");
+    expect(simpleWithCmdHtml).toContain("/签到 · /积分");
+    const viewCmdBtn = mocks.renderedButtons.find((b) => b.label === "查看");
+    expect(viewCmdBtn).toBeDefined();
+    viewCmdBtn!.onClick?.();
+    expect(onOpenAdvanced).toHaveBeenCalledWith("scripts", scopeKey);
+
+    // 3. Advanced View: WorldFiltersPanel sub-tabs + Extensions table + Commands table + Drawers
+    const { WorldFiltersPanel } = await importWeb<{
+      WorldFiltersPanel: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/WorldFiltersPanel.tsx");
+    mocks.renderedButtons.length = 0;
+    const onRefresh = vi.fn(async () => undefined);
+    const extPanelHtml = renderToStaticMarkup(
+      h(WorldFiltersPanel as never, {
+        overview: { ...overview, extensions: [sampleExtension], commands: sampleCommands },
+        filters: overview.filters ?? [],
+        extensions: [sampleExtension],
+        commands: sampleCommands,
+        selectedScopeKey: scopeKey,
+        busy: false,
+        onRefresh,
+      }),
+    );
+    expect(extPanelHtml).toContain("插件与指令 (1)");
+    expect(extPanelHtml).toContain("收发过滤脚本 (2)");
+    expect(extPanelHtml).toContain("已注册斜杠指令");
+    expect(extPanelHtml).toContain("内置 1 · 扩展 2");
+    expect(extPanelHtml).toContain("/stop");
+    expect(extPanelHtml).toContain("/签到");
+    expect(extPanelHtml).toContain("签到积分指令");
+    expect(extPanelHtml).toContain("group-checkin");
+    expect(extPanelHtml).toContain("编辑");
+    expect(extPanelHtml).toContain("试跑");
+    expect(extPanelHtml).toContain("重载");
+    expect(extPanelHtml).toContain("停用");
+    expect(extPanelHtml).toContain("删除");
+
+    const reloadBtn = mocks.renderedButtons.find((b) => b.label === "重载");
+    expect(reloadBtn).toBeDefined();
+    reloadBtn!.onClick?.();
+    await vi.waitFor(() => {
+      expect(mocks.apiFetch).toHaveBeenCalledWith(
+        "/api/world/extensions/group-checkin/reload",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+
+    // ExtensionCreateDrawer: 4 templates + custom form + template creation callback
+    const { ExtensionCreateDrawer } = await importWeb<{
+      ExtensionCreateDrawer: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionCreateDrawer.tsx");
+    mocks.renderedButtons.length = 0;
+    const onCreated = vi.fn();
+    const createHtml = renderToStaticMarkup(
+      h(ExtensionCreateDrawer as never, {
+        open: true,
+        bindings: overview.bindings,
+        scopes: overview.scopes,
+        defaultScopeKey: scopeKey,
+        onCreated,
+        onRefresh,
+        onClose: vi.fn(),
+      }),
+    );
+    expect(createHtml).toContain("签到积分指令");
+    expect(createHtml).toContain("关键词秒回");
+    expect(createHtml).toContain("新人入群欢迎");
+    expect(createHtml).toContain("定时群聊摘要");
+    expect(createHtml).toContain("高级选项");
+    expect(createHtml).toContain("受限模式");
+    const useTemplateBtn = mocks.renderedButtons.find((b) => b.label === "使用");
+    expect(useTemplateBtn).toBeDefined();
+    useTemplateBtn!.onClick?.();
+    await vi.waitFor(() => {
+      expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ name: "group-checkin" }));
+    });
+
+    // ExtensionWorkbenchDrawer: 4 tabs (source, revisions, dryrun, kv)
+    const { ExtensionWorkbenchDrawer } = await importWeb<{
+      ExtensionWorkbenchDrawer: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionWorkbenchDrawer.tsx");
+
+    const wbSourceHtml = renderToStaticMarkup(
+      h(ExtensionWorkbenchDrawer as never, {
+        open: true,
+        extension: sampleExtension,
+        initialTab: "source",
+        initialSource: {
+          name: "group-checkin",
+          filePath: "/tmp/world-extensions/group-checkin.mjs",
+          content: "export async function onCommand() {}",
+          sha256: "abc1234567890def",
+          activeRevision: 2,
+          updatedAt: "2026-12-22T02:00:00Z",
+        },
+        onRefresh,
+        onClose: vi.fn(),
+      }),
+    );
+    expect(wbSourceHtml).toContain("源码编辑");
+    expect(wbSourceHtml).toContain("版本对比");
+    expect(wbSourceHtml).toContain("模拟试跑");
+    expect(wbSourceHtml).toContain("状态数据");
+    expect(wbSourceHtml).toContain("height:380px");
+    expect(wbSourceHtml).toContain("热重载");
+    expect(wbSourceHtml).toContain("保存快照");
+    expect(wbSourceHtml).toContain("保存并试跑");
+    expect(wbSourceHtml).toContain("运行模式");
+
+    const wbRevsHtml = renderToStaticMarkup(
+      h(ExtensionWorkbenchDrawer as never, {
+        open: true,
+        extension: sampleExtension,
+        initialTab: "revisions",
+        initialRevisions: [
+          { id: 2, extName: "group-checkin", revision: 2, contentSha256: "11223344", sourceCode: "export const v = 2;", source: "local", status: "tripped", createdAt: "2026-12-22T02:00:00Z" },
+          { id: 1, extName: "group-checkin", revision: 1, contentSha256: "55667788", sourceCode: "export const v = 1;", source: "template", status: "history", createdAt: "2026-12-22T01:00:00Z" },
+        ],
+        onRefresh,
+        onClose: vi.fn(),
+      }),
+    );
+    expect(wbRevsHtml).toContain('data-ui="diff-viewer"');
+    expect(wbRevsHtml).toContain("已熔断");
+
+    const wbDryRunHtml = renderToStaticMarkup(
+      h(ExtensionWorkbenchDrawer as never, {
+        open: true,
+        extension: sampleExtension,
+        initialTab: "dryrun",
+        initialDryRunResult: {
+          ok: true,
+          extName: "group-checkin",
+          hook: "onCommand",
+          decision: { action: "reply", text: "签到成功！获得 +18 积分" },
+          durationMs: 6,
+          logs: ["[checkin] ok"],
+          repliedText: "签到成功！获得 +18 积分",
+          sideEffects: false,
+        },
+        onRefresh,
+        onClose: vi.fn(),
+      }),
+    );
+    expect(wbDryRunHtml).toContain("斜杠指令");
+    expect(wbDryRunHtml).toContain("新人入群");
+    expect(wbDryRunHtml).toContain("定时触发");
+    expect(wbDryRunHtml).toContain("出站改写");
+    expect(wbDryRunHtml).toContain("0 Token 秒回");
+    expect(wbDryRunHtml).toContain("签到成功！获得 +18 积分");
+    expect(wbDryRunHtml).toContain("6ms");
+
+    const wbKvHtml = renderToStaticMarkup(
+      h(ExtensionWorkbenchDrawer as never, {
+        open: true,
+        extension: sampleExtension,
+        initialTab: "kv",
+        initialKvEntries: [
+          { extName: "group-checkin", scopeKey, key: "points:u1", value: { score: 88 }, updatedAt: "2026-12-22T02:30:00Z" },
+        ],
+        onRefresh,
+        onClose: vi.fn(),
+      }),
+    );
+    expect(wbKvHtml).toContain("points:u1");
+    expect(wbKvHtml).toContain("88");
+
+    // 4. Explain 8-Step Upgrade: extensionName jump action + extension activity bucket
+    const { WorldExplainPanel, toStepLineItems } = await importWeb<{
+      WorldExplainPanel: (props: Record<string, unknown>) => unknown;
+      toStepLineItems: (
+        steps: unknown[],
+        onOpenFilter?: (n: string) => void,
+        onOpenExt?: (n: string) => void,
+      ) => Array<{ key: string; detail?: unknown }>;
+    }>("../src/web/components/WorldExplainPanel.tsx");
+
+    mocks.renderedButtons.length = 0;
+    const onOpenExtensionDrawer = vi.fn();
+    const stepItems = toStepLineItems(
+      [
+        {
+          key: "fast_path",
+          title: "控制指令与扩展快通道",
+          state: "done",
+          fact: "命中扩展 /签到（0 Token 秒回）",
+          extensionName: "group-checkin",
+        },
+      ],
+      undefined,
+      onOpenExtensionDrawer,
+    );
+    const stepHtml = renderToStaticMarkup(h("div", null, stepItems[0]?.detail as never));
+    expect(stepHtml).toContain("查看扩展 →");
+    const jumpExtBtn = mocks.renderedButtons.find((b) => b.label === "查看扩展 →");
+    expect(jumpExtBtn).toBeDefined();
+    jumpExtBtn!.onClick?.();
+    expect(onOpenExtensionDrawer).toHaveBeenCalledWith("group-checkin");
+
+    const explainExtHtml = renderToStaticMarkup(
+      h(WorldExplainPanel as never, {
+        overview: {
+          ...overview,
+          extensions: [sampleExtension],
+          recentActivity: [
+            {
+              id: "act-ext-1",
+              kind: "extension",
+              status: "ok",
+              platform: "telegram",
+              scopeKey,
+              chatLabel: "核心研发群",
+              summary: "扩展 group-checkin 响应 /签到（0 Token 秒回）",
+              at: "2026-12-22T02:35:00Z",
+            },
+          ],
+        },
+        onOpenExtensionDrawer,
+      }),
+    );
+    expect(explainExtHtml).toContain("扩展/指令 (1)");
+    expect(explainExtHtml).toContain("查看扩展 →");
   });
 });
