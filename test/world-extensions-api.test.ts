@@ -189,47 +189,49 @@ const SAMPLE_PING_EXT_V2 = `export default {
 };
 `;
 
+async function createAgentEnvFixture(
+  tag: string,
+  getTrigger: () => WorldSessionTriggerOrigin,
+  onBlock?: (toolName: string) => void,
+) {
+  const live = await createLiveFixture();
+  const { dataRoot, worldState, messagingHistory, controller } = live;
+  const agentController: WorldAgentToolsController = {
+    status: () => controller.status(),
+    explainEvent: (req) => controller.explainEvent(req),
+    buildScopeCapabilityMatrix: (input) => controller.buildScopeCapabilityMatrix(input),
+    getSetupGuides: () => controller.getSetupGuides(),
+    requestCrossGroupShare: (s, o) => controller.requestCrossGroupShare(s, o),
+    requestGroupReopenApproval: (s, o) => controller.requestGroupReopenApproval(s, o),
+    requestFileSendApproval: (s, o) => controller.requestFileSendApproval(s, o),
+    sendProactiveMessage: (a) => controller.sendProactiveMessage(a),
+    manageScopeBinding: (a) => controller.manageScopeBinding(a),
+    callScopeAction: (a) => controller.callScopeAction(a),
+    getExtensionManager: () => controller.getExtensionManager(),
+    listExtensions: (f) => controller.listExtensions(f),
+    listRegisteredCommands: (s) => controller.listRegisteredCommands(s),
+    requestExtensionWriteApproval: (i) => controller.requestExtensionWriteApproval(i),
+    getActiveTriggerOrigin: getTrigger,
+    getMemberToolPolicy: () => "chat_only",
+    ...(onBlock ? { recordToolGuardBlock: (i) => onBlock(i.toolName) } : {}),
+  };
+  const unregTools = registerHostToolsProvider(`test.${tag}.tools`, (ctx) =>
+    createWorldAgentTools({ worldState, messagingHistory, controller: agentController }, ctx),
+  );
+  const unregGuard = registerHostToolGuard(`test.${tag}.guard`, createWorldHostToolGuard(agentController));
+  cleanups.push(() => { unregGuard(); unregTools(); });
+  const env = new Environment({
+    workspaceDir: dataRoot,
+    toolConfig: { customTools: [], mcpServers: [] },
+    sessionContext: { projectId: "p1", sessionId: `sess_${tag}`, agentId: "a1" },
+  });
+  return { ...live, env };
+}
+
 describe("C5: World Extension Agent Tool, Security Guard, REST API & CLI", () => {
   it("L5 world_extension: local_desktop full lifecycle (templates, scaffold, save + auto dry_run, commands, kv, rollback, delete)", async () => {
-    const { dataRoot, worldState, messagingHistory, controller } = await createLiveFixture();
-
     const trigger: WorldSessionTriggerOrigin = { tier: "local_desktop", startedAtMs: Date.now() };
-    const agentController: WorldAgentToolsController = {
-      status: () => controller.status(),
-      explainEvent: (req) => controller.explainEvent(req),
-      buildScopeCapabilityMatrix: (input) => controller.buildScopeCapabilityMatrix(input),
-      getSetupGuides: () => controller.getSetupGuides(),
-      requestCrossGroupShare: (s, o) => controller.requestCrossGroupShare(s, o),
-      requestGroupReopenApproval: (s, o) => controller.requestGroupReopenApproval(s, o),
-      requestFileSendApproval: (s, o) => controller.requestFileSendApproval(s, o),
-      sendProactiveMessage: (a) => controller.sendProactiveMessage(a),
-      manageScopeBinding: (a) => controller.manageScopeBinding(a),
-      callScopeAction: (a) => controller.callScopeAction(a),
-      getExtensionManager: () => controller.getExtensionManager(),
-      listExtensions: (f) => controller.listExtensions(f),
-      listRegisteredCommands: (s) => controller.listRegisteredCommands(s),
-      requestExtensionWriteApproval: (i) => controller.requestExtensionWriteApproval(i),
-      getActiveTriggerOrigin: () => trigger,
-      getMemberToolPolicy: () => "chat_only",
-    };
-
-    const unregisterTools = registerHostToolsProvider("test.c5.tools", (ctx) =>
-      createWorldAgentTools({ worldState, messagingHistory, controller: agentController }, ctx),
-    );
-    const unregisterGuard = registerHostToolGuard(
-      "test.c5.guard",
-      createWorldHostToolGuard(agentController),
-    );
-    cleanups.push(() => {
-      unregisterGuard();
-      unregisterTools();
-    });
-
-    const env = new Environment({
-      workspaceDir: dataRoot,
-      toolConfig: { customTools: [], mcpServers: [] },
-      sessionContext: { projectId: "p1", sessionId: "sess_c5_desktop", agentId: "a1" },
-    });
+    const { worldState, env } = await createAgentEnvFixture("c5.desktop", () => trigger);
 
     expect(env.toolPermission("world_extension")).toBe("rw");
 
@@ -332,8 +334,6 @@ describe("C5: World Extension Agent Tool, Security Guard, REST API & CLI", () =>
   });
 
   it("L5 security guard: trusted_controller from IM triggers extension_write approval (and approving applies it); untrusted_member blocked by HostToolGuard", async () => {
-    const { dataRoot, worldState, messagingHistory, controller } = await createLiveFixture();
-
     let currentTrigger: WorldSessionTriggerOrigin = {
       tier: "trusted_controller",
       platform: "telegram",
@@ -343,44 +343,11 @@ describe("C5: World Extension Agent Tool, Security Guard, REST API & CLI", () =>
       startedAtMs: Date.now(),
     };
     const blockedTools: string[] = [];
-
-    const agentController: WorldAgentToolsController = {
-      status: () => controller.status(),
-      explainEvent: (req) => controller.explainEvent(req),
-      buildScopeCapabilityMatrix: (input) => controller.buildScopeCapabilityMatrix(input),
-      getSetupGuides: () => controller.getSetupGuides(),
-      requestCrossGroupShare: (s, o) => controller.requestCrossGroupShare(s, o),
-      requestGroupReopenApproval: (s, o) => controller.requestGroupReopenApproval(s, o),
-      requestFileSendApproval: (s, o) => controller.requestFileSendApproval(s, o),
-      sendProactiveMessage: (a) => controller.sendProactiveMessage(a),
-      manageScopeBinding: (a) => controller.manageScopeBinding(a),
-      callScopeAction: (a) => controller.callScopeAction(a),
-      getExtensionManager: () => controller.getExtensionManager(),
-      listExtensions: (f) => controller.listExtensions(f),
-      listRegisteredCommands: (s) => controller.listRegisteredCommands(s),
-      requestExtensionWriteApproval: (i) => controller.requestExtensionWriteApproval(i),
-      getActiveTriggerOrigin: () => currentTrigger,
-      getMemberToolPolicy: () => "chat_only",
-      recordToolGuardBlock: (i) => blockedTools.push(i.toolName),
-    };
-
-    const unregisterTools = registerHostToolsProvider("test.c5.sec.tools", (ctx) =>
-      createWorldAgentTools({ worldState, messagingHistory, controller: agentController }, ctx),
+    const { controller, env } = await createAgentEnvFixture(
+      "c5.sec",
+      () => currentTrigger,
+      (name) => blockedTools.push(name),
     );
-    const unregisterGuard = registerHostToolGuard(
-      "test.c5.sec.guard",
-      createWorldHostToolGuard(agentController),
-    );
-    cleanups.push(() => {
-      unregisterGuard();
-      unregisterTools();
-    });
-
-    const env = new Environment({
-      workspaceDir: dataRoot,
-      toolConfig: { customTools: [], mcpServers: [] },
-      sessionContext: { projectId: "p1", sessionId: "sess_c5_im", agentId: "a1" },
-    });
 
     // 1. External-chat trusted_controller attempting save -> syntax checked + dry-run -> approval_required
     const pendingRes = await runTool(env, "world_extension", {
@@ -682,5 +649,175 @@ describe("C5: World Extension Agent Tool, Security Guard, REST API & CLI", () =>
     const del = await execCli(app, ["ext", "delete", "cli-checkin", "--json"]);
     expect(del.code).toBe(0);
     expect(JSON.parse(del.stdout)).toEqual({ ok: true, deleted: true });
+  });
+});
+
+const SAMPLE_PKG_FILES: Record<string, string> = {
+  "manifest.json": JSON.stringify({
+    name: "digest-pkg",
+    title: "分层日报插件",
+    version: "1.0.0",
+    entry: "index.mjs",
+    configSchema: [
+      { key: "topN", label: "榜单人数", type: "number", default: 3 },
+      { key: "tag", label: "标题前缀", type: "string", default: "日报" },
+    ],
+  }, null, 2),
+  "lib/fmt.mjs": 'export function fmtTitle(tag, n) { return `[${tag}:top${n}]`; }\n',
+  "SKILL.md": "# Digest Skill\nBe concise.\n",
+  "index.mjs": `import { fmtTitle } from "./lib/fmt.mjs";
+export default function setup(api) {
+  api.command({ name: "report", description: "生成日报", permission: "anyone" }, async (_cmd, ctx) => {
+    const cfg = await ctx.config.get();
+    const head = fmtTitle(cfg.tag, cfg.topN);
+    await ctx.files.write("reports/daily.md", head + "\\nhello");
+    const html = await ctx.files.write("reports/card.html", "<h1>" + head + "</h1>");
+    return ctx.reply({ text: head + " " + html.url, files: [{ dataFile: "reports/daily.md" }] });
+  });
+}
+`,
+};
+
+const jsonReq = (app: Hono<AppEnv>, method: string, url: string, body: unknown) =>
+  app.request(url, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+describe("C9: Level 2 Multi-File Packages, Per-Scope Config, Data-Files & CLI", () => {
+  it("L6 REST routes: package create, files-source, config, data-files + HTML CSP & CLI parity", async () => {
+    const { app, controller } = await createLiveFixture();
+
+    const createRes = await jsonReq(app, "POST", "/api/world/extensions", { name: "digest-pkg", files: SAMPLE_PKG_FILES });
+    expect(createRes.status).toBe(201);
+    expect(((await createRes.json()) as { extension: WorldExtensionRecord }).extension.packageKind).toBe("directory");
+
+    const listFilesRes = await app.request("/api/world/extensions/digest-pkg/files-source");
+    expect(listFilesRes.status).toBe(200);
+    const listFiles = (await listFilesRes.json()) as { packageKind: string; files: Array<{ relPath: string }> };
+    expect(listFiles.packageKind).toBe("directory");
+    expect(listFiles.files.map((f) => f.relPath)).toEqual(["index.mjs", "lib/fmt.mjs", "manifest.json", "SKILL.md"]);
+
+    const readFmt = (await (await app.request("/api/world/extensions/digest-pkg/files-source?relPath=lib/fmt.mjs")).json()) as {
+      content: string; sha256: string;
+    };
+    expect(readFmt.content).toContain("fmtTitle");
+    expect(readFmt.sha256.length).toBe(64);
+
+    expect((await jsonReq(app, "PUT", "/api/world/extensions/digest-pkg/files-source", { relPath: "lib/fmt.mjs", content: "export function {{{" })).status).toBe(400);
+    expect((await jsonReq(app, "PUT", "/api/world/extensions/digest-pkg/files-source", {
+      relPath: "lib/fmt.mjs",
+      content: 'export function fmtTitle(tag, n) { return `<${tag}#${n}>`; }\n',
+    })).status).toBe(200);
+
+    const cfg0 = (await (await app.request("/api/world/extensions/digest-pkg/config")).json()) as { schema: unknown[]; effective: Record<string, unknown> };
+    expect(cfg0.schema).toHaveLength(2);
+    expect(cfg0.effective).toEqual({ topN: 3, tag: "日报" });
+
+    expect((await jsonReq(app, "PATCH", "/api/world/extensions/digest-pkg/config", { scopeKey: "*", config: { topN: 5 } })).status).toBe(200);
+    expect((await jsonReq(app, "PATCH", "/api/world/extensions/digest-pkg/config", { scopeKey: "telegram/b1/group/-1001", config: { tag: "周报" } })).status).toBe(200);
+    const scopedCfg = (await (await app.request("/api/world/extensions/digest-pkg/config?scopeKey=telegram%2Fb1%2Fgroup%2F-1001")).json()) as {
+      effective: Record<string, unknown>; persisted: Record<string, unknown>; scopes: string[];
+    };
+    expect(scopedCfg.effective).toEqual({ topN: 5, tag: "周报" });
+    expect(scopedCfg.persisted).toEqual({ tag: "周报" });
+    expect(scopedCfg.scopes).toEqual(["*", "telegram/b1/group/-1001"]);
+
+    const runRes = await controller.getExtensionManager().dispatchPreGateEvent({
+      kind: "message", subType: "text", eventId: "ev_c9_1", platform: "telegram", botId: "b1",
+      scopeKey: "telegram/b1/group/-1001", chatId: "-1001", chatKind: "group",
+      senderTrustTier: "trusted_controller", text: "/report", timestamp: new Date().toISOString(),
+    });
+    expect(runRes.decision.action).toBe("reply");
+    if (runRes.decision.action === "reply") expect(runRes.decision.text).toContain("<周报#5>");
+
+    const dataList = (await (await app.request("/api/world/extensions/digest-pkg/data-files?prefix=reports/")).json()) as {
+      files: Array<{ relPath: string; url: string }>;
+    };
+    expect(dataList.files.map((f) => f.relPath)).toEqual(["reports/card.html", "reports/daily.md"]);
+    for (const targetUrl of [
+      dataList.files[0]!.url,
+      "/api/world/extensions/digest-pkg/data-files/reports/card.html",
+      "/api/world/extensions/digest-pkg/data-files?path=reports/card.html",
+    ]) {
+      const dl = await app.request(targetUrl);
+      expect(dl.status).toBe(200);
+      expect(dl.headers.get("content-type")).toContain("text/html");
+      expect(dl.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(dl.headers.get("content-security-policy")).toBe(
+        "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; script-src 'none'",
+      );
+      expect(await dl.text()).toContain("<h1><周报#5></h1>");
+    }
+
+    expect((await app.request("/api/world/extensions/digest-pkg/data-files/..%2Fmanifest.json")).status).toBe(400);
+    expect((await app.request("/api/world/extensions/digest-pkg/data-files?path=..%2Fmanifest.json")).status).toBe(400);
+    expect((await app.request("/api/world/extensions/digest-pkg/data-files/missing.txt")).status).toBe(404);
+
+    // L7 CLI parity: files, config, data
+    const cliFiles = await execCli(app, ["ext", "files", "digest-pkg", "--json"]);
+    expect(cliFiles.code).toBe(0);
+    expect(JSON.parse(cliFiles.stdout).count).toBe(4);
+    expect((await execCli(app, ["ext", "files", "digest-pkg", "--read", "SKILL.md"])).stdout).toContain("Digest Skill");
+    const cliSetCfg = await execCli(app, ["ext", "config", "digest-pkg", "--scope", "telegram/b1/group/-1001", "--set", '{"topN":9}', "--json"]);
+    expect(cliSetCfg.code).toBe(0);
+    expect(JSON.parse(cliSetCfg.stdout).effective.topN).toBe(9);
+    expect((await execCli(app, ["ext", "config", "digest-pkg", "--scope", "telegram/b1/group/-1001"])).stdout).toContain("周报");
+    const cliData = await execCli(app, ["ext", "data", "digest-pkg", "--json"]);
+    expect(cliData.code).toBe(0);
+    expect(JSON.parse(cliData.stdout).count).toBe(2);
+    expect((await execCli(app, ["ext", "data", "digest-pkg", "--read", "reports/daily.md"])).stdout).toContain("<周报#5>");
+  });
+
+  it("L5 world_extension C9 actions & 3-tier guard (save_package, list/read/write_file, config, data_files)", async () => {
+    let trigger: WorldSessionTriggerOrigin = { tier: "local_desktop", startedAtMs: Date.now() };
+    const { controller, env } = await createAgentEnvFixture("c9.tools", () => trigger);
+
+    const saved = await runTool(env, "world_extension", { action: "save_package", name: "digest-pkg", files: SAMPLE_PKG_FILES });
+    expect(saved.parsed.ok).toBe(true);
+    expect((saved.parsed.dryRun as WorldExtensionDryRunResult).repliedText).toContain("[日报:top3]");
+    expect((await runTool(env, "world_extension", { action: "list_files", name: "digest-pkg" })).parsed.count).toBe(4);
+    expect((await runTool(env, "world_extension", { action: "read_file", name: "digest-pkg", relPath: "SKILL.md" })).parsed.content).toContain("Digest Skill");
+
+    const wf = await runTool(env, "world_extension", {
+      action: "write_file", name: "digest-pkg", relPath: "lib/fmt.mjs",
+      content: 'export function fmtTitle(tag, n) { return `(${tag}:${n})`; }\n',
+    });
+    expect(wf.parsed.ok).toBe(true);
+    expect((wf.parsed.dryRun as WorldExtensionDryRunResult).repliedText).toContain("(日报:3)");
+
+    const setCfg = await runTool(env, "world_extension", { action: "set_config", name: "digest-pkg", scopeKey: "*", config: { topN: 8 } });
+    expect((setCfg.parsed.effective as Record<string, unknown>).topN).toBe(8);
+    expect(((await runTool(env, "world_extension", { action: "get_config", name: "digest-pkg" })).parsed.effective as Record<string, unknown>).topN).toBe(8);
+
+    await controller.getExtensionManager().dispatchPreGateEvent({
+      kind: "message", subType: "text", eventId: "ev_c9_l5", platform: "telegram", botId: "b1",
+      scopeKey: "telegram/b1/group/-1", chatId: "-1", chatKind: "group",
+      senderTrustTier: "trusted_controller", text: "/report", timestamp: new Date().toISOString(),
+    });
+    expect((await runTool(env, "world_extension", { action: "data_files", name: "digest-pkg" })).parsed.count).toBe(2);
+    const dfRead = await runTool(env, "world_extension", { action: "data_files", name: "digest-pkg", relPath: "reports/daily.md" });
+    expect(dfRead.parsed.ok).toBe(true);
+    expect(dfRead.parsed.content).toContain("(日报:8)");
+
+    trigger = { tier: "trusted_controller", platform: "telegram", botId: "b1", scopeKey: "telegram/b1/private/1", senderId: "1", startedAtMs: Date.now() };
+    expect((await runTool(env, "world_extension", { action: "save_package", name: "ext-pkg-2", files: SAMPLE_PKG_FILES })).parsed.status).toBe("approval_required");
+    expect((await runTool(env, "world_extension", { action: "write_file", name: "digest-pkg", relPath: "SKILL.md", content: "# Updated\n" })).parsed.status).toBe("approval_required");
+
+    trigger = { tier: "untrusted_member", platform: "telegram", botId: "b1", scopeKey: "telegram/b1/group/-1", senderId: "u2", startedAtMs: Date.now() };
+    for (const ro of [
+      { action: "list_files", name: "digest-pkg" },
+      { action: "read_file", name: "digest-pkg", relPath: "SKILL.md" },
+      { action: "get_config", name: "digest-pkg" },
+      { action: "data_files", name: "digest-pkg" },
+    ]) {
+      expect((await runTool(env, "world_extension", ro)).parsed.ok).toBe(true);
+    }
+    for (const wa of ["save_package", "write_file", "set_config"]) {
+      const recs: AmspRecord[] = [];
+      for await (const r of env.executeTool({
+        toolCall: toolCall({ name: "world_extension", arguments: JSON.stringify({ action: wa, name: "digest-pkg" }), toolCallId: `tc_c9_${wa}` }),
+      })) recs.push(r);
+      const last = recs[recs.length - 1]!.payload as { status: string; output: string };
+      expect(last.status).not.toBe("completed");
+      expect(last.output).toContain("安全边界拦截");
+    }
   });
 });

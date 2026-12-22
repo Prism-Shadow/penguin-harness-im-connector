@@ -22,6 +22,7 @@ import {
   type WorldCliIo,
   type WorldServerRequestConfig,
 } from "./http-client.js";
+import { runExtConfig, runExtData, runExtFiles } from "./ext-pkg-cmds.js";
 
 const VALID_MODES = new Set<string>(["standard", "restricted"]);
 
@@ -42,6 +43,9 @@ function formatExtUsage(): string {
     "  penguin world [--server <url>] ext delete <name> [--json]",
     "  penguin world [--server <url>] ext commands [--scope <scopeKey>] [--json]",
     "  penguin world [--server <url>] ext kv <name> [--scope <scopeKey>] [--prefix <p>] [--limit <n>] [--json]",
+    "  penguin world [--server <url>] ext files <name> [--read <relPath>] [--json]",
+    "  penguin world [--server <url>] ext config <name> [--scope <scopeKey>] [--set '<json>'] [--json]",
+    "  penguin world [--server <url>] ext data <name> [--read <relPath>] [--prefix <p>] [--json]",
     "",
   ].join("\n");
 }
@@ -734,9 +738,12 @@ export async function runExtSubcommand(
   }
   if (sub === "commands" || sub === "cmds") return await runExtCommands(subRest, config, io);
   if (sub === "kv") return await runExtKv(subRest, config, io);
+  if (sub === "files") return await runExtFiles(subRest, config, io);
+  if (sub === "config") return await runExtConfig(subRest, config, io);
+  if (sub === "data") return await runExtData(subRest, config, io);
 
   io.stderr.write(
-    `未知的 ext 子命令：${sub}（支持 ls、templates、create、read、save、test、reload、revisions、rollback、toggle、mode、delete、commands、kv）。\n`,
+    `未知的 ext 子命令：${sub}（支持 ls、templates、create、read、save、test、reload、revisions、rollback、toggle、mode、delete、commands、kv、files、config、data）。\n`,
   );
   return 1;
 }

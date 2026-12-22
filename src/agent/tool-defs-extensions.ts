@@ -1,9 +1,10 @@
 /**
  * World Extension Runtime Agent Tool (`world_extension`) — L5.
  *
- * Lets Penguin AI list, inspect, scaffold, write, dry-run, hot-reload, rollback,
- * toggle, isolate, and manage zero-dependency ESM World Extensions with a strict
- * 3-tier self-modification security guard:
+ * Lets Penguin AI list, inspect, scaffold, write (Level 1 single-file & Level 2
+ * multi-file directory packages), edit package files, read/update per-scope configs,
+ * inspect runtime data files, dry-run, hot-reload, rollback, toggle, isolate, and
+ * manage zero-dependency ESM World Extensions with a strict 3-tier self-modification guard:
  * - `untrusted_member`: blocked by HostToolGuard & in-tool guard on all write actions.
  * - `local_desktop`: saves, syntax-checks (`node --check`), hot-reloads, and runs an
  *   automatic zero-side-effect dry-run so the AI verifies its code immediately.
@@ -12,28 +13,12 @@
  *   approval so the human owner reviews Diff + Dry-Run before activation.
  *
  * Strict DAG rule: imports only `node:*`, L0 (`../shared/`), L4 (`../engine/`),
- * and `./tool-guard.js`.
+ * `./tool-guard.js`, and `./tool-defs-extensions-pkg.js`.
  */
-import { randomUUID } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import type { BuiltinTool, HostToolContext, ToolExecutionContext } from "@prismshadow/penguin-core";
 import type { WorldExtensionManager } from "../engine/extension-manager.js";
-import { buildDryRunContext } from "../engine/extension-storage.js";
 import { renderExtensionTemplate } from "../engine/extension-templates.js";
-import type {
-  WorldApprovalRecord,
-  WorldChatKind,
-  WorldEventKind,
-  WorldEventSubType,
-  WorldExtensionDryRunInput,
-  WorldExtensionDryRunResult,
-  WorldExtensionHookName,
-  WorldExtensionMode,
-  WorldExtensionRecord,
-  WorldPlatform,
-  WorldSenderTrustTier,
-} from "../shared/vocabulary.js";
+import type { WorldExtensionMode } from "../shared/vocabulary.js";
 import {
   asNonEmptyString,
   asOptBool,
@@ -42,7 +27,6 @@ import {
   emitJsonResult,
   failCaught,
   failFatal,
-  isWorldPlatform,
   numProp,
   objProp,
   READ_ONLY_EXTENSION_ACTIONS,
@@ -52,6 +36,17 @@ import {
   strProp,
   type WorldAgentToolsDeps,
 } from "./tool-guard.js";
+import {
+  buildApprovalPreview,
+  buildAutoDryRunInput,
+  dryRunCandidateSource,
+  executeExtensionPkgReadAction,
+  handleSavePackageAction,
+  handleSetConfigAction,
+  handleWriteFileAction,
+  parseDryRunInput,
+  parseMode,
+} from "./tool-defs-extensions-pkg.js";
 
 const VALID_EXTENSION_ACTIONS = new Set([
   "list",
@@ -59,6 +54,13 @@ const VALID_EXTENSION_ACTIONS = new Set([
   "scaffold",
   "read",
   "save",
+  "save_package",
+  "list_files",
+  "read_file",
+  "write_file",
+  "get_config",
+  "set_config",
+  "data_files",
   "dry_run",
   "reload",
   "rollback",
@@ -68,255 +70,6 @@ const VALID_EXTENSION_ACTIONS = new Set([
   "commands",
   "kv",
 ]);
-
-const VALID_EVENT_KINDS = new Set<WorldEventKind>([
-  "message",
-  "notice",
-  "reaction",
-  "interaction",
-  "schedule",
-]);
-
-const VALID_EVENT_SUBTYPES = new Set<WorldEventSubType>([
-  "text",
-  "member_join",
-  "member_leave",
-  "message_recall",
-  "reaction_add",
-  "reaction_remove",
-  "cron",
-  "interval",
-  "button",
-  "slash",
-]);
-
-const VALID_TRUST_TIERS = new Set<WorldSenderTrustTier>([
-  "local_desktop",
-  "trusted_controller",
-  "untrusted_member",
-]);
-
-function parseMode(raw: unknown): WorldExtensionMode | undefined {
-  const s = asNonEmptyString(raw);
-  return s === "standard" || s === "restricted" ? s : undefined;
-}
-
-function parseDryRunInput(args: Record<string, unknown>): WorldExtensionDryRunInput {
-  const rawTest =
-    args["testEvent"] && typeof args["testEvent"] === "object" && !Array.isArray(args["testEvent"])
-      ? (args["testEvent"] as Record<string, unknown>)
-      : {};
-  const merged = { ...rawTest, ...args };
-
-  const rawKind = asNonEmptyString(merged["kind"]);
-  const rawSub = asNonEmptyString(merged["subType"]);
-  const rawPlatform = asNonEmptyString(merged["platform"]);
-  const rawChatKind = asNonEmptyString(merged["chatKind"]);
-  const rawTier = asNonEmptyString(merged["senderTrustTier"]);
-  const text =
-    typeof args["dryRunText"] === "string"
-      ? args["dryRunText"]
-      : typeof merged["text"] === "string"
-        ? merged["text"]
-        : undefined;
-  const outboundText =
-    typeof merged["outboundText"] === "string" ? merged["outboundText"] : undefined;
-
-  return stripUndefined({
-    kind: rawKind && VALID_EVENT_KINDS.has(rawKind as WorldEventKind) ? (rawKind as WorldEventKind) : undefined,
-    subType:
-      rawSub && VALID_EVENT_SUBTYPES.has(rawSub as WorldEventSubType)
-        ? (rawSub as WorldEventSubType)
-        : undefined,
-    scopeKey: asNonEmptyString(merged["dryRunScopeKey"]) ?? asNonEmptyString(rawTest["scopeKey"]) ?? asNonEmptyString(args["scopeKey"]),
-    platform: rawPlatform && isWorldPlatform(rawPlatform) ? (rawPlatform as WorldPlatform) : undefined,
-    chatKind: rawChatKind === "private" || rawChatKind === "group" ? (rawChatKind as WorldChatKind) : undefined,
-    senderId: asNonEmptyString(merged["senderId"]),
-    senderLabel: asNonEmptyString(merged["senderLabel"]),
-    senderTrustTier:
-      rawTier && VALID_TRUST_TIERS.has(rawTier as WorldSenderTrustTier)
-        ? (rawTier as WorldSenderTrustTier)
-        : undefined,
-    mentioned: asOptBool(merged["mentioned"]),
-    text,
-    scheduleId: asNonEmptyString(merged["scheduleId"]),
-    outboundText,
-    eventId: asNonEmptyString(merged["eventId"]),
-  });
-}
-
-function hasExplicitDryRunInput(args: Record<string, unknown>): boolean {
-  return Boolean(
-    args["testEvent"] !== undefined ||
-      args["dryRunText"] !== undefined ||
-      args["text"] !== undefined ||
-      args["outboundText"] !== undefined ||
-      args["scheduleId"] !== undefined,
-  );
-}
-
-function buildAutoDryRunInput(
-  ext: WorldExtensionRecord,
-  args: Record<string, unknown>,
-  fallbackSampleTrigger?: string,
-): WorldExtensionDryRunInput | null {
-  const explicit = parseDryRunInput(args);
-  if (hasExplicitDryRunInput(args)) return explicit;
-
-  const firstCmd = ext.manifest.commands?.[0];
-  if (firstCmd) {
-    return { ...explicit, text: `/${firstCmd.name}` };
-  }
-  if (fallbackSampleTrigger) {
-    if (fallbackSampleTrigger.startsWith("[notice:")) {
-      const sub = fallbackSampleTrigger.slice(8, -1) as WorldEventSubType;
-      return { ...explicit, kind: "notice", subType: sub };
-    }
-    if (fallbackSampleTrigger.startsWith("[schedule:")) {
-      return { ...explicit, kind: "schedule", scheduleId: fallbackSampleTrigger.slice(10, -1) };
-    }
-    return { ...explicit, text: fallbackSampleTrigger };
-  }
-  return null;
-}
-
-function buildApprovalPreview(approval: WorldApprovalRecord) {
-  return stripUndefined({
-    approvalId: approval.id,
-    kind: approval.kind,
-    status: approval.status,
-    viewVersion: approval.viewVersion ?? 1,
-    title: approval.title,
-    summary: approval.summary,
-  });
-}
-
-function matchCandidateCommand(
-  ext: WorldExtensionRecord,
-  inputText: string,
-): { name: string; rawVerb: string; rawArgs: string; args: string[] } | null {
-  const trimmed = inputText.trim();
-  if (!trimmed.startsWith("/")) return null;
-  const firstSpace = trimmed.search(/\s/);
-  const rawVerb = firstSpace === -1 ? trimmed : trimmed.slice(0, firstSpace);
-  const rawArgs = firstSpace === -1 ? "" : trimmed.slice(firstSpace + 1).trim();
-  const verb = rawVerb.slice(1).split("@")[0]?.toLowerCase() ?? "";
-  if (!verb) return null;
-
-  const matched = (ext.manifest.commands ?? []).find((c) => {
-    const primary = c.name.replace(/^\/+/, "").toLowerCase();
-    if (primary === verb) return true;
-    return (c.aliases ?? []).some((a) => a.replace(/^\/+/, "").toLowerCase() === verb);
-  });
-  if (!matched) return null;
-  return {
-    name: matched.name.replace(/^\/+/, ""),
-    rawVerb,
-    rawArgs,
-    args: rawArgs ? rawArgs.split(/\s+/).filter(Boolean) : [],
-  };
-}
-
-/**
- * Dry-runs candidate extension source in an ephemeral `.runtime/.candidate-*.mjs`
- * module without mutating the live extension, disk file, or KV store.
- */
-async function dryRunCandidateSource(
-  extMgr: WorldExtensionManager,
-  opts: {
-    safeName: string;
-    sourceCode: string;
-    mode: WorldExtensionMode;
-    scopeKey: string;
-    args: Record<string, unknown>;
-    fallbackSampleTrigger?: string;
-  },
-): Promise<WorldExtensionDryRunResult> {
-  const runtimeDir = path.join(extMgr.getExtensionsDir(), ".runtime");
-  fs.mkdirSync(runtimeDir, { recursive: true });
-  const token = randomUUID().slice(0, 8);
-  const ephemeralName = `__candidate_${opts.safeName}_${token}`;
-  const tempPath = path.join(runtimeDir, `.candidate-${opts.safeName}-${token}.mjs`);
-  const host = extMgr.getHost();
-
-  try {
-    fs.writeFileSync(tempPath, opts.sourceCode, "utf8");
-    const loaded = await host.loadExtension(ephemeralName, tempPath);
-    const nowIso = new Date().toISOString();
-    const syntheticExt: WorldExtensionRecord = {
-      name: ephemeralName,
-      title: loaded.manifest.title || opts.safeName,
-      description: loaded.manifest.description || "",
-      filePath: tempPath,
-      scopeKey: opts.scopeKey,
-      enabled: true,
-      mode: opts.mode,
-      status: "active",
-      consecutiveFailures: 0,
-      activeRevision: 0,
-      manifest: loaded.manifest,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    };
-
-    const dryInput =
-      buildAutoDryRunInput(syntheticExt, opts.args, opts.fallbackSampleTrigger) ??
-      parseDryRunInput(opts.args);
-    const baseCtx = buildDryRunContext(syntheticExt, dryInput, extMgr.getCommandRegistry(), Date.now());
-    let hook: WorldExtensionHookName = baseCtx.hook;
-    let payload: unknown = baseCtx.payload;
-
-    if (dryInput.text && loaded.manifest.hooks.includes("onCommand")) {
-      const cmdMatch = matchCandidateCommand(syntheticExt, dryInput.text);
-      if (cmdMatch) {
-        hook = "onCommand";
-        const baseEvent =
-          baseCtx.payload && typeof baseCtx.payload === "object" && "event" in baseCtx.payload
-            ? (baseCtx.payload as { event: unknown }).event
-            : baseCtx.payload;
-        payload = { command: cmdMatch, event: baseEvent };
-      }
-    }
-
-    const res = await host.dryRun({
-      name: ephemeralName,
-      hook,
-      payload,
-      mode: opts.mode,
-      scopeKey: baseCtx.scopeKey,
-      filePath: tempPath,
-    });
-    return {
-      ok: true,
-      extName: opts.safeName,
-      hook,
-      decision: res.decision,
-      durationMs: res.durationMs,
-      logs: res.logs,
-      ...(res.repliedText !== undefined ? { repliedText: res.repliedText } : {}),
-      ...(res.handoffPrompt !== undefined ? { handoffPrompt: res.handoffPrompt } : {}),
-      sideEffects: false,
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      extName: opts.safeName,
-      hook: "onEvent",
-      decision: { action: "next" },
-      durationMs: 0,
-      logs: [],
-      error: err instanceof Error ? err.message : String(err),
-      sideEffects: false,
-    };
-  } finally {
-    await host.unloadExtension(ephemeralName).catch(() => {});
-    try {
-      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
-    } catch {
-      // ignore temp cleanup failure
-    }
-  }
-}
 
 async function* handleExternalWriteApproval(
   deps: WorldAgentToolsDeps,
@@ -561,11 +314,20 @@ async function* handleDeleteAction(
 }
 
 async function* executeExtensionReadAction(
+  deps: WorldAgentToolsDeps,
   extMgr: WorldExtensionManager,
   action: string,
   args: Record<string, unknown>,
   execCtx: ToolExecutionContext,
 ) {
+  if (
+    action === "list_files" ||
+    action === "read_file" ||
+    action === "get_config" ||
+    action === "data_files"
+  ) {
+    return yield* executeExtensionPkgReadAction(deps, extMgr, action, args, execCtx);
+  }
   if (action === "list") {
     const scopeKey = asNonEmptyString(args["scopeKey"]) ?? asNonEmptyString(args["scope_key"]);
     const enabled = asOptBool(args["enabled"]);
@@ -652,7 +414,7 @@ async function* executeExtensionTool(
     return yield* failFatal(
       execCtx,
       "invalid_action",
-      '参数 action 必须为 "list"、"templates"、"scaffold"、"read"、"save"、"dry_run"、"reload"、"rollback"、"toggle"、"mode"、"delete"、"commands" 或 "kv" 之一。',
+      '参数 action 必须为 "list"、"templates"、"scaffold"、"read"、"save"、"save_package"、"list_files"、"read_file"、"write_file"、"get_config"、"set_config"、"data_files"、"dry_run"、"reload"、"rollback"、"toggle"、"mode"、"delete"、"commands" 或 "kv" 之一。',
     );
   }
 
@@ -678,12 +440,21 @@ async function* executeExtensionTool(
 
   try {
     if (READ_ONLY_EXTENSION_ACTIONS.has(action)) {
-      return yield* executeExtensionReadAction(extMgr, action, args, execCtx);
+      return yield* executeExtensionReadAction(deps, extMgr, action, args, execCtx);
     }
 
     const isExternalOrigin = trigger.tier !== "local_desktop";
     if (action === "save" || action === "scaffold") {
       return yield* handleSaveOrScaffold(deps, ctx, extMgr, action, isExternalOrigin, args, execCtx);
+    }
+    if (action === "save_package") {
+      return yield* handleSavePackageAction(deps, ctx, extMgr, isExternalOrigin, args, execCtx);
+    }
+    if (action === "write_file") {
+      return yield* handleWriteFileAction(deps, ctx, extMgr, isExternalOrigin, args, execCtx);
+    }
+    if (action === "set_config") {
+      return yield* handleSetConfigAction(deps, extMgr, args, execCtx);
     }
 
     const name = asNonEmptyString(args["name"]);
@@ -744,9 +515,9 @@ export function buildExtensionTool(
       name: "world_extension",
       permission: "rw",
       description:
-        "管理 World 零依赖 ESM 扩展插件（指令 /签到、关键词零 Token 回复、入群欢迎、定时汇总、出站脱敏等）：支持 list、templates、scaffold、read、save、dry_run、reload、rollback、toggle、mode、delete、commands、kv。" +
-        "内置 3 级自改安全守卫：普通群友仅允许只读与 dry_run；电脑端主人 save/scaffold 自动执行 node --check 语法校验、热加载并立即 dry_run 验证；外部 IM 会话触发 save/scaffold/delete 时自动校验并提交 extension_write 本机审批，待主人在「待处理中心」确认 Diff 与试运行结果后生效。\n" +
-        "Manage zero-dependency ESM World Extensions (custom slash commands, 0-token replies, member welcome, schedules, outbound filters). Actions: list, templates, scaffold, read, save, dry_run, reload, rollback, toggle, mode, delete, commands, kv. Enforces 3-tier self-modification guard: local_desktop saves, syntax-checks, hot-reloads, and auto-dry-runs; external IM chats raise an extension_write approval with dry-run preview; untrusted_member is restricted to read-only actions.",
+        "管理 World 零依赖 ESM 扩展插件（Level 1 单文件与 Level 2 分层目录包：manifest.json + index.mjs + lib/* + SKILL.md + templates/*）：支持 list、templates、scaffold、read、save、save_package、list_files、read_file、write_file、get_config、set_config、data_files、dry_run、reload、rollback、toggle、mode、delete、commands、kv。" +
+        "内置 3 级自改安全守卫：普通群友仅允许只读与 dry_run；电脑端主人 save/save_package/scaffold/write_file 自动执行语法校验、热加载并立即 dry_run 验证；外部 IM 会话触发代码写入/删除时自动校验并提交 extension_write 本机审批，待主人在「待处理中心」确认后生效。\n" +
+        "Manage zero-dependency ESM World Extensions (Level 1 single-file and Level 2 layered directory packages). Actions: list, templates, scaffold, read, save, save_package, list_files, read_file, write_file, get_config, set_config, data_files, dry_run, reload, rollback, toggle, mode, delete, commands, kv. Enforces 3-tier self-modification guard.",
       parameters: {
         type: "object",
         required: ["action"],
@@ -757,6 +528,13 @@ export function buildExtensionTool(
             "scaffold",
             "read",
             "save",
+            "save_package",
+            "list_files",
+            "read_file",
+            "write_file",
+            "get_config",
+            "set_config",
+            "data_files",
             "dry_run",
             "reload",
             "rollback",
@@ -766,7 +544,7 @@ export function buildExtensionTool(
             "commands",
             "kv",
           ]),
-          name: strProp("Extension slug name (letters/digits/-/_; required for scaffold/read/save/dry_run/reload/rollback/toggle/mode/delete/kv) / 扩展唯一名称"),
+          name: strProp("Extension slug name (letters/digits/-/_) / 扩展唯一名称"),
           templateId: strProp("Built-in template ID for scaffold / 模板 ID", [
             "point-checkin",
             "keyword-reply",
@@ -774,7 +552,12 @@ export function buildExtensionTool(
             "scheduled-digest",
           ]),
           sourceCode: strProp("Full ESM .mjs extension source code for save / 完整 ESM 源码"),
-          content: strProp("Alias of sourceCode / sourceCode 别名"),
+          content: strProp("File UTF-8 content for write_file or alias of sourceCode / 文件内容或源码别名"),
+          files: objProp("Map of package-relative paths to UTF-8 contents for save_package (e.g. manifest.json, index.mjs, lib/stats.mjs, SKILL.md) / 目录包文件映射"),
+          manifest: objProp("Optional manifest.json object for save_package / 目录包 manifest 对象"),
+          skillMd: strProp("Optional SKILL.md prompt file content for save_package / 目录包 SKILL.md 内容"),
+          relPath: strProp("Package-relative or data-relative path for read_file, write_file, or data_files / 相对文件路径"),
+          config: objProp("Config patch key-value object for set_config / 扩展配置补丁对象"),
           scopeKey: strProp('Target scopeKey or "*" wildcard (default "*") / 生效空间或筛选空间'),
           scope_key: strProp("Alias of scopeKey / scopeKey 别名"),
           title: strProp("Human-readable extension title / 扩展展示标题"),
@@ -786,9 +569,9 @@ export function buildExtensionTool(
           enabled: boolProp("Enable or disable extension / 是否启用"),
           note: strProp("Optional revision note / 版本备注"),
           revision: numProp("Target revision number (positive integer) for rollback / 回滚目标版本号"),
-          prefix: strProp("Optional key prefix filter for kv / KV 键前缀筛选"),
+          prefix: strProp("Optional key/path prefix filter for kv or data_files / 键或路径前缀筛选"),
           limit: numProp("Optional max entry count for kv / 返回条数上限"),
-          dryRunText: strProp("Optional message/command text to immediately dry-run after save/scaffold or in dry_run / 试运行触发文本（如 '/签到'）"),
+          dryRunText: strProp("Optional message/command text to immediately dry-run after save/save_package/scaffold or in dry_run / 试运行触发文本（如 '/签到'）"),
           text: strProp("Optional inbound text for dry_run / 试运行消息文本"),
           kind: strProp("Optional WorldEvent kind for dry_run / 试运行事件类型", [
             "message",

@@ -30,6 +30,10 @@ import type {
   WorldSenderTrustTier,
 } from "../../shared/vocabulary.js";
 import {
+  parsePackageCreateBody,
+  registerExtensionPackageRoutes,
+} from "./extension-package-routes.js";
+import {
   badRequest,
   isWorldPlatform,
   optionalBoolean,
@@ -90,6 +94,9 @@ function rethrowExtensionError(err: unknown): never {
   if (err instanceof HttpError) throw err;
   if (err instanceof WorldControllerError) {
     throw new HttpError(err.statusCode, err.code, err.message);
+  }
+  if (err instanceof SyntaxError) {
+    throw new HttpError(400, "invalid_json_file", `JSON 解析失败：${err.message}`);
   }
   if (err instanceof Error && err.message.includes("未知扩展模板")) {
     throw new HttpError(400, "invalid_extension_template", err.message);
@@ -205,8 +212,27 @@ async function handleCreateExtension(c: Context<AppEnv>, deps: WorldRouteDeps) {
   const note = optionalString(body, "note", { maxLen: 200 })?.trim() || undefined;
   const source = parseOptionalSource(body.source);
 
+  const pkgPayload = parsePackageCreateBody(body, rawSource);
+
   const extMgr = requireExtensionManager(deps);
   try {
+    if (pkgPayload.isPackage) {
+      const res = await extMgr.saveDirectoryPackage({
+        name,
+        entrySource: pkgPayload.entrySource,
+        ...(pkgPayload.manifest ? { manifest: pkgPayload.manifest } : {}),
+        ...(pkgPayload.skillMd !== undefined ? { skillMd: pkgPayload.skillMd } : {}),
+        files: pkgPayload.files,
+        ...(scopeKey ? { scopeKey } : {}),
+        ...(title ? { title } : {}),
+        ...(description !== undefined ? { description } : {}),
+        ...(mode ? { mode } : {}),
+        ...(enabled !== undefined ? { enabled } : {}),
+        ...(note ? { note } : {}),
+        ...(source ? { source } : {}),
+      });
+      return c.json({ extension: res.extension, revision: res.revision }, 201);
+    }
     if (templateId && (rawSource === undefined || rawSource.trim() === "")) {
       const res = await extMgr.scaffoldExtension({
         name,
@@ -455,4 +481,6 @@ export function registerExtensionRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps)
       : listFallbackCommands(deps, scopeKey);
     return c.json({ commands }, 200);
   });
+
+  registerExtensionPackageRoutes(app, deps);
 }

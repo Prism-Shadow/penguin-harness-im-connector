@@ -274,6 +274,8 @@ export const KNOWN_VALUE_OPTIONS = new Set<string>([
   "--schedule",
   "--rev",
   "--revision",
+  "--read",
+  "--set",
 ]);
 
 export interface ExtractedServerFlags {

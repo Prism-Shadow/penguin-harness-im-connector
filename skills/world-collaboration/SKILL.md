@@ -164,84 +164,105 @@ Combine a lightweight `per_account` Router with isolated Worktree Workers for co
 
 ## 7. 编写 World 扩展插件（`world_extension`）
 
-Use `world_extension` to create, test, hot-reload, rollback, and manage **zero-dependency ESM `.mjs` extensions** running in World's persistent isolated ExtensionHost worker. Extensions handle slash commands (`/签到`), keyword auto-replies, non-message notices (`member_join`), cron/interval schedules, and outbound redaction with **0 LLM Tokens** on direct replies.
+Use `world_extension` to build, test, hot-reload, configure, and manage **zero-dependency ESM extensions** running inside World's persistent isolated ExtensionHost worker.
 
-### Standard Zero-Dep ESM Module Format
+### 4-Stage Mental Model
 
-Every extension lives under `<dataRoot>/world-extensions/<name>.mjs` and exports a single default object:
+Think of every World extension as a clean 4-stage pipeline:
 
-```js
-export default {
-  name: "my-checkin",
-  title: "每日签到积分",
-  version: "1.0.0",
-  description: "零 Token 处理 /签到 并记录个人累计积分",
-  hooks: ["onCommand", "onEvent", "onSchedule", "onBeforeSend"], // optional; auto-inferred from exported methods
-  commands: [
-    {
-      name: "签到",
-      aliases: ["checkin", "qd"],
-      usage: "/签到",
-      description: "每日签到领取 +10 积分",
-      permission: "anyone", // "anyone" | "trusted_owner" | "private_only"
-    },
-  ],
-  schedules: [
-    { id: "hourly-digest", intervalMs: 3600000, description: "每小时汇总" }, // or cron: "0 9 * * *"
-  ],
-
-  // 1) Slash command handler: `cmd` carries `{ name, rawVerb, rawArgs, args, senderId, senderLabel, scopeKey, platform, chatKind, chatId, text, event }`
-  async onCommand(cmd, ctx, event) {
-    const userId = cmd.senderId || "anonymous";
-    const score = Number((await ctx.kv.get("score:" + userId)) || 0) + 10;
-    await ctx.kv.set("score:" + userId, score);
-    return ctx.reply(`✅ ${cmd.senderLabel || userId} 签到成功！当前积分：${score}`);
-  },
-
-  // 2) Pre-gate message / notice / reaction handler (`event.kind`: message | notice | reaction | interaction | schedule)
-  async onEvent(event, ctx) {
-    if (event.kind === "notice" && event.subType === "member_join") {
-      return { action: "reply", text: `🎉 欢迎 ${event.senderLabel || "新朋友"} 入群！` };
-    }
-    return { action: "next" };
-  },
-
-  // 3) Scheduled job handler (`sch`: `{ id, scheduleId, scopeKey, triggeredAt }`)
-  async onSchedule(sch, ctx) {
-    if (!sch.scopeKey || sch.scopeKey === "*") return { action: "next" };
-    const hist = await ctx.readHistory(sch.scopeKey, { limit: 10 });
-    ctx.log("digest count:", hist.messages?.length ?? 0);
-    return { action: "next" };
-  },
-
-  // 4) Outbound fail-closed hook (`payload`: `{ scopeKey, platform, sessionId, bindingName, source, text, markdown, origin }`)
-  async onBeforeSend(payload, ctx) {
-    if (payload.text.includes("INTERNAL_DRAFT")) return { action: "drop", reason: "draft_blocked" };
-    return { action: "next" };
-  },
-};
+```text
+触发 (Trigger)  ──▶  0 Token 过滤/统计 (Gate & Compute)  ──▶  按需隔离 Agent (ctx.session.run)  ──▶  投递与沉淀 (ctx.reply / ctx.files)
+  /指令 · 消息 · 入群     正则 / KV / 纯 JS 统计与门控             仅在真正需要归纳/分析时拉起               零 Token 富回复 + 报告文件沉淀
+  反应 · 定时任务         命中即直接返回，不消耗任何 Token         自动注入包内 SKILL.md，不污染主会话        支持附件 / 按钮 / 安全静态下载链接
 ```
 
-### Available `ctx` Runtime APIs
+### Flat `ctx` Runtime Quick-Reference
 
-- `ctx.reply(text, opts?)`: Returns `{ action: "reply", text, markdown?, replyToOrigin?, reason? }` for immediate **0-Token** response.
-- `ctx.kv.get(key, scopeKey?)` / `ctx.kv.set(key, value, scopeKey?)` / `ctx.kv.del(key, scopeKey?)` / `ctx.kv.list(prefix?, scopeKey?)`: Extension-isolated SQLite KV store (ephemeral in `dry_run`, never mutates live data).
-- `ctx.readHistory(scopeKey, { limit })`: Reads retained local scope history.
-- `ctx.waitNextMessage({ timeoutMs, scopeKey?, senderId? })`: Suspends the current multi-step extension flow until the user's next message arrives without blocking other users.
-- `ctx.handoffToAgent(prompt, opts?)`: Escalates from 0-Token code into the AI Agent with a prepared prompt (`{ action: "handoff", prompt }`).
-- `ctx.send(scopeKey, text, opts?)`: Proactively sends a message to a target scope (logged without sending in `dry_run`).
-- `ctx.fetch(url, init?)`: Outbound HTTP fetch (blocked with `EXTENSION_RESTRICTED_NETWORK` when `mode: "restricted"`).
-- `ctx.log(...args)`: Writes structured logs captured in `dry_run` output and runtime diagnostics.
+| API | Purpose |
+|---|---|
+| `ctx.reply(text \| { text, markdown?, files?, buttons? })` | Immediate **0-Token** reply to the triggering chat (supports `dataFile` attachments & clickable buttons). |
+| `ctx.send(scopeKey, text \| { text, markdown?, files? })` | Proactively send a message/attachment to any target `scopeKey` (no-op logged in `dry_run`). |
+| `ctx.history(scopeKey?, { hours?, limit? })` | Read retained local chat history (`hours` window & `limit`, default current scope). |
+| `ctx.action(scopeKey, name, args?)` | Invoke a platform atomic action (blocked when `mode: "restricted"`). |
+| `ctx.session.run({ prompt, skill?, isolate?: true, timeoutMs? })` | Run an isolated Agent task (auto-loads package `SKILL.md` unless `skill: false`; mocked in `dry_run`). |
+| `ctx.session.handoff(prompt)` | Escalate the triggering message directly into the bound main AI Session (`{ action: "handoff", prompt }`). |
+| `ctx.kv.get(k, scope?)` / `set(k, v, scope?)` / `del` / `list(prefix?)` | Extension-isolated SQLite KV store (ephemeral in `dry_run`, never mutates live data). |
+| `ctx.config.get(key?)` | Read effective merged config (`configSchema` defaults → `"*"` global → current `scopeKey` override). |
+| `ctx.files.read(rel)` / `write(rel, data)` / `list(prefix?)` / `url(rel)` | Confined `data/` storage for reports/HTML/CSV/exports; `url(rel)` returns the safe `/api/world/extensions/:name/files/...` link (HTML served with `script-src 'none'` CSP). |
+| `ctx.ask({ question, options, scopeKey? })` | Send a 2–4 option interactive decision card. |
+| `ctx.waitNextMessage({ timeoutMs?, scopeKey?, senderId? })` | Suspend a multi-step command flow until the user's next message without blocking other users. |
+| `ctx.fetch(url, init?)` | Outbound HTTP fetch (blocked with `EXTENSION_RESTRICTED_NETWORK` when `mode: "restricted"`). |
+| `ctx.log(...args)` | Structured diagnostics captured in `dry_run` output and runtime logs. |
 
-### Golden Rules & Workflow
+### Level 1 Single-File vs Level 2 Layered Package
 
-1. **Zero External Dependencies**: NEVER import npm packages (`axios`, `lodash`, etc.). Use ONLY pure JavaScript or Node built-ins (`node:crypto`, `node:url`, etc.).
-2. **Never Override Reserved System Commands**: `/stop`, `/status`, `/sessions`, `/relay`, `/confirm`, and `/help` are strictly reserved by the runtime and cannot be shadowed by extensions.
-3. **0-Token Fast Path**: Return `{ action: "reply", text }` or call `ctx.reply(text)` whenever deterministic code can answer immediately; return `{ action: "next" }` to fall through untouched.
-4. **Always Verify via `dry_run`**: After `world_extension(action="save", ...)` or `action="scaffold"`, ALWAYS inspect or run `world_extension(action="dry_run", name=..., text=...)` to confirm `ok: true` and expected `decision` BEFORE replying to the user.
-5. **Security & Approval Guard**:
-   - `local_desktop`: `save` / `scaffold` immediately runs `node --check`, hot-reloads, and auto-dry-runs.
-   - External IM chat (`trusted_controller`): `save` / `scaffold` / `delete` syntax-checks + dry-runs in isolation and creates a local `extension_write` approval (`status: "approval_required"`) for human confirmation in「待处理中心」.
-   - `untrusted_member`: strictly limited to read-only actions (`list`, `templates`, `read`, `commands`, `kv`, `dry_run`).
-   - Built-in templates (`world_extension(action="templates")`): `point-checkin`, `keyword-reply`, `member-welcome`, `scheduled-digest`.
-   - CLI parity: `penguin world ext ls|templates|create|read|save|test|reload|revisions|rollback|toggle|mode|delete|commands|kv`.
+- **Level 1 Single-File (`action="save"`, `<name>.mjs`)**: Use for small, self-contained automations (< ~120 lines)—a single `/签到` command, keyword auto-reply, member-join welcome, or fail-closed `onBeforeSend` redaction.
+- **Level 2 Layered Package (`action="save_package"`, `<name>/`)**: Use for structured workflows, multi-step reports, configurable group bots, or AI-assisted analyzers:
+  - `manifest.json`: metadata, `commands`, `schedules`, and `configSchema` (`string | number | boolean | select | string_list`, auto-rendered as a per-scope settings form).
+  - `index.mjs`: thin orchestration entry—supports both classic `export default { ... }` and **`pi`-style `export default function setup(api)`** (`api.command(spec, fn)`, `api.on("event" | "beforeAgent" | "beforeSend" | "afterSend" | "schedule", fn)`, `api.schedule(spec, fn)`).
+  - `lib/*.mjs`: pure-JS parsers, counters, and formatters (0 Token).
+  - `SKILL.md`: domain prompt automatically injected by `ctx.session.run(...)`.
+  - `templates/*`: reusable HTML/Markdown templates.
+  - Manage files, configs, and generated outputs with `list_files`, `read_file`, `write_file`, `get_config`, `set_config`, and `data_files`.
+
+### Minimal Layered Package Example (`action="save_package"`)
+
+Pass `files` to `world_extension(action="save_package", name="group-digest", files={ ... })`:
+
+```json
+// manifest.json
+{
+  "name": "group-digest",
+  "title": "群聊日报助手",
+  "version": "1.0.0",
+  "entry": "index.mjs",
+  "configSchema": [
+    { "key": "hours", "label": "统计窗口(小时)", "type": "number", "default": 24, "min": 1, "max": 168 },
+    { "key": "minMessages", "label": "最少消息数", "type": "number", "default": 5, "min": 1, "max": 500 }
+  ]
+}
+```
+
+```js
+// index.mjs  (pi-style setup(api) using ctx.config + ctx.history + ctx.session.run + ctx.files + ctx.reply)
+export default function setup(api) {
+  api.command(
+    { name: "日报", aliases: ["digest"], usage: "/日报", description: "生成本群近期讨论日报", permission: "anyone" },
+    async (_cmd, ctx) => {
+      const cfg = await ctx.config.get();
+      const hist = await ctx.history({ hours: Number(cfg.hours || 24), limit: 200 });
+      const msgs = hist?.messages ?? [];
+      if (msgs.length < Number(cfg.minMessages || 5)) {
+        return ctx.reply(`过去 ${cfg.hours} 小时仅 ${msgs.length} 条消息，暂无需生成日报。`);
+      }
+      const transcript = msgs.map((m) => `${m.senderLabel || m.senderId}: ${m.body}`).join("\n");
+      const ai = await ctx.session.run({ prompt: `基于以下 ${msgs.length} 条群消息生成简明日报：\n${transcript}`, isolate: true });
+      const reportPath = `reports/${new Date().toISOString().slice(0, 10)}.md`;
+      const saved = await ctx.files.write(reportPath, `# 群聊日报\n\n${ai.text || "(无摘要)"}\n`);
+      return ctx.reply({
+        text: `📊 已生成日报（共统计 ${msgs.length} 条消息）\n${ai.text}\n完整存档：${ctx.files.url(saved.relPath)}`,
+        markdown: true,
+        files: [{ dataFile: saved.relPath, name: "daily-digest.md" }],
+      });
+    },
+  );
+}
+```
+
+```markdown
+<!-- SKILL.md (auto-injected into ctx.session.run) -->
+总结群聊消息时请输出：1) 核心议题（≤3条）；2) 明确结论与待办；3) 不编造未出现的事实。
+```
+
+### Golden Rules, Security Guard & CLI Parity
+
+1. **Zero External Dependencies**: NEVER import npm packages (`axios`, `lodash`, etc.). Use ONLY pure JS or Node built-ins (`node:crypto`, `node:url`, etc.).
+2. **Never Shadow Reserved Commands**: `/stop`, `/status`, `/sessions`, `/relay`, `/confirm`, and `/help` are strictly reserved by the runtime.
+3. **Always Verify via `dry_run`**: After `save`, `save_package`, `write_file`, or `scaffold`, confirm `dryRun.ok === true` and the expected `decision` before replying to the user.
+4. **3-Tier Self-Modification Guard**:
+   - `local_desktop`: `save` / `save_package` / `write_file` / `scaffold` syntax-checks, hot-reloads, and auto-dry-runs immediately.
+   - External IM (`trusted_controller`): code writes & `delete` syntax-check + dry-run in isolation and create a local `extension_write` approval (`status: "approval_required"`) for owner confirmation in「待处理中心」.
+   - `untrusted_member`: strictly limited to read-only actions (`list`, `templates`, `read`, `list_files`, `read_file`, `get_config`, `data_files`, `commands`, `kv`, `dry_run`).
+5. **Templates & CLI Parity**:
+   - Built-in templates (`action="templates"`): `point-checkin`, `keyword-reply`, `member-welcome`, `scheduled-digest`.
+   - CLI: `penguin world ext ls|templates|create|read|save|test|reload|revisions|rollback|toggle|mode|delete|commands|kv|files|config|data`.
