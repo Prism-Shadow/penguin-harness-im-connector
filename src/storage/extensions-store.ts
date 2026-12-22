@@ -1,0 +1,509 @@
+/**
+ * SQLite store for World Extensions (`world_extensions`), rolling 20-revision
+ * local content snapshots (`world_extension_revisions`), and per-extension
+ * per-scope isolated key-value storage (`world_extension_kv`).
+ *
+ * Strict L1 module: imports only `node:sqlite`, `./world-db.js`, and L0 vocabulary.
+ */
+
+import type { DatabaseSync } from "node:sqlite";
+import { parseJsonObject } from "./world-db.js";
+import type {
+  WorldExtensionKvEntry,
+  WorldExtensionManifest,
+  WorldExtensionMode,
+  WorldExtensionRecord,
+  WorldExtensionRevisionRecord,
+  WorldExtensionRevisionSource,
+  WorldExtensionRevisionStatus,
+  WorldExtensionStatus,
+} from "../shared/vocabulary.js";
+
+const MAX_REVISIONS_PER_EXTENSION = 20;
+
+export interface UpsertWorldExtensionInput {
+  name: string;
+  title?: string;
+  description?: string;
+  filePath: string;
+  scopeKey?: string;
+  enabled?: boolean;
+  mode?: WorldExtensionMode;
+  status?: WorldExtensionStatus;
+  consecutiveFailures?: number;
+  activeRevision?: number;
+  manifest?: WorldExtensionManifest;
+  lastError?: string | null;
+}
+
+export interface PatchWorldExtensionInput {
+  title?: string;
+  description?: string;
+  filePath?: string;
+  scopeKey?: string;
+  enabled?: boolean;
+  mode?: WorldExtensionMode;
+  status?: WorldExtensionStatus;
+  consecutiveFailures?: number;
+  activeRevision?: number;
+  manifest?: WorldExtensionManifest;
+  lastError?: string | null;
+}
+
+export interface RecordExtensionRevisionInput {
+  extName: string;
+  contentSha256: string;
+  sourceCode: string;
+  note?: string;
+  source?: WorldExtensionRevisionSource;
+  status?: WorldExtensionRevisionStatus;
+}
+
+function normalizeMode(raw: unknown): WorldExtensionMode {
+  return raw === "restricted" ? "restricted" : "standard";
+}
+
+function normalizeStatus(raw: unknown): WorldExtensionStatus {
+  if (raw === "tripped" || raw === "error" || raw === "disabled") return raw;
+  return "active";
+}
+
+function normalizeRevisionSource(raw: unknown): WorldExtensionRevisionSource {
+  if (raw === "ai" || raw === "rollback" || raw === "template") return raw;
+  return "local";
+}
+
+function normalizeRevisionStatus(raw: unknown): WorldExtensionRevisionStatus {
+  if (raw === "active" || raw === "tripped") return raw;
+  return "history";
+}
+
+function parseManifest(raw: unknown, fallbackName: string, fallbackTitle: string): WorldExtensionManifest {
+  const obj = parseJsonObject(raw);
+  const hooks = Array.isArray(obj.hooks)
+    ? obj.hooks.filter((h): h is WorldExtensionManifest["hooks"][number] => typeof h === "string")
+    : [];
+  const commands = Array.isArray(obj.commands) ? obj.commands : undefined;
+  const schedules = Array.isArray(obj.schedules) ? obj.schedules : undefined;
+  return {
+    name: typeof obj.name === "string" && obj.name.trim() ? obj.name : fallbackName,
+    title: typeof obj.title === "string" && obj.title.trim() ? obj.title : fallbackTitle,
+    version: typeof obj.version === "string" && obj.version.trim() ? obj.version : "1.0.0",
+    description: typeof obj.description === "string" ? obj.description : "",
+    hooks,
+    ...(commands ? { commands: commands as WorldExtensionManifest["commands"] } : {}),
+    ...(schedules ? { schedules: schedules as WorldExtensionManifest["schedules"] } : {}),
+  };
+}
+
+function mapExtensionRow(row: Record<string, unknown>): WorldExtensionRecord {
+  const name = String(row.name ?? "");
+  const title = String(row.title ?? name);
+  const lastError =
+    typeof row.last_error === "string" && row.last_error.trim() !== ""
+      ? row.last_error.trim()
+      : undefined;
+  return {
+    name,
+    title,
+    description: String(row.description ?? ""),
+    filePath: String(row.file_path ?? ""),
+    scopeKey: String(row.scope_key ?? "*"),
+    enabled: Number(row.enabled ?? 1) !== 0,
+    mode: normalizeMode(row.mode),
+    status: normalizeStatus(row.status),
+    consecutiveFailures: Number(row.consecutive_failures ?? 0),
+    activeRevision: Number(row.active_revision ?? 1),
+    manifest: parseManifest(row.manifest_json, name, title),
+    ...(lastError ? { lastError } : {}),
+    createdAt: String(row.created_at ?? ""),
+    updatedAt: String(row.updated_at ?? ""),
+  };
+}
+
+function mapRevisionRow(row: Record<string, unknown>): WorldExtensionRevisionRecord {
+  const note =
+    typeof row.note === "string" && row.note.trim() !== "" ? row.note.trim() : undefined;
+  return {
+    id: Number(row.id ?? 0),
+    extName: String(row.ext_name ?? ""),
+    revision: Number(row.revision ?? 1),
+    contentSha256: String(row.content_sha256 ?? ""),
+    sourceCode: String(row.source_code ?? ""),
+    ...(note ? { note } : {}),
+    source: normalizeRevisionSource(row.source),
+    status: normalizeRevisionStatus(row.status),
+    createdAt: String(row.created_at ?? ""),
+  };
+}
+
+function parseKvValue(raw: unknown): unknown {
+  if (typeof raw !== "string") return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/** SQLite persistence for World extensions, revision snapshots, and isolated KV storage. */
+export class ExtensionsStore {
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly ensureSchema: () => void,
+  ) {}
+
+  // ---- Extensions Registry ----
+
+  listExtensions(filter?: { enabled?: boolean; scopeKey?: string }): WorldExtensionRecord[] {
+    this.ensureSchema();
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (filter?.enabled !== undefined) {
+      clauses.push("enabled = ?");
+      params.push(filter.enabled ? 1 : 0);
+    }
+    if (filter?.scopeKey) {
+      clauses.push("scope_key = ?");
+      params.push(filter.scopeKey.trim());
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db
+      .prepare(`SELECT * FROM world_extensions ${where} ORDER BY created_at ASC, name ASC`)
+      .all(...params) as Record<string, unknown>[];
+    return rows.map(mapExtensionRow);
+  }
+
+  findExtension(name: string): WorldExtensionRecord | null {
+    this.ensureSchema();
+    const row = this.db
+      .prepare("SELECT * FROM world_extensions WHERE name = ?")
+      .get(name.trim()) as Record<string, unknown> | undefined;
+    return row ? mapExtensionRow(row) : null;
+  }
+
+  upsertExtension(input: UpsertWorldExtensionInput): WorldExtensionRecord {
+    this.ensureSchema();
+    const name = input.name.trim();
+    const existing = this.findExtension(name);
+    const now = new Date().toISOString();
+    const title = (input.title ?? existing?.title ?? name).trim() || name;
+    const description = input.description ?? existing?.description ?? "";
+    const scopeKey = (input.scopeKey ?? existing?.scopeKey ?? "*").trim() || "*";
+    const enabled = input.enabled ?? existing?.enabled ?? true;
+    const mode = normalizeMode(input.mode ?? existing?.mode);
+    const status = normalizeStatus(input.status ?? (enabled ? existing?.status ?? "active" : "disabled"));
+    const consecutiveFailures = input.consecutiveFailures ?? existing?.consecutiveFailures ?? 0;
+    const activeRevision = input.activeRevision ?? existing?.activeRevision ?? 1;
+    const manifest: WorldExtensionManifest = input.manifest ?? existing?.manifest ?? {
+      name,
+      title,
+      version: "1.0.0",
+      description,
+      hooks: [],
+    };
+    const lastError = input.lastError === undefined ? (existing?.lastError ?? null) : input.lastError;
+    const createdAt = existing?.createdAt || now;
+
+    this.db
+      .prepare(
+        `INSERT INTO world_extensions (
+           name, title, description, file_path, scope_key, enabled, mode, status,
+           consecutive_failures, active_revision, manifest_json, last_error, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET
+           title = excluded.title,
+           description = excluded.description,
+           file_path = excluded.file_path,
+           scope_key = excluded.scope_key,
+           enabled = excluded.enabled,
+           mode = excluded.mode,
+           status = excluded.status,
+           consecutive_failures = excluded.consecutive_failures,
+           active_revision = excluded.active_revision,
+           manifest_json = excluded.manifest_json,
+           last_error = excluded.last_error,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        name,
+        title,
+        description,
+        input.filePath.trim(),
+        scopeKey,
+        enabled ? 1 : 0,
+        mode,
+        status,
+        Math.max(0, Math.floor(consecutiveFailures)),
+        Math.max(1, Math.floor(activeRevision)),
+        JSON.stringify(manifest),
+        lastError,
+        createdAt,
+        now,
+      );
+    return this.findExtension(name)!;
+  }
+
+  patchExtension(name: string, patch: PatchWorldExtensionInput): WorldExtensionRecord | null {
+    const existing = this.findExtension(name);
+    if (!existing) return null;
+    return this.upsertExtension({
+      name: existing.name,
+      title: patch.title ?? existing.title,
+      description: patch.description ?? existing.description,
+      filePath: patch.filePath ?? existing.filePath,
+      scopeKey: patch.scopeKey ?? existing.scopeKey,
+      enabled: patch.enabled ?? existing.enabled,
+      mode: patch.mode ?? existing.mode,
+      status: patch.status ?? existing.status,
+      consecutiveFailures: patch.consecutiveFailures ?? existing.consecutiveFailures,
+      activeRevision: patch.activeRevision ?? existing.activeRevision,
+      manifest: patch.manifest ?? existing.manifest,
+      lastError: patch.lastError === undefined ? (existing.lastError ?? null) : patch.lastError,
+    });
+  }
+
+  deleteExtension(name: string): boolean {
+    this.ensureSchema();
+    const trimmed = name.trim();
+    const res = this.db.prepare("DELETE FROM world_extensions WHERE name = ?").run(trimmed);
+    this.db.prepare("DELETE FROM world_extension_revisions WHERE ext_name = ?").run(trimmed);
+    this.db.prepare("DELETE FROM world_extension_kv WHERE ext_name = ?").run(trimmed);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  // ---- Rolling 20-Revision Local Snapshots ----
+
+  listExtensionRevisions(extName: string, limit = MAX_REVISIONS_PER_EXTENSION): WorldExtensionRevisionRecord[] {
+    this.ensureSchema();
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM world_extension_revisions
+          WHERE ext_name = ?
+          ORDER BY revision DESC
+          LIMIT ?`,
+      )
+      .all(extName.trim(), safeLimit) as Record<string, unknown>[];
+    return rows.map(mapRevisionRow);
+  }
+
+  getExtensionRevision(extName: string, revision: number): WorldExtensionRevisionRecord | null {
+    this.ensureSchema();
+    const row = this.db
+      .prepare(
+        `SELECT * FROM world_extension_revisions
+          WHERE ext_name = ? AND revision = ?`,
+      )
+      .get(extName.trim(), Math.floor(revision)) as Record<string, unknown> | undefined;
+    return row ? mapRevisionRow(row) : null;
+  }
+
+  getActiveExtensionRevision(extName: string): WorldExtensionRevisionRecord | null {
+    this.ensureSchema();
+    const row = this.db
+      .prepare(
+        `SELECT * FROM world_extension_revisions
+          WHERE ext_name = ? AND status = 'active'
+          ORDER BY revision DESC
+          LIMIT 1`,
+      )
+      .get(extName.trim()) as Record<string, unknown> | undefined;
+    return row ? mapRevisionRow(row) : null;
+  }
+
+  recordExtensionRevision(input: RecordExtensionRevisionInput): WorldExtensionRevisionRecord {
+    this.ensureSchema();
+    const extName = input.extName.trim();
+    const sha = input.contentSha256.trim();
+    const status = normalizeRevisionStatus(input.status ?? "active");
+    const active = this.getActiveExtensionRevision(extName);
+    if (active && active.contentSha256 === sha && status === "active") {
+      return active;
+    }
+
+    const maxRow = this.db
+      .prepare("SELECT MAX(revision) AS max_rev FROM world_extension_revisions WHERE ext_name = ?")
+      .get(extName) as { max_rev?: number | null } | undefined;
+    const nextRev = Number(maxRow?.max_rev ?? 0) + 1;
+    const now = new Date().toISOString();
+
+    if (status === "active") {
+      this.db
+        .prepare(
+          `UPDATE world_extension_revisions
+              SET status = 'history'
+            WHERE ext_name = ? AND status = 'active'`,
+        )
+        .run(extName);
+    }
+
+    this.db
+      .prepare(
+        `INSERT INTO world_extension_revisions
+           (ext_name, revision, content_sha256, source_code, note, source, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        extName,
+        nextRev,
+        sha,
+        input.sourceCode,
+        input.note?.trim() || null,
+        normalizeRevisionSource(input.source),
+        status,
+        now,
+      );
+
+    this.pruneOldRevisions(extName);
+    return this.getExtensionRevision(extName, nextRev)!;
+  }
+
+  markExtensionRevisionStatus(
+    extName: string,
+    revision: number,
+    status: WorldExtensionRevisionStatus,
+  ): WorldExtensionRevisionRecord | null {
+    this.ensureSchema();
+    const trimmed = extName.trim();
+    const rev = Math.floor(revision);
+    if (status === "active") {
+      this.db
+        .prepare(
+          `UPDATE world_extension_revisions
+              SET status = 'history'
+            WHERE ext_name = ? AND status = 'active'`,
+        )
+        .run(trimmed);
+    }
+    const res = this.db
+      .prepare(
+        `UPDATE world_extension_revisions
+            SET status = ?
+          WHERE ext_name = ? AND revision = ?`,
+      )
+      .run(status, trimmed, rev);
+    if (Number(res.changes ?? 0) === 0) return null;
+    return this.getExtensionRevision(trimmed, rev);
+  }
+
+  findLastHealthyExtensionRevision(
+    extName: string,
+    excludeRevision?: number,
+  ): WorldExtensionRevisionRecord | null {
+    this.ensureSchema();
+    const row = (
+      excludeRevision !== undefined
+        ? this.db
+            .prepare(
+              `SELECT * FROM world_extension_revisions
+                WHERE ext_name = ? AND status != 'tripped' AND revision != ?
+                ORDER BY revision DESC
+                LIMIT 1`,
+            )
+            .get(extName.trim(), Math.floor(excludeRevision))
+        : this.db
+            .prepare(
+              `SELECT * FROM world_extension_revisions
+                WHERE ext_name = ? AND status != 'tripped'
+                ORDER BY revision DESC
+                LIMIT 1`,
+            )
+            .get(extName.trim())
+    ) as Record<string, unknown> | undefined;
+    return row ? mapRevisionRow(row) : null;
+  }
+
+  private pruneOldRevisions(extName: string): void {
+    this.db
+      .prepare(
+        `DELETE FROM world_extension_revisions
+          WHERE ext_name = ?
+            AND revision NOT IN (
+              SELECT revision FROM world_extension_revisions
+               WHERE ext_name = ?
+               ORDER BY revision DESC
+               LIMIT ?
+            )`,
+      )
+      .run(extName, extName, MAX_REVISIONS_PER_EXTENSION);
+  }
+
+  // ---- Per-Extension Isolated KV Storage ----
+
+  getExtensionKv(extName: string, scopeKey: string, key: string): unknown {
+    this.ensureSchema();
+    const row = this.db
+      .prepare(
+        `SELECT v_json FROM world_extension_kv
+          WHERE ext_name = ? AND scope_key = ? AND k = ?`,
+      )
+      .get(extName.trim(), scopeKey.trim() || "*", key.trim()) as { v_json?: unknown } | undefined;
+    return row ? parseKvValue(row.v_json) : undefined;
+  }
+
+  setExtensionKv(extName: string, scopeKey: string, key: string, value: unknown): WorldExtensionKvEntry {
+    this.ensureSchema();
+    const ext = extName.trim();
+    const scope = scopeKey.trim() || "*";
+    const k = key.trim();
+    const now = new Date().toISOString();
+    const encoded = JSON.stringify(value === undefined ? null : value);
+    this.db
+      .prepare(
+        `INSERT INTO world_extension_kv (ext_name, scope_key, k, v_json, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(ext_name, scope_key, k) DO UPDATE SET
+           v_json = excluded.v_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(ext, scope, k, encoded, now);
+    return { extName: ext, scopeKey: scope, key: k, value: parseKvValue(encoded), updatedAt: now };
+  }
+
+  deleteExtensionKv(extName: string, scopeKey: string, key: string): boolean {
+    this.ensureSchema();
+    const res = this.db
+      .prepare(
+        `DELETE FROM world_extension_kv
+          WHERE ext_name = ? AND scope_key = ? AND k = ?`,
+      )
+      .run(extName.trim(), scopeKey.trim() || "*", key.trim());
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  listExtensionKv(
+    extName: string,
+    opts?: { scopeKey?: string; prefix?: string; limit?: number },
+  ): WorldExtensionKvEntry[] {
+    this.ensureSchema();
+    const clauses: string[] = ["ext_name = ?"];
+    const params: Array<string | number> = [extName.trim()];
+    if (opts?.scopeKey) {
+      clauses.push("scope_key = ?");
+      params.push(opts.scopeKey.trim());
+    }
+    if (opts?.prefix) {
+      clauses.push("k LIKE ?");
+      params.push(`${opts.prefix}%`);
+    }
+    const safeLimit = Math.max(1, Math.min(500, Math.floor(opts?.limit ?? 200)));
+    params.push(safeLimit);
+    const rows = this.db
+      .prepare(
+        `SELECT ext_name, scope_key, k, v_json, updated_at
+           FROM world_extension_kv
+          WHERE ${clauses.join(" AND ")}
+          ORDER BY scope_key ASC, k ASC
+          LIMIT ?`,
+      )
+      .all(...params) as Record<string, unknown>[];
+    return rows.map((row) => ({
+      extName: String(row.ext_name ?? ""),
+      scopeKey: String(row.scope_key ?? "*"),
+      key: String(row.k ?? ""),
+      value: parseKvValue(row.v_json),
+      updatedAt: String(row.updated_at ?? ""),
+    }));
+  }
+}

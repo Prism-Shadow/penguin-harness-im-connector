@@ -38,6 +38,12 @@ import {
   type RecordFilterRevisionInput,
   type UpsertTransportWatermarkInput,
 } from "./revisions-watermarks-store.js";
+import {
+  ExtensionsStore,
+  type PatchWorldExtensionInput,
+  type RecordExtensionRevisionInput,
+  type UpsertWorldExtensionInput,
+} from "./extensions-store.js";
 import type {
   WorldAccountRecord,
   WorldApprovalEffect,
@@ -46,6 +52,10 @@ import type {
   WorldBindingRecord,
   WorldCursorRecord,
   WorldDiscoveredScope,
+  WorldExtensionKvEntry,
+  WorldExtensionRecord,
+  WorldExtensionRevisionRecord,
+  WorldExtensionRevisionStatus,
   WorldFilterRevisionRecord,
   WorldFilterRevisionStatus,
   WorldHookFilterDirection,
@@ -76,6 +86,9 @@ export type {
   PatchWorldGlobalSettingsInput,
   RecordFilterRevisionInput,
   UpsertTransportWatermarkInput,
+  UpsertWorldExtensionInput,
+  PatchWorldExtensionInput,
+  RecordExtensionRevisionInput,
 };
 
 export type WorldState = WorldStateRepo;
@@ -90,6 +103,7 @@ export class WorldStateRepo {
   private readonly governance: GovernanceStore;
   private readonly automation: AutomationStore;
   private readonly revisionsWatermarks: RevisionsWatermarksStore;
+  private readonly extensions: ExtensionsStore;
 
   constructor(private readonly db: DatabaseSync) {
     const ensure = () => this.ensureSchema();
@@ -97,6 +111,7 @@ export class WorldStateRepo {
     this.governance = new GovernanceStore(db, ensure);
     this.automation = new AutomationStore(db, ensure);
     this.revisionsWatermarks = new RevisionsWatermarksStore(db, ensure);
+    this.extensions = new ExtensionsStore(db, ensure);
   }
 
   private ensureSchema(): void {
@@ -357,5 +372,77 @@ export class WorldStateRepo {
 
   upsertTransportWatermark(input: UpsertTransportWatermarkInput): WorldTransportWatermarkRecord {
     return this.revisionsWatermarks.upsertTransportWatermark(input);
+  }
+
+  // ---- World Extensions, Snapshots & Isolated KV ----
+
+  listExtensions(filter?: { enabled?: boolean; scopeKey?: string }): WorldExtensionRecord[] {
+    return this.extensions.listExtensions(filter);
+  }
+
+  findExtension(name: string): WorldExtensionRecord | null {
+    return this.extensions.findExtension(name);
+  }
+
+  upsertExtension(input: UpsertWorldExtensionInput): WorldExtensionRecord {
+    return this.extensions.upsertExtension(input);
+  }
+
+  patchExtension(name: string, patch: PatchWorldExtensionInput): WorldExtensionRecord | null {
+    return this.extensions.patchExtension(name, patch);
+  }
+
+  deleteExtension(name: string): boolean {
+    return this.extensions.deleteExtension(name);
+  }
+
+  listExtensionRevisions(extName: string, limit?: number): WorldExtensionRevisionRecord[] {
+    return this.extensions.listExtensionRevisions(extName, limit);
+  }
+
+  getExtensionRevision(extName: string, revision: number): WorldExtensionRevisionRecord | null {
+    return this.extensions.getExtensionRevision(extName, revision);
+  }
+
+  getActiveExtensionRevision(extName: string): WorldExtensionRevisionRecord | null {
+    return this.extensions.getActiveExtensionRevision(extName);
+  }
+
+  recordExtensionRevision(input: RecordExtensionRevisionInput): WorldExtensionRevisionRecord {
+    return this.extensions.recordExtensionRevision(input);
+  }
+
+  markExtensionRevisionStatus(
+    extName: string,
+    revision: number,
+    status: WorldExtensionRevisionStatus,
+  ): WorldExtensionRevisionRecord | null {
+    return this.extensions.markExtensionRevisionStatus(extName, revision, status);
+  }
+
+  findLastHealthyExtensionRevision(
+    extName: string,
+    excludeRevision?: number,
+  ): WorldExtensionRevisionRecord | null {
+    return this.extensions.findLastHealthyExtensionRevision(extName, excludeRevision);
+  }
+
+  getExtensionKv(extName: string, scopeKey: string, key: string): unknown {
+    return this.extensions.getExtensionKv(extName, scopeKey, key);
+  }
+
+  setExtensionKv(extName: string, scopeKey: string, key: string, value: unknown): WorldExtensionKvEntry {
+    return this.extensions.setExtensionKv(extName, scopeKey, key, value);
+  }
+
+  deleteExtensionKv(extName: string, scopeKey: string, key: string): boolean {
+    return this.extensions.deleteExtensionKv(extName, scopeKey, key);
+  }
+
+  listExtensionKv(
+    extName: string,
+    opts?: { scopeKey?: string; prefix?: string; limit?: number },
+  ): WorldExtensionKvEntry[] {
+    return this.extensions.listExtensionKv(extName, opts);
   }
 }

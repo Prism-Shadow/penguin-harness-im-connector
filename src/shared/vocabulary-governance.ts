@@ -82,7 +82,8 @@ export type WorldApprovalKind =
   | "cross_group_share"
   | "group_reopen"
   | "file_send"
-  | "github_pr_merge";
+  | "github_pr_merge"
+  | "extension_write";
 
 export type WorldApprovalStatus = "pending" | "approved" | "rejected";
 

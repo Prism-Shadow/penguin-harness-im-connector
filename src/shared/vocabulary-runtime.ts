@@ -31,6 +31,12 @@ import type {
   WorldTrustedControllerRecord,
   WorldWorkerRunRecord,
 } from "./vocabulary-governance.js";
+import type {
+  WorldEventKind,
+  WorldEventSubType,
+  WorldExtensionRecord,
+  WorldRegisteredCommandInfo,
+} from "./vocabulary-extensions.js";
 
 export interface WorldPlatformManifestResource {
   kind: string;
@@ -116,7 +122,8 @@ export type WorldActivityKind =
   | "delivery"
   | "isolation"
   | "transport"
-  | "action";
+  | "action"
+  | "extension";
 
 export type WorldTransportMode = "live" | "demo" | "disabled";
 
@@ -263,6 +270,8 @@ export interface WorldExplainRequest {
   text?: string;
   mentioned?: boolean;
   eventType?: "message.created" | "interaction.created";
+  eventKind?: WorldEventKind;
+  eventSubType?: WorldEventSubType;
   eventVersion?: number;
   parts?: WorldMessagePart[];
   interactionId?: string;
@@ -294,6 +303,7 @@ export interface WorldExplainPipelineStep {
   fact: string;
   detail?: string;
   filterName?: string;
+  extensionName?: string;
 }
 
 export interface WorldFilterSourceRecord {
@@ -536,6 +546,8 @@ export interface WorldOverviewResponse {
   cursors?: WorldCursorRecord[];
   pendingOwners?: WorldPendingOwnerClaim[];
   filters?: WorldInboundFilterRule[];
+  extensions?: WorldExtensionRecord[];
+  commands?: WorldRegisteredCommandInfo[];
   workers?: WorldWorkerRunRecord[];
   questions?: WorldQuestionRecord[];
 }

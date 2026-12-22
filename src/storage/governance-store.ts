@@ -21,6 +21,7 @@ const APPROVAL_KIND_LABELS: Readonly<Record<WorldApprovalKind, string>> = {
   group_reopen: "单群重开授权",
   file_send: "外部文件发送",
   github_pr_merge: "合并 GitHub PR",
+  extension_write: "扩展插件代码写入",
 };
 
 const APPROVAL_STATUS_LABELS: Readonly<Record<WorldApprovalStatus, string>> = {
@@ -95,7 +96,8 @@ function mapApprovalRow(r: Record<string, unknown>): WorldApprovalRecord {
   const kind = (
     r.kind === "group_reopen" ||
     r.kind === "file_send" ||
-    r.kind === "github_pr_merge"
+    r.kind === "github_pr_merge" ||
+    r.kind === "extension_write"
       ? r.kind
       : "cross_group_share"
   ) as WorldApprovalKind;

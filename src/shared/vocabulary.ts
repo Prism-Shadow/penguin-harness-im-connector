@@ -8,4 +8,5 @@
 
 export * from "./vocabulary-core.js";
 export * from "./vocabulary-governance.js";
+export * from "./vocabulary-extensions.js";
 export * from "./vocabulary-runtime.js";

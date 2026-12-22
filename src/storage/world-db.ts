@@ -276,6 +276,51 @@ const WORLD_GOVERNANCE_AND_AUTOMATION_TABLES_SQL = `
   );
   CREATE INDEX IF NOT EXISTS idx_world_watermarks_platform
     ON world_transport_watermarks(platform, updated_at DESC);
+
+  CREATE TABLE IF NOT EXISTS world_extensions (
+    name                 TEXT PRIMARY KEY,
+    title                TEXT NOT NULL,
+    description          TEXT NOT NULL DEFAULT '',
+    file_path            TEXT NOT NULL,
+    scope_key            TEXT NOT NULL DEFAULT '*',
+    enabled              INTEGER NOT NULL DEFAULT 1,
+    mode                 TEXT NOT NULL DEFAULT 'standard',
+    status               TEXT NOT NULL DEFAULT 'active',
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    active_revision      INTEGER NOT NULL DEFAULT 1,
+    manifest_json        TEXT NOT NULL DEFAULT '{}',
+    last_error           TEXT,
+    created_at           TEXT NOT NULL,
+    updated_at           TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_world_extensions_scope
+    ON world_extensions(scope_key, enabled);
+
+  CREATE TABLE IF NOT EXISTS world_extension_revisions (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    ext_name       TEXT NOT NULL,
+    revision       INTEGER NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    source_code    TEXT NOT NULL,
+    note           TEXT,
+    source         TEXT NOT NULL DEFAULT 'local',
+    status         TEXT NOT NULL DEFAULT 'active',
+    created_at     TEXT NOT NULL,
+    UNIQUE(ext_name, revision)
+  );
+  CREATE INDEX IF NOT EXISTS idx_world_ext_revisions_name
+    ON world_extension_revisions(ext_name, revision DESC);
+
+  CREATE TABLE IF NOT EXISTS world_extension_kv (
+    ext_name   TEXT NOT NULL,
+    scope_key  TEXT NOT NULL,
+    k          TEXT NOT NULL,
+    v_json     TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (ext_name, scope_key, k)
+  );
+  CREATE INDEX IF NOT EXISTS idx_world_ext_kv_scope
+    ON world_extension_kv(ext_name, scope_key);
 `;
 
 const WORLD_HISTORY_TABLES_SQL = `
