@@ -295,7 +295,7 @@ export async function handleTextApprovalCommand(args: {
   return { outcome: "approval_resolved", scopeKey, eventId: normalized.eventId, approval: guardOutcome.approval, effect: guardOutcome.effect, receipts: [receipt] };
 }
 
-/** Handles unified IM text control commands (`/stop`, `/status`, `/sessions`, `/relay`). */
+/** Handles unified IM text control commands (`/stop`, `/status`, `/sessions`, `/relay`, `/help`). */
 export async function handleUnifiedControlCommand(args: {
   host: ImCommandsPort;
   trimmedText: string;
@@ -304,7 +304,7 @@ export async function handleUnifiedControlCommand(args: {
   normalized: NormalizedFrame;
 }): Promise<WorldIngestResult | null> {
   const { host: port, trimmedText, scopeKey, activePrimary, normalized } = args;
-  const cmdMatch = /^\/(stop|sessions|status|relay)(?:@[A-Za-z0-9_]+)?(?:\s+(.*))?$/i.exec(trimmedText);
+  const cmdMatch = /^\/(stop|sessions|status|relay|help)(?:@[A-Za-z0-9_.-]+)?(?:\s+(.*))?$/i.exec(trimmedText);
   if (!cmdMatch) return null;
 
   const cmdVerb = cmdMatch[1]!.toLowerCase();
@@ -317,6 +317,21 @@ export async function handleUnifiedControlCommand(args: {
       text,
       markdown: activePrimary.markdown,
     });
+
+  if (cmdVerb === "help") {
+    const helpText = port.formatHelpMessage
+      ? port.formatHelpMessage(scopeKey)
+      : "📖 可用内置控制指令：/stop、/status、/sessions、/relay、/confirm、/approve、/reject、/help";
+    const receipt = await sendReply(helpText);
+    return {
+      outcome: "observed",
+      reason: "im_help_command",
+      scopeKey,
+      eventId: normalized.eventId,
+      sessionId: activePrimary.sessionId,
+      receipts: [receipt],
+    };
+  }
 
   if (cmdVerb === "status") {
     const statusText = formatScopeStatusMessage(port, scopeKey, activePrimary, normalized.chatLabel, normalized.topicLabel);

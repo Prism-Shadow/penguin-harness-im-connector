@@ -140,12 +140,13 @@ export interface ImCommandsPort {
     | { status: "already_resolved"; approval: WorldApprovalRecord; reason: string }
     | { status: "accepted"; approval: WorldApprovalRecord; effect: WorldApprovalEffect }
   >;
+  formatHelpMessage?: (scopeKey: string) => string;
 }
 
 // ---- Command & Callback Parsers ----
 
 export function isUnifiedControlCommand(trimmedText: string): boolean {
-  return /^\/(stop|sessions|status|relay)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(trimmedText);
+  return /^\/(stop|sessions|status|relay|help)(?:@[A-Za-z0-9_.-]+)?(?:\s|$)/i.test(trimmedText);
 }
 
 function extractStopToken(raw: string | undefined): string | null {
