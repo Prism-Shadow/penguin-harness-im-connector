@@ -52,6 +52,7 @@ import {
   WorldExtensionHost,
   type ExtensionInvokeResult,
 } from "./extension-host.js";
+import { RestrictedExtensionHost, type WorldExtensionHostLike } from "./extension-restricted-host.js";
 import type { RemotePlatformAttachmentDownloader } from "./extension-interactive-helpers.js";
 import {
   buildExtensionHostCallbacks,
@@ -205,6 +206,7 @@ export class WorldExtensionManager {
   private readonly commandRegistry = new WorldCommandRegistry();
   private readonly circuitBreaker: ExtensionCircuitBreaker;
   private readonly host: WorldExtensionHost;
+  private readonly restrictedHost: RestrictedExtensionHost;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
 
@@ -217,7 +219,7 @@ export class WorldExtensionManager {
     this.circuitBreaker = new ExtensionCircuitBreaker(
       deps.circuitBreakerThreshold ?? DEFAULT_EXTENSION_CIRCUIT_BREAKER_THRESHOLD,
     );
-    this.host = new WorldExtensionHost({
+    const hostOpts = {
       extensionsDir: () => this.getExtensionsDir(),
       defaultTimeoutMs: deps.invokeTimeoutMs,
       minScheduleIntervalMs: deps.minScheduleIntervalMs,
@@ -239,12 +241,19 @@ export class WorldExtensionManager {
           await this.handleScheduleTick(extName, scheduleId, scopeKey, meta);
         },
       }),
-    });
+    };
+    this.host = new WorldExtensionHost(hostOpts);
+    this.restrictedHost = new RestrictedExtensionHost(hostOpts);
   }
 
   getCommandRegistry(): WorldCommandRegistry { return this.commandRegistry; }
   getHost(): WorldExtensionHost { return this.host; }
-  getWorkerPid(): number | null { return this.host.getWorkerPid(); }
+  getRestrictedHost(): RestrictedExtensionHost { return this.restrictedHost; }
+  getHostForMode(mode: WorldExtensionMode): WorldExtensionHostLike { return mode === "restricted" ? this.restrictedHost : this.host; }
+  getHostForExtension(ext: Pick<WorldExtensionRecord, "mode">): WorldExtensionHostLike { return this.getHostForMode(ext.mode); }
+  getWorkerPid(): number | null { return this.host.getWorkerPid() ?? this.restrictedHost.getWorkerPid(); }
+  getStandardWorkerPid(): number | null { return this.host.getWorkerPid(); }
+  getRestrictedWorkerPid(): number | null { return this.restrictedHost.getWorkerPid(); }
   listTemplates(): WorldExtensionTemplateInfo[] { return listExtensionTemplates(); }
   listExtensions(filter?: { enabled?: boolean; scopeKey?: string }): WorldExtensionRecord[] {
     return this.deps.worldState.listExtensions(filter);
@@ -252,21 +261,11 @@ export class WorldExtensionManager {
   findExtension(name: string): WorldExtensionRecord | null { return this.deps.worldState.findExtension(name); }
   listCommands(scopeKey?: string): WorldRegisteredCommandInfo[] { return this.commandRegistry.listCommands(scopeKey); }
   formatHelpMessage(scopeKey: string): string { return this.commandRegistry.formatHelpMessage(scopeKey); }
-  listRevisions(name: string, limit?: number): WorldExtensionRevisionRecord[] {
-    return this.deps.worldState.listExtensionRevisions(name, limit);
-  }
-  listExtensionKv(name: string, opts?: { scopeKey?: string; prefix?: string; limit?: number }): WorldExtensionKvEntry[] {
-    return this.deps.worldState.listExtensionKv(name, opts);
-  }
-  listExtensionLogs(name: string, limit = MAX_RUNTIME_LOGS_PER_EXT): WorldExtensionRuntimeLogEntry[] {
-    return this.deps.worldState.listExtensionLogs(name, limit);
-  }
-  getExtensionLogStats(name: string): WorldExtensionRuntimeLogStats {
-    return this.deps.worldState.getExtensionLogStats(name);
-  }
-  clearExtensionLogs(name: string): void {
-    this.deps.worldState.clearExtensionLogs(name);
-  }
+  listRevisions(name: string, limit?: number): WorldExtensionRevisionRecord[] { return this.deps.worldState.listExtensionRevisions(name, limit); }
+  listExtensionKv(name: string, opts?: { scopeKey?: string; prefix?: string; limit?: number }): WorldExtensionKvEntry[] { return this.deps.worldState.listExtensionKv(name, opts); }
+  listExtensionLogs(name: string, limit = MAX_RUNTIME_LOGS_PER_EXT): WorldExtensionRuntimeLogEntry[] { return this.deps.worldState.listExtensionLogs(name, limit); }
+  getExtensionLogStats(name: string): WorldExtensionRuntimeLogStats { return this.deps.worldState.getExtensionLogStats(name); }
+  clearExtensionLogs(name: string): void { this.deps.worldState.clearExtensionLogs(name); }
   listKnownScopes(filter?: { platform?: WorldPlatform; enabledOnly?: boolean }): WorldExtensionScopeInfo[] {
     return this.deps.listScopes ? this.deps.listScopes(filter) : collectExtensionScopes(this.deps.worldState, filter);
   }
@@ -301,7 +300,7 @@ export class WorldExtensionManager {
     for (const ext of active) {
       if (!ext.filePath || !fs.existsSync(ext.filePath)) continue;
       try {
-        const loaded = await this.host.loadExtension(ext.name, ext.filePath);
+        const loaded = await this.getHostForMode(ext.mode).loadExtension(ext.name, ext.filePath);
         const packageKind: WorldExtensionPackageKind = loaded.manifest.packageKind ?? ext.packageKind ?? "single_file";
         this.deps.worldState.patchExtension(ext.name, {
           title: loaded.manifest.title || ext.title,
@@ -344,15 +343,22 @@ export class WorldExtensionManager {
   async saveExtensionSource(
     input: SaveExtensionSourceInput,
   ): Promise<{ extension: WorldExtensionRecord; revision: WorldExtensionRevisionRecord }> {
-    return await executeSaveExtensionSource({
+    const baseName = input.name.trim().replace(/\.mjs$/i, "");
+    const existing = baseName ? this.deps.worldState.findExtension(baseName) : null;
+    const targetMode: WorldExtensionMode = input.mode ?? existing?.mode ?? "standard";
+    const saved = await executeSaveExtensionSource({
       worldState: this.deps.worldState,
-      host: this.host,
+      host: this.getHostForMode(targetMode),
       circuitBreaker: this.circuitBreaker,
       extensionsDir: this.getExtensionsDir(),
       syncRegistries: () => this.syncRuntimeRegistries(),
       ...(this.deps.recordActivity ? { recordActivity: this.deps.recordActivity } : {}),
       input,
     });
+    if (existing && existing.mode !== targetMode) {
+      await this.getHostForMode(existing.mode).unloadExtension(saved.extension.name);
+    }
+    return saved;
   }
 
   /** Scaffolds a new extension from one of the 4 built-in ESM templates and activates it. */
@@ -397,12 +403,13 @@ export class WorldExtensionManager {
     name: string,
     revisionNumber: number,
   ): Promise<{ extension: WorldExtensionRecord; revision: WorldExtensionRevisionRecord }> {
+    const ext = this.requireExtension(name);
     return await executeRollbackExtension({
       worldState: this.deps.worldState,
-      host: this.host,
+      host: this.getHostForMode(ext.mode),
       circuitBreaker: this.circuitBreaker,
       extensionsDir: this.getExtensionsDir(),
-      ext: this.requireExtension(name),
+      ext,
       revisionNumber,
       syncRegistries: () => this.syncRuntimeRegistries(),
       ...(this.deps.recordActivity ? { recordActivity: this.deps.recordActivity } : {}),
@@ -422,11 +429,13 @@ export class WorldExtensionManager {
       ...(input.files ? { files: input.files } : {}),
     });
     const existing = this.deps.worldState.findExtension(safeName);
-    if (existing && this.host.getWorkerPid() !== null) await this.host.restartWorker();
-    const loaded = await this.host.loadExtension(safeName, entryPath);
-    return await commitLoadedExtensionRecord({
+    const targetMode: WorldExtensionMode = input.mode ?? existing?.mode ?? "standard";
+    const targetHost = this.getHostForMode(targetMode);
+    if (existing && targetHost.getWorkerPid() !== null) await targetHost.restartWorker();
+    const loaded = await targetHost.loadExtension(safeName, entryPath);
+    const saved = await commitLoadedExtensionRecord({
       worldState: this.deps.worldState,
-      host: this.host,
+      host: targetHost,
       circuitBreaker: this.circuitBreaker,
       syncRegistries: () => this.syncRuntimeRegistries(),
       safeName,
@@ -443,6 +452,8 @@ export class WorldExtensionManager {
       note: input.note?.trim() || (existing ? "package-update" : "package-create"),
       ...(input.source !== undefined ? { source: input.source } : {}),
     });
+    if (existing && existing.mode !== targetMode) await this.getHostForMode(existing.mode).unloadExtension(safeName);
+    return saved;
   }
 
   listPackageFiles(name: string): WorldExtensionPackageFileInfo[] {
@@ -523,7 +534,7 @@ export class WorldExtensionManager {
     const { extension, sourceCode, sha256 } = this.readExtensionSource(name);
     return await executeReloadExtension({
       worldState: this.deps.worldState,
-      host: this.host,
+      host: this.getHostForMode(extension.mode),
       circuitBreaker: this.circuitBreaker,
       extensionsDir: this.getExtensionsDir(),
       extension,
@@ -535,9 +546,10 @@ export class WorldExtensionManager {
 
   async toggleExtension(name: string, enabled: boolean): Promise<WorldExtensionRecord> {
     const ext = this.requireExtension(name);
+    const targetHost = this.getHostForMode(ext.mode);
     let manifest = ext.manifest;
-    if (enabled) manifest = (await this.host.loadExtension(ext.name, ext.filePath)).manifest;
-    else await this.host.unloadExtension(ext.name);
+    if (enabled) manifest = (await targetHost.loadExtension(ext.name, ext.filePath)).manifest;
+    else await targetHost.unloadExtension(ext.name);
 
     const updated = this.deps.worldState.patchExtension(ext.name, {
       enabled,
@@ -555,6 +567,14 @@ export class WorldExtensionManager {
     const ext = this.requireExtension(name);
     const normalized: WorldExtensionMode = mode === "restricted" ? "restricted" : "standard";
     const updated = this.deps.worldState.patchExtension(ext.name, { mode: normalized })!;
+    if (ext.mode !== normalized) {
+      void this.getHostForMode(ext.mode).unloadExtension(ext.name).catch(() => {});
+      if (updated.enabled && updated.filePath && fs.existsSync(updated.filePath)) {
+        void this.getHostForMode(normalized).loadExtension(updated.name, updated.filePath).catch((err) => {
+          this.log(`[world:ext] mode switch load failed for ${updated.name}: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      }
+    }
     this.deps.recordActivity?.({
       kind: "extension",
       status: "ok",
@@ -582,7 +602,7 @@ export class WorldExtensionManager {
   async deleteExtension(name: string): Promise<boolean> {
     const ext = this.deps.worldState.findExtension(name.trim());
     if (!ext) return false;
-    await this.host.unloadExtension(ext.name);
+    await Promise.all([this.host.unloadExtension(ext.name), this.restrictedHost.unloadExtension(ext.name)]);
     this.circuitBreaker.reset(ext.name);
     const deleted = this.deps.worldState.deleteExtension(ext.name);
     this.deps.worldState.deleteExtensionGovernanceData(ext.name);
@@ -596,11 +616,12 @@ export class WorldExtensionManager {
 
   /** Zero-side-effect dry-run sandbox for an extension (never sends externally or mutates KV). */
   async dryRunExtension(name: string, input: WorldExtensionDryRunInput = {}): Promise<WorldExtensionDryRunResult> {
+    const ext = this.requireExtension(name);
     return await executeDryRunExtension({
-      host: this.host,
+      host: this.getHostForMode(ext.mode),
       commandRegistry: this.commandRegistry,
       nowMs: this.now(),
-      ext: this.requireExtension(name),
+      ext,
       input,
     });
   }
@@ -652,7 +673,7 @@ export class WorldExtensionManager {
 
   /** Stage 1-2 (Pre-Gate): waitNextMessage -> extension command -> onEvent. Runs before mention/discover gates. */
   async dispatchPreGateEvent(event: WorldEvent): Promise<ExtensionPreGateDispatchResult> {
-    if (this.host.tryConsumeWaiter(event)) {
+    if (this.host.tryConsumeWaiter(event) || this.restrictedHost.tryConsumeWaiter(event)) {
       return { handled: true, waiterConsumed: true, decision: { action: "drop", reason: "extension_waiter_consumed" } };
     }
 
@@ -773,8 +794,9 @@ export class WorldExtensionManager {
     payload: unknown,
   ): Promise<ExtensionInvokeResult> {
     const startedAt = Date.now();
+    const targetHost = this.getHostForMode(ext.mode);
     try {
-      const res = await this.host.invoke({
+      const res = await targetHost.invoke({
         name: ext.name,
         hook,
         payload,
@@ -821,7 +843,7 @@ export class WorldExtensionManager {
       );
       await handleExtensionCircuitBreakerFailure({
         worldState: this.deps.worldState,
-        host: this.host,
+        host: targetHost,
         circuitBreaker: this.circuitBreaker,
         syncRegistries: () => this.syncRuntimeRegistries(),
         recordActivity: this.deps.recordActivity,
@@ -841,9 +863,10 @@ export class WorldExtensionManager {
     return ext;
   }
 
-  /** Stops the persistent worker process, clears schedules/waiters, and cleans up owned temp dirs. */
+  /** Stops both worker processes, clears schedules/waiters, and cleans up owned temp dirs. */
   dispose(): void {
     this.host.stop();
+    this.restrictedHost.stop();
     if (this.ownedTempRoot) {
       const dir = this.ownedTempRoot;
       this.ownedTempRoot = null;
@@ -854,5 +877,10 @@ export class WorldExtensionManager {
         // ignore transient Windows file lock during cleanup
       }
     }
+  }
+
+  async stopAsync(): Promise<void> {
+    await Promise.all([this.host.stopAsync(), this.restrictedHost.stopAsync()]);
+    this.dispose();
   }
 }

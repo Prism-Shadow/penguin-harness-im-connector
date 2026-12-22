@@ -647,7 +647,7 @@ export async function runExtensionButtonInteraction(
   let invokeRes;
   const invokeStartedAt = Date.now();
   try {
-    invokeRes = await manager.getHost().invoke({
+    invokeRes = await manager.getHostForMode(ext.mode).invoke({
       name: ext.name,
       hook: "onEvent",
       payload: event,

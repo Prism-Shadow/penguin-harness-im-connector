@@ -108,6 +108,8 @@ export interface WorldExtensionHostOptions {
   defaultTimeoutMs?: number;
   minScheduleIntervalMs?: number;
   log?: (line: string) => void;
+  workerFileName?: string;
+  extraNodeArgs?: () => string[];
 }
 
 interface PendingRpcCall {
@@ -185,6 +187,8 @@ export class WorldExtensionHost {
       : null;
   }
 
+  isRunning(): boolean { return this.getWorkerPid() !== null; }
+
   /** Lazily writes the bootstrap worker script and spawns the single persistent worker process. */
   private ensureWorker(): Promise<ChildProcess> {
     if (this.child && this.child.exitCode === null && !this.child.killed) {
@@ -201,7 +205,7 @@ export class WorldExtensionHost {
   private ensureWorkerScriptPath(): string {
     const runtimeDir = path.join(this.opts.extensionsDir(), ".runtime");
     fs.mkdirSync(runtimeDir, { recursive: true });
-    const workerScriptPath = path.join(runtimeDir, "extension-worker.mjs");
+    const workerScriptPath = path.join(runtimeDir, this.opts.workerFileName || "extension-worker.mjs");
     let needsWrite = true;
     try {
       if (fs.existsSync(workerScriptPath)) {
@@ -226,7 +230,8 @@ export class WorldExtensionHost {
       let settled = false;
       let child: ChildProcess;
       try {
-        child = spawn(process.execPath, [workerScriptPath], {
+        const nodeArgs = ["--disable-warning=ExperimentalWarning", ...(this.opts.extraNodeArgs?.() ?? []), workerScriptPath];
+        child = spawn(process.execPath, nodeArgs, {
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
           env: sanitizeWorkerEnv(process.env),
@@ -880,4 +885,6 @@ export class WorldExtensionHost {
     this.clearAllWaiters();
     this.terminateWorkerProcess("ExtensionHost stopped");
   }
+
+  async stopAsync(): Promise<void> { this.stop(); }
 }

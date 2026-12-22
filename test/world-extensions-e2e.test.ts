@@ -721,11 +721,12 @@ describe("World Extensions E2E Suite — 5 AstrBot-Market Local Extensions (C7a)
     worldState.setExtensionKv("reply-polish", scopeKey, "footer", "— Penguin Guard");
 
     const runAgentTurn = async (msgId: number, inboundText: string, assistantText: string) => {
+      const beforeCount = dispatchedInputs.length;
       const ingestPromise = controller.ingestFrame({
         platform: "telegram",
         botId: "bot-e2e",
         scopeKey,
-        waitForReplyMs: 3_000,
+        waitForReplyMs: 5_000,
         frame: {
           message: {
             message_id: msgId,
@@ -735,7 +736,8 @@ describe("World Extensions E2E Suite — 5 AstrBot-Market Local Extensions (C7a)
           },
         },
       });
-      setTimeout(() => emitAssistantReply(sessionId, assistantText), 40);
+      await waitForCondition(() => dispatchedInputs.length > beforeCount, 3_000);
+      emitAssistantReply(sessionId, assistantText);
       return await ingestPromise;
     };
 

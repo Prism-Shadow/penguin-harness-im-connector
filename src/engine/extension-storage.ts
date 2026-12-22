@@ -30,7 +30,8 @@ import type {
 import { sanitizeFilterChildEnv } from "./hook-filters.js";
 import { atomicWriteScriptFile, sha256Text } from "./filter-source.js";
 import type { WorldCommandRegistry } from "./command-registry.js";
-import type { ExtensionCircuitBreaker, ExtensionInvokeResult, WorldExtensionHost } from "./extension-host.js";
+import type { ExtensionCircuitBreaker, ExtensionInvokeResult } from "./extension-host.js";
+import type { WorldExtensionHostLike } from "./extension-restricted-host.js";
 import { WorldControllerError, type ActivityRecordInput } from "./runtime-bridge.js";
 
 export const WORLD_EXTENSIONS_DIRNAME = "world-extensions";
@@ -301,7 +302,7 @@ export function buildDryRunContext(
  */
 export async function handleExtensionCircuitBreakerFailure(args: {
   worldState: WorldState;
-  host: WorldExtensionHost;
+  host: WorldExtensionHostLike;
   circuitBreaker: ExtensionCircuitBreaker;
   syncRegistries: () => void;
   recordActivity?: (input: ActivityRecordInput) => void;
@@ -433,7 +434,7 @@ export async function applyExtensionWriteApproval(
 /** Commits a loaded extension + revision snapshot to SQLite and syncs runtime registries. */
 export async function commitLoadedExtensionRecord(args: {
   worldState: WorldState;
-  host: WorldExtensionHost;
+  host: WorldExtensionHostLike;
   circuitBreaker: ExtensionCircuitBreaker;
   syncRegistries: () => void;
   safeName: string;
@@ -489,7 +490,7 @@ export async function commitLoadedExtensionRecord(args: {
 /** Syntax-checks, atomically writes, hot-loads, and commits a single-file `.mjs` extension. */
 export async function executeSaveExtensionSource(args: {
   worldState: WorldState;
-  host: WorldExtensionHost;
+  host: WorldExtensionHostLike;
   circuitBreaker: ExtensionCircuitBreaker;
   extensionsDir: string;
   syncRegistries: () => void;
@@ -565,7 +566,7 @@ export async function executeSaveExtensionSource(args: {
 /** Reloads an extension from disk, records a new revision if changed, and syncs registries. */
 export async function executeReloadExtension(args: {
   worldState: WorldState;
-  host: WorldExtensionHost;
+  host: WorldExtensionHostLike;
   circuitBreaker: ExtensionCircuitBreaker;
   extensionsDir: string;
   extension: WorldExtensionRecord;
@@ -613,7 +614,7 @@ export async function executeReloadExtension(args: {
 /** Rolls an extension back to a recorded healthy revision, reloads it, and syncs registries. */
 export async function executeRollbackExtension(args: {
   worldState: WorldState;
-  host: WorldExtensionHost;
+  host: WorldExtensionHostLike;
   circuitBreaker: ExtensionCircuitBreaker;
   extensionsDir: string;
   ext: WorldExtensionRecord;
@@ -659,7 +660,7 @@ export async function executeRollbackExtension(args: {
 
 /** Runs an extension in zero-side-effect dry-run sandbox mode (single-step or stateful multi-step batch). */
 export async function executeDryRunExtension(args: {
-  host: WorldExtensionHost;
+  host: WorldExtensionHostLike;
   commandRegistry: WorldCommandRegistry;
   nowMs: number;
   ext: WorldExtensionRecord;
