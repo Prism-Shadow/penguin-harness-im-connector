@@ -242,8 +242,54 @@ rl.on("close", () => {
 sendMessage({ type: "event", event: "ready", data: { pid: process.pid } });
 `;
 
+const EXTENSION_WORKER_RESTRICTED_LOCKDOWN_PART = `(function applyRestrictedWorkerLockdown() {
+  if (process.env.WORLD_EXT_RESTRICTED_LOCKDOWN !== "1") return;
+  try {
+    delete process.env.WORLD_EXT_RESTRICTED_LOCKDOWN;
+  } catch {
+    // ignore if env property is non-configurable
+  }
+  function createLockedErrorApi(code, message) {
+    return function restrictedApiBlocked() {
+      const err = new Error(message);
+      err.code = code;
+      throw err;
+    };
+  }
+  for (const apiName of ["fetch", "WebSocket", "EventSource"]) {
+    const blockedFn = createLockedErrorApi(
+      "ERR_RESTRICTED_NETWORK_DENIED",
+      "受限模式已禁用网络访问（" + apiName + "）",
+    );
+    Object.defineProperty(globalThis, apiName, {
+      value: blockedFn,
+      writable: false,
+      configurable: false,
+      enumerable: false,
+    });
+  }
+  for (const nativeName of ["dlopen", "binding"]) {
+    try {
+      const blockedNative = createLockedErrorApi(
+        "ERR_RESTRICTED_NATIVE_DENIED",
+        "受限模式已禁用原生扩展接口（process." + nativeName + "）",
+      );
+      Object.defineProperty(process, nativeName, {
+        value: blockedNative,
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      });
+    } catch {
+      // best-effort when already non-configurable
+    }
+  }
+})();
+`;
+
 export const EXTENSION_WORKER_SOURCE = [
   EXTENSION_WORKER_BOOTSTRAP_PART,
+  EXTENSION_WORKER_RESTRICTED_LOCKDOWN_PART,
   EXTENSION_WORKER_CTX_PART,
   EXTENSION_WORKER_RUNTIME_PART,
 ].join("\n");

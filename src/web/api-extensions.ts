@@ -13,6 +13,7 @@ import type {
   WorldExtensionKvEntry,
   WorldExtensionMode,
   WorldExtensionRecord,
+  WorldExtensionRestrictedIsolationInfo,
   WorldExtensionRevisionRecord,
   WorldExtensionRevisionSource,
   WorldExtensionScopePolicy,
@@ -33,6 +34,7 @@ export type {
   WorldExtensionKvEntry,
   WorldExtensionMode,
   WorldExtensionRecord,
+  WorldExtensionRestrictedIsolationInfo,
   WorldExtensionRevisionRecord,
   WorldExtensionScopePolicy,
   WorldExtensionScopePolicyMode,
@@ -43,9 +45,11 @@ export type {
 
 /** Response envelope for `GET /api/world/extensions`. */
 export interface ListWorldExtensionsResponse {
+  ok?: boolean;
   extensions: WorldExtensionRecord[];
   commands: WorldRegisteredCommandInfo[];
   templates: WorldExtensionTemplateInfo[];
+  restrictedIsolation?: WorldExtensionRestrictedIsolationInfo;
 }
 
 /** Request payload for `POST /api/world/extensions`. */

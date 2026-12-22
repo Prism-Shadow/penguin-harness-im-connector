@@ -87,6 +87,7 @@ export interface WorldExtensionHostOptions {
   log?: (line: string) => void;
   workerFileName?: string;
   extraNodeArgs?: () => string[];
+  extraEnv?: Record<string, string>;
 }
 
 interface PendingWaiter {
@@ -127,6 +128,7 @@ export class WorldExtensionHost {
       log: this.log,
       ...(opts.workerFileName ? { workerFileName: opts.workerFileName } : {}),
       ...(opts.extraNodeArgs ? { extraNodeArgs: opts.extraNodeArgs } : {}),
+      ...(opts.extraEnv ? { extraEnv: opts.extraEnv } : {}),
       ...(opts.callbacks.onLog ? { onLog: opts.callbacks.onLog } : {}),
       onWorkerSpawned: () => {
         this.loadedInWorker.clear();

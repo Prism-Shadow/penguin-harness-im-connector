@@ -9,6 +9,7 @@ import {
   Button,
   CollapsibleSection,
   CopyButton,
+  Dot,
   InfoPopover,
   Input,
   KeyValue,
@@ -22,6 +23,7 @@ import type {
   WorldExtensionMode,
   WorldExtensionPackageFileInfo,
   WorldExtensionRecord,
+  WorldExtensionRestrictedIsolationInfo,
 } from "../../../shared/vocabulary.js";
 import type {
   WorldExtensionPackageFileSource,
@@ -36,6 +38,7 @@ import {
 
 export interface ExtensionSourceTabProps {
   extension: WorldExtensionRecord;
+  restrictedIsolation?: WorldExtensionRestrictedIsolationInfo | null;
   initialSource?: WorldExtensionSourceRecord | null;
   initialPackageFiles?: readonly WorldExtensionPackageFileInfo[];
   initialPackageFile?: WorldExtensionPackageFileSource | null;
@@ -153,10 +156,12 @@ function ExtensionSourceActionsBar({
 function ExtensionModeSection({
   mode,
   disabled,
+  restrictedIsolation,
   onToggleMode,
 }: {
   mode: WorldExtensionMode;
   disabled: boolean;
+  restrictedIsolation?: WorldExtensionRestrictedIsolationInfo | null;
   onToggleMode: (restricted: boolean) => void;
 }) {
   return (
@@ -165,12 +170,12 @@ function ExtensionModeSection({
       meta={mode === "restricted" ? "受限模式" : "标准模式"}
       defaultOpen={false}
     >
-      <div className="p-3">
+      <div className="space-y-2 p-3">
         <PrefRow
           label="受限模式"
           info={
             <InfoPopover label="运行模式说明">
-              默认使用标准模式（完整 Node 能力）；开启受限模式后仅允许纯计算、KV 存储和受控 HTTP 调用。
+              默认使用标准模式（完整 Node 能力）；开启受限模式后运行于独立隔离进程，仅允许纯计算、KV 存储、受控文件/模板与消息回复，禁止外网与写盘。
             </InfoPopover>
           }
         >
@@ -181,6 +186,15 @@ function ExtensionModeSection({
             onChange={onToggleMode}
           />
         </PrefRow>
+        {restrictedIsolation && (
+          <div
+            data-testid="restricted-isolation-status"
+            className="flex items-center gap-1.5 text-xs text-fg-muted"
+          >
+            <Dot tone={restrictedIsolation.supported ? "success" : "attention"} size="xs" />
+            <span>{restrictedIsolation.summary}</span>
+          </div>
+        )}
       </div>
     </CollapsibleSection>
   );
@@ -188,6 +202,7 @@ function ExtensionModeSection({
 
 export function ExtensionSourceTab({
   extension,
+  restrictedIsolation = null,
   initialSource = null,
   initialPackageFiles,
   initialPackageFile = null,
@@ -250,6 +265,7 @@ export function ExtensionSourceTab({
       <ExtensionModeSection
         mode={st.mode}
         disabled={st.patchingMode || st.savingMode !== null}
+        restrictedIsolation={restrictedIsolation}
         onToggleMode={(checked) => void st.handleToggleMode(checked)}
       />
     </div>

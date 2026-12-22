@@ -38,6 +38,40 @@ const PROCESS_ACCESS_RE =
   /\bprocess\s*(?:\.\s*(?:env|binding|dlopen|mainModule)\b|\[\s*["'`](?:env|binding|dlopen|mainModule)["'`]\s*\])/;
 const DYNAMIC_EXEC_RE =
   /\beval\s*\(|(?:\bglobalThis|\bwindow|\bself)\s*\.\s*(?:eval|Function)\b|\bnew\s+Function\b|(?<![.\w$])Function\s*\(/;
+const DIRECT_NETWORK_API_RE =
+  /(?:\bglobalThis|\bwindow|\bself)\s*(?:\.\s*(?:fetch|WebSocket|EventSource)\b|\[\s*["'`](?:fetch|WebSocket|EventSource)["'`]\s*\])|\bnew\s+(?:(?:globalThis|window|self)\s*\.\s*)?(?:WebSocket|EventSource)\s*\(|(?<![.\w$])fetch\s*\(/;
+const STATIC_QUOTED_LITERAL_RE = /^"(?:[^"\\]|\\.)*"$|^'(?:[^'\\]|\\.)*'$/;
+const STATIC_SAFE_TEMPLATE_RE = /^`(?:[^`\\$]|\\.|\$(?!\{))*`$/;
+
+function extractDynamicImportArgs(code: string): string[] {
+  const args: string[] = [];
+  const re = /(?<![.\w$])import\s*\(/g;
+  let match = re.exec(code);
+  while (match) {
+    let depth = 1;
+    let i = match.index + match[0].length;
+    const start = i;
+    while (i < code.length && depth > 0) {
+      const ch = code[i];
+      if (ch === "(") depth += 1;
+      else if (ch === ")") depth -= 1;
+      i += 1;
+    }
+    if (depth === 0) args.push(code.slice(start, i - 1).trim());
+    match = re.exec(code);
+  }
+  return args;
+}
+
+function hasForbiddenDynamicNodeImport(code: string): boolean {
+  for (const arg of extractDynamicImportArgs(code)) {
+    if (!arg) continue;
+    if (/^["'`]\s*node:/i.test(arg)) return true;
+    const isStaticLiteral = STATIC_QUOTED_LITERAL_RE.test(arg) || STATIC_SAFE_TEMPLATE_RE.test(arg);
+    if (!isStaticLiteral) return true;
+  }
+  return false;
+}
 
 function collectModuleSpecifiers(code: string): string[] {
   const specs = new Set<string>();
@@ -104,7 +138,24 @@ function scanScriptFileSecurity(
       message: "禁止使用 eval() 或 Function() 动态执行任意代码。",
     });
   }
-  if (/\bctx\s*\.\s*fetch\b|(?<![.\w$])fetch\s*\(/.test(code)) capabilities.usesFetch = true;
+  if (hasForbiddenDynamicNodeImport(code)) {
+    findings.push({
+      severity: "block",
+      file,
+      code: "forbidden_dynamic_node_import",
+      message: "禁止使用非静态字面量的动态 import(...) 或动态加载 node: 内置模块，以防绕过静态安全预检。",
+    });
+  }
+  if (DIRECT_NETWORK_API_RE.test(code)) {
+    capabilities.usesFetch = true;
+    findings.push({
+      severity: "warn",
+      file,
+      code: "direct_network_api",
+      message: "代码直接调用了全局 fetch / WebSocket / EventSource，受限模式下将被底层直接拦截；建议在标准模式下改用受控的 ctx.fetch。",
+    });
+  }
+  if (/\bctx\s*\.\s*fetch\b/.test(code)) capabilities.usesFetch = true;
   if (/\bctx\s*\.\s*action\b/.test(code)) capabilities.usesAction = true;
   if (/\bctx\s*\.\s*session\s*\.\s*run\b/.test(code)) capabilities.usesSessionRun = true;
 }

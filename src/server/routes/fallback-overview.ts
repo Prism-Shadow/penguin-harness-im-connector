@@ -10,7 +10,11 @@ import {
   getScopePromptExamples,
   getSetupGuides,
 } from "../../capabilities/index.js";
-import { collapseReconnectActivities, WorldCommandRegistry } from "../../engine/index.js";
+import {
+  collapseReconnectActivities,
+  probeRestrictedIsolationInfo,
+  WorldCommandRegistry,
+} from "../../engine/index.js";
 import {
   normalizeWorldControllers,
   normalizeWorldGroupJoinPolicy,
@@ -597,6 +601,7 @@ export function buildOverview(
             }
             return reg.listCommands();
           })(),
+    restrictedIsolation: probeRestrictedIsolationInfo(),
     workers: deps.controller ? deps.controller.listWorkerRuns() : deps.worldState.listWorkerRuns(),
     questions: deps.controller ? deps.controller.listQuestions() : deps.worldState.listQuestions(),
   };

@@ -9,12 +9,16 @@
  * Grants ZERO `--allow-fs-write`, ZERO `--allow-child-process`, and ZERO `--allow-worker`.
  * Spawns lazily on first restricted load/invoke/dryRun (zero overhead when unused).
  *
- * Strict DAG: imports ONLY `node:fs`, `node:path`, `../shared/vocabulary.js`,
- * and `./extension-host.js`.
+ * Strict DAG: imports ONLY `node:child_process`, `node:fs`, `node:path`,
+ * `../shared/vocabulary.js`, and `./extension-host.js`.
  */
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { WorldEvent } from "../shared/vocabulary.js";
+import type {
+  WorldEvent,
+  WorldExtensionRestrictedIsolationInfo,
+} from "../shared/vocabulary.js";
 import {
   WorldExtensionHost,
   type ExtensionDryRunBatchResult,
@@ -24,6 +28,51 @@ import {
 } from "./extension-host.js";
 
 export const RESTRICTED_WORKER_FILE_NAME = "extension-worker-restricted.mjs";
+
+type NodePermissionFlag = "--permission" | "--experimental-permission";
+
+let cachedRestrictedIsolationInfo: WorldExtensionRestrictedIsolationInfo | null = null;
+
+function probeNodePermissionFlag(flag: NodePermissionFlag): boolean {
+  try {
+    const res = spawnSync(process.execPath, [flag, "-e", "process.exit(0)"], {
+      timeout: 3_000,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    return !res.error && res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Probes whether the local Node runtime supports native `--permission` or
+ * `--experimental-permission` isolation. Cached per process so repeated calls take 0ms.
+ */
+export function probeRestrictedIsolationInfo(): WorldExtensionRestrictedIsolationInfo {
+  if (cachedRestrictedIsolationInfo) return { ...cachedRestrictedIsolationInfo };
+  const nodeVersion = process.version;
+  let flag: NodePermissionFlag | null = null;
+  if (probeNodePermissionFlag("--permission")) {
+    flag = "--permission";
+  } else if (probeNodePermissionFlag("--experimental-permission")) {
+    flag = "--experimental-permission";
+  }
+  const supported = flag !== null;
+  const summary = supported
+    ? `Node ${nodeVersion} 原生 ${flag} 硬隔离已启用（仅只读扩展目录 · 禁写盘/子进程/外网）`
+    : `当前 Node ${nodeVersion} 不支持引擎级文件系统硬隔离（建议升级 Node 22.13+），已启用受限网络封口与应用层拦截`;
+  cachedRestrictedIsolationInfo = {
+    supported,
+    flag,
+    nodeVersion,
+    networkBlocked: true,
+    fsRestricted: supported,
+    summary,
+  };
+  return { ...cachedRestrictedIsolationInfo };
+}
 
 type InvokeArgs = Parameters<WorldExtensionHost["invoke"]>[0];
 type DryRunArgs = Parameters<WorldExtensionHost["dryRun"]>[0];
@@ -51,7 +100,9 @@ export interface WorldExtensionHostLike {
 export function buildRestrictedNodePermissionArgs(
   workerScriptPath: string,
   allowedReadPaths: readonly string[],
+  permissionFlag: NodePermissionFlag | null = "--permission",
 ): string[] {
+  if (!permissionFlag) return [];
   const deduped = new Set<string>();
   for (const raw of [workerScriptPath, ...allowedReadPaths]) {
     if (typeof raw !== "string" || !raw.trim()) continue;
@@ -66,7 +117,7 @@ export function buildRestrictedNodePermissionArgs(
       // ignore realpath errors on transient paths
     }
   }
-  return ["--permission", ...[...deduped].map((p) => `--allow-fs-read=${p}`)];
+  return [permissionFlag, ...[...deduped].map((p) => `--allow-fs-read=${p}`)];
 }
 
 /**
@@ -104,7 +155,9 @@ export class RestrictedExtensionHost implements WorldExtensionHostLike {
   private activeWorkerAllowSnapshot = new Set<string>();
   private opChain: Promise<void> = Promise.resolve();
 
-  constructor(private readonly opts: Omit<WorldExtensionHostOptions, "workerFileName" | "extraNodeArgs">) {}
+  constructor(
+    private readonly opts: Omit<WorldExtensionHostOptions, "workerFileName" | "extraNodeArgs" | "extraEnv">,
+  ) {}
 
   getWorkerPid(): number | null { return this.inner?.getWorkerPid() ?? null; }
   isRunning(): boolean { return this.getWorkerPid() !== null; }
@@ -120,10 +173,12 @@ export class RestrictedExtensionHost implements WorldExtensionHostLike {
       this.inner = new WorldExtensionHost({
         ...this.opts,
         workerFileName: RESTRICTED_WORKER_FILE_NAME,
+        extraEnv: { WORLD_EXT_RESTRICTED_LOCKDOWN: "1" },
         extraNodeArgs: () => {
           const paths = [...this.allowedPaths.values()];
           this.activeWorkerAllowSnapshot = new Set(paths);
-          return buildRestrictedNodePermissionArgs(this.getWorkerScriptPath(), paths);
+          const iso = probeRestrictedIsolationInfo();
+          return buildRestrictedNodePermissionArgs(this.getWorkerScriptPath(), paths, iso.flag);
         },
       });
     }

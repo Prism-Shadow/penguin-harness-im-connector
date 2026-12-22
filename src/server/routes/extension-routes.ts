@@ -18,6 +18,7 @@ import {
   installCuratedPack,
   listCuratedPacks,
   listExtensionTemplates,
+  probeRestrictedIsolationInfo,
   WorldCommandRegistry,
   WorldControllerError,
   type WorldExtensionManager,
@@ -553,7 +554,16 @@ export function registerExtensionRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps)
     const templates = deps.controller
       ? deps.controller.getExtensionManager().listTemplates()
       : listExtensionTemplates();
-    return c.json({ extensions, commands, templates }, 200);
+    return c.json(
+      {
+        ok: true,
+        extensions,
+        commands,
+        templates,
+        restrictedIsolation: probeRestrictedIsolationInfo(),
+      },
+      200,
+    );
   });
 
   app.post("/extensions", (c) => handleCreateExtension(c, deps));

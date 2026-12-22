@@ -25,6 +25,7 @@ import {
 import type {
   WorldBindingRecord,
   WorldExtensionRecord,
+  WorldExtensionRestrictedIsolationInfo,
   WorldOverviewResponse,
   WorldRegisteredCommandInfo,
   WorldScopeNode,
@@ -56,6 +57,7 @@ export interface ExtensionsSectionProps {
   scopes: readonly WorldScopeNode[];
   defaultScopeKey: string;
   overview?: WorldOverviewResponse | null;
+  restrictedIsolation?: WorldExtensionRestrictedIsolationInfo | null;
   busy: boolean;
   initialOpenExtensionName?: string | null;
   onConsumeInitialExtension?: () => void;
@@ -331,6 +333,7 @@ export function ExtensionsSection({
   scopes,
   defaultScopeKey,
   overview,
+  restrictedIsolation,
   busy,
   initialOpenExtensionName,
   onConsumeInitialExtension,
@@ -414,6 +417,7 @@ export function ExtensionsSection({
         bindings={bindings}
         defaultScopeKey={defaultScopeKey}
         overview={overview}
+        restrictedIsolation={restrictedIsolation ?? overview?.restrictedIsolation ?? null}
         onRefresh={onRefresh}
         onClose={() => st.setActiveExtName(null)}
       />

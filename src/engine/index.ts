@@ -8,6 +8,7 @@ export * from "./extension-packs.js";
 export * from "./extension-worker-rpc.js";
 export * from "./extension-scheduler.js";
 export * from "./extension-host.js";
+export * from "./extension-restricted-host.js";
 export * from "./extension-governance.js";
 export {
   encodeWorldExtensionCallbackData,

@@ -54,6 +54,7 @@ export interface ExtensionWorkerRpcOptions {
   log: (line: string) => void;
   workerFileName?: string;
   extraNodeArgs?: () => string[];
+  extraEnv?: Record<string, string>;
   onLog?: (extName: string | undefined, level: string, message: string) => void;
   onReverseRpc: (
     id: string,
@@ -209,7 +210,10 @@ export class ExtensionWorkerRpcClient {
         child = spawn(process.execPath, nodeArgs, {
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
-          env: sanitizeWorkerEnv(process.env),
+          env: {
+            ...sanitizeWorkerEnv(process.env),
+            ...(this.opts.extraEnv ?? {}),
+          },
         });
       } catch (err) {
         reject(err instanceof Error ? err : new Error(String(err)));

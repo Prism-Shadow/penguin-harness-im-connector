@@ -2,8 +2,8 @@
  * Bundled Curated World Extension Packs & 1-Step `capabilities` Introspection (C15).
  *
  * Strict L4 DAG rule: imports ONLY `node:*`, `../shared/vocabulary.js`,
- * `../capabilities/index.js`, `./extension-packages.js`, `./extension-manager.js`,
- * and `./runtime-bridge.js`. Zero circular imports, zero external runtime dependencies.
+ * `../capabilities/index.js`, `./extension-packages.js`, `./extension-restricted-host.js`,
+ * `./extension-manager.js`, and `./runtime-bridge.js`. Zero circular imports, zero external runtime dependencies.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -18,6 +18,7 @@ import type {
 } from "../shared/vocabulary.js";
 import type { WorldExtensionManager } from "./extension-manager.js";
 import { listPackageSourceFiles, readPackageSourceFile } from "./extension-packages.js";
+import { probeRestrictedIsolationInfo } from "./extension-restricted-host.js";
 import { WorldControllerError } from "./runtime-bridge.js";
 
 export type CuratedExtensionPackDef = Omit<WorldExtensionPackInfo, "installed" | "enabled">;
@@ -520,5 +521,6 @@ export function buildExtensionCapabilitiesReport(
     curatedPacks,
     installedExtensions,
     coldStartRecommendation: EXTENSION_COLD_START_RECOMMENDATION,
+    restrictedIsolation: probeRestrictedIsolationInfo(),
   };
 }

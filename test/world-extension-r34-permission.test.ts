@@ -9,6 +9,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AmspRecord } from "@prismshadow/penguin-core";
 import { MessagingHistoryRepo, openWorldDb, WorldStateRepo } from "../src/storage/index.js";
 import {
+  buildExtensionCapabilitiesReport,
+  computeBundleSha256,
+  inspectExtensionBundle,
   WorldLiveController,
   type WorldChannelEvent,
   type WorldChannelsPort,
@@ -16,8 +19,10 @@ import {
 } from "../src/engine/index.js";
 import {
   buildRestrictedNodePermissionArgs,
+  probeRestrictedIsolationInfo,
   resolveExtensionAllowPath,
 } from "../src/engine/extension-restricted-host.js";
+import type { WorldExtensionBundle } from "../src/shared/vocabulary.js";
 
 interface PermHarness {
   dir: string;
@@ -441,5 +446,225 @@ describe("C24: Node --permission Restricted Worker Hard Isolation", () => {
     expect(restrictedPid).not.toBeNull();
     expect(restrictedPid).not.toBe(stdPid);
     expect(ingest.receipts?.[0]?.text).toBe(`btn:approve_1:${restrictedPid}`);
+  });
+});
+
+describe("C29: Restricted Network Lockdown, Node Permission Probe & Static Scanner Hardening", () => {
+  function makeScannerBundle(name: string, code: string): WorldExtensionBundle {
+    const manifest = {
+      name,
+      title: name,
+      version: "1.0.0",
+      description: "C29 scanner test bundle",
+      hooks: ["onCommand" as const],
+      commands: [{ name: name.replace(/[^a-z0-9]/gi, ""), description: "test" }],
+      entry: "index.mjs",
+      packageKind: "directory" as const,
+    };
+    const files: Record<string, string> = {
+      "manifest.json": JSON.stringify(manifest, null, 2),
+      "index.mjs": code,
+    };
+    return {
+      format: "world-ext-bundle@1",
+      exportedAt: new Date().toISOString(),
+      name,
+      packageKind: "directory",
+      manifest,
+      files,
+      sha256: computeBundleSha256(files),
+    };
+  }
+
+  it("blocks globalThis.fetch, new WebSocket, new EventSource, and process.binding in restricted worker while keeping standard worker fetch intact", async () => {
+    const h = await createPermHarness();
+    const extMgr = h.controller.getExtensionManager();
+
+    await extMgr.saveExtensionSource({
+      name: "net-lockdown-restricted",
+      mode: "restricted",
+      sourceCode: `
+        export default {
+          name: "net-lockdown-restricted",
+          async onEvent(event, ctx) {
+            const kind = String(event.text || "").trim();
+            try {
+              if (kind === "global-fetch") {
+                await globalThis.fetch("https://example.com");
+                return ctx.reply("LEAKED_GLOBAL_FETCH");
+              }
+              if (kind === "websocket") {
+                new WebSocket("wss://example.com");
+                return ctx.reply("LEAKED_WS");
+              }
+              if (kind === "eventsource") {
+                new EventSource("https://example.com/sse");
+                return ctx.reply("LEAKED_ES");
+              }
+              if (kind === "native-binding") {
+                process.binding("fs");
+                return ctx.reply("LEAKED_BINDING");
+              }
+              if (kind === "ctx-fetch") {
+                await ctx.fetch("https://example.com");
+                return ctx.reply("LEAKED_CTX_FETCH");
+              }
+              if (kind === "tamper-fetch") {
+                globalThis.fetch = () => "hijacked";
+                return ctx.reply("TAMPERED");
+              }
+              return ctx.reply("unknown:" + kind);
+            } catch (err) {
+              const code = err && err.code ? String(err.code) : "";
+              const msg = err && err.message ? String(err.message) : String(err);
+              return ctx.reply("BLOCKED|" + code + "|" + msg);
+            }
+          },
+        };
+      `,
+    });
+
+    await extMgr.saveExtensionSource({
+      name: "net-check-standard",
+      mode: "standard",
+      sourceCode: `
+        export default {
+          name: "net-check-standard",
+          async onEvent(_event, ctx) {
+            const desc = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+            return ctx.reply("std-fetch:" + typeof globalThis.fetch + ":writable=" + String(Boolean(desc && desc.writable)));
+          },
+        };
+      `,
+    });
+
+    const gf = await extMgr.dryRunExtension("net-lockdown-restricted", { text: "global-fetch" });
+    expect(gf.ok).toBe(true);
+    expect(gf.repliedText).toContain("BLOCKED|ERR_RESTRICTED_NETWORK_DENIED|受限模式已禁用网络访问（fetch）");
+
+    const ws = await extMgr.dryRunExtension("net-lockdown-restricted", { text: "websocket" });
+    expect(ws.ok).toBe(true);
+    expect(ws.repliedText).toContain("BLOCKED|ERR_RESTRICTED_NETWORK_DENIED|受限模式已禁用网络访问（WebSocket）");
+
+    const es = await extMgr.dryRunExtension("net-lockdown-restricted", { text: "eventsource" });
+    expect(es.ok).toBe(true);
+    expect(es.repliedText).toContain("BLOCKED|ERR_RESTRICTED_NETWORK_DENIED|受限模式已禁用网络访问（EventSource）");
+
+    const nb = await extMgr.dryRunExtension("net-lockdown-restricted", { text: "native-binding" });
+    expect(nb.ok).toBe(true);
+    expect(nb.repliedText).toContain("BLOCKED|ERR_RESTRICTED_NATIVE_DENIED|");
+
+    const cf = await extMgr.dryRunExtension("net-lockdown-restricted", { text: "ctx-fetch" });
+    expect(cf.ok).toBe(true);
+    expect(cf.repliedText).toContain("EXTENSION_RESTRICTED_NETWORK");
+
+    const tamper = await extMgr.dryRunExtension("net-lockdown-restricted", { text: "tamper-fetch" });
+    expect(tamper.ok).toBe(true);
+    expect(tamper.repliedText).toContain("BLOCKED|");
+
+    // Standard worker must NEVER have globalThis.fetch locked down.
+    const stdCheck = await extMgr.dryRunExtension("net-check-standard", { text: "check" });
+    expect(stdCheck.ok).toBe(true);
+    expect(stdCheck.repliedText).toBe("std-fetch:function:writable=true");
+  });
+
+  it("probes local Node --permission capability accurately, caches result, and wires it into capabilities report", async () => {
+    const info1 = probeRestrictedIsolationInfo();
+    expect(info1.supported).toBe(true);
+    expect(info1.flag).toBe("--permission");
+    expect(info1.nodeVersion).toBe(process.version);
+    expect(info1.networkBlocked).toBe(true);
+    expect(info1.fsRestricted).toBe(true);
+    expect(info1.summary).toContain(process.version);
+    expect(info1.summary).toContain("--permission");
+
+    // Cached repeat call must complete instantaneously.
+    const t0 = Date.now();
+    const info2 = probeRestrictedIsolationInfo();
+    expect(Date.now() - t0).toBeLessThan(10);
+    expect(info2).toEqual(info1);
+
+    // Null flag fallback returns empty args without throwing.
+    expect(buildRestrictedNodePermissionArgs("/tmp/w.mjs", ["/tmp/a.mjs"], null)).toEqual([]);
+
+    const h = await createPermHarness();
+    const report = buildExtensionCapabilitiesReport({ extMgr: h.controller.getExtensionManager() });
+    expect(report.restrictedIsolation).toEqual(info1);
+  });
+
+  it("static scanner catches globalThis.fetch, new WebSocket, and dynamic import('node:' + 'fs') without false-positiving on ctx.fetch", async () => {
+    const h = await createPermHarness();
+    const extMgr = h.controller.getExtensionManager();
+
+    const dynImportInspection = inspectExtensionBundle(
+      extMgr,
+      makeScannerBundle(
+        "dyn-node-import",
+        'export default { async onCommand(_c, ctx) { const fs = await import("node:" + "fs"); return ctx.reply(String(Boolean(fs))); } };',
+      ),
+    );
+    expect(dynImportInspection.blocked).toBe(true);
+    expect(
+      dynImportInspection.findings.some(
+        (f) => f.severity === "block" && f.code === "forbidden_dynamic_node_import",
+      ),
+    ).toBe(true);
+
+    const tplNodeImportInspection = inspectExtensionBundle(
+      extMgr,
+      makeScannerBundle(
+        "tpl-node-import",
+        "export default { async onCommand(_c, ctx) { const m = await import(`node:fs`); return ctx.reply(String(Boolean(m))); } };",
+      ),
+    );
+    expect(tplNodeImportInspection.blocked).toBe(true);
+    expect(
+      tplNodeImportInspection.findings.some(
+        (f) => f.severity === "block" && f.code === "forbidden_dynamic_node_import",
+      ),
+    ).toBe(true);
+
+    const globalFetchInspection = inspectExtensionBundle(
+      extMgr,
+      makeScannerBundle(
+        "global-fetch-ext",
+        'export default { async onCommand(_c, ctx) { const r = await globalThis.fetch("https://example.com"); return ctx.reply(String(r.status)); } };',
+      ),
+    );
+    expect(globalFetchInspection.blocked).toBe(false);
+    expect(globalFetchInspection.capabilities.usesFetch).toBe(true);
+    expect(
+      globalFetchInspection.findings.some(
+        (f) => f.severity === "warn" && f.code === "direct_network_api",
+      ),
+    ).toBe(true);
+
+    const wsInspection = inspectExtensionBundle(
+      extMgr,
+      makeScannerBundle(
+        "ws-ext",
+        'export default { async onCommand(_c, ctx) { const ws = new WebSocket("wss://example.com"); return ctx.reply(String(Boolean(ws))); } };',
+      ),
+    );
+    expect(wsInspection.blocked).toBe(false);
+    expect(wsInspection.capabilities.usesFetch).toBe(true);
+    expect(
+      wsInspection.findings.some(
+        (f) => f.severity === "warn" && f.code === "direct_network_api",
+      ),
+    ).toBe(true);
+
+    const ctxFetchInspection = inspectExtensionBundle(
+      extMgr,
+      makeScannerBundle(
+        "ctx-fetch-clean",
+        'export default { async onCommand(_c, ctx) { const r = await ctx.fetch("https://example.com"); return ctx.reply(String(r.status)); } };',
+      ),
+    );
+    expect(ctxFetchInspection.blocked).toBe(false);
+    expect(ctxFetchInspection.capabilities.usesFetch).toBe(true);
+    expect(
+      ctxFetchInspection.findings.some((f) => f.code === "direct_network_api"),
+    ).toBe(false);
   });
 });

@@ -15,6 +15,7 @@ import type {
   WorldExtensionKvEntry,
   WorldExtensionPackageFileInfo,
   WorldExtensionRecord,
+  WorldExtensionRestrictedIsolationInfo,
   WorldExtensionRevisionRecord,
   WorldExtensionRuntimeLogEntry,
   WorldExtensionRuntimeLogStats,
@@ -45,6 +46,7 @@ export interface ExtensionWorkbenchDrawerProps {
   bindings?: readonly WorldBindingRecord[];
   defaultScopeKey?: string;
   overview?: WorldOverviewResponse | null;
+  restrictedIsolation?: WorldExtensionRestrictedIsolationInfo | null;
   initialSource?: WorldExtensionSourceRecord | null;
   initialPackageFiles?: readonly WorldExtensionPackageFileInfo[];
   initialPackageFile?: WorldExtensionPackageFileSource | null;
@@ -76,6 +78,7 @@ export function ExtensionWorkbenchDrawer({
   bindings,
   defaultScopeKey,
   overview,
+  restrictedIsolation,
   initialSource,
   initialPackageFiles,
   initialPackageFile,
@@ -127,6 +130,7 @@ export function ExtensionWorkbenchDrawer({
 
   const effectiveScopes = scopes ?? overview?.scopes ?? [];
   const effectiveBindings = bindings ?? overview?.bindings ?? [];
+  const effectiveIsolation = restrictedIsolation ?? overview?.restrictedIsolation ?? null;
 
   return (
     <Drawer
@@ -151,6 +155,7 @@ export function ExtensionWorkbenchDrawer({
         {tab === "source" && (
           <ExtensionSourceTab
             extension={extension}
+            restrictedIsolation={effectiveIsolation}
             initialSource={initialSource}
             initialPackageFiles={initialPackageFiles}
             initialPackageFile={initialPackageFile}
