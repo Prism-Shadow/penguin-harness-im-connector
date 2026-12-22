@@ -5,7 +5,6 @@
  * port construction, lifecycle, and domain logic to cohesive sibling modules under `src/engine/`.
  */
 import { randomUUID } from "node:crypto";
-import path from "node:path";
 import type { PatchWorldGlobalSettingsInput, UpsertWorldInboundFilterInput, WorldGlobalSettings } from "../storage/index.js";
 import { buildScopeCapabilityMatrix, checkBindingCompatibility, evaluateExplain, getPlatformManifest, getScopePromptExamples, getSetupGuides, redactDiagnosticSecrets, type BindingCompatibilityInput, type BuildScopeCapabilityMatrixInput } from "../capabilities/index.js";
 import { WorldTransportSupervisor, type WorldPlatformTransport, type WorldTransportCredentials, type WorldTransportWatermarkUpdate } from "../transports/index.js";
@@ -19,6 +18,7 @@ import { manageScopeBinding, splitScopeToIndependentSession } from "./binding-ma
 import { buildAccountSettingsPort, buildApprovalsPort, buildAuthVaultHost, buildAutoSessionPort, buildDeliveryPort, buildImCommandsPort, buildLifecycleHost, buildProactiveOpsPort, buildQuestionsPort, buildTransportStatusPort, buildTurnDispatcherPort, buildWorkersHost, type ControllerPortsSource } from "./controller-ports.js";
 import { WorldExtensionManager } from "./extension-manager.js";
 import { buildExtWriteApprovalInput, type WorldRequestExtensionWriteApprovalInput } from "./extension-pipeline.js";
+import { buildExtensionManagerDeps } from "./extension-runtime-wiring.js";
 import { captureScriptSnapshotForRule, dispatchCircuitBreakerAlert, FilterCircuitBreakerTracker, FilterSourceError, readFilterSource, rollbackFilterRevision, syncFilterRulesFromDir, testFilterRule, writeFilterSource, type FilterCircuitBreakerTripEvent, type SyncFilterRulesFromDirOptions, type TestFilterRuleInput, type WorldFilterDirSyncResult, type WorldFilterRollbackResult, type WriteFilterSourceResult } from "./filter-revisions.js";
 import { compilePersistedInboundRule, compilePersistedOutboundRule, evaluateOutboundFilterChain, PERSISTED_FILTER_PREFIX, validatePersistedFilterInput, type CompiledPersistedInboundRule, type CompiledPersistedOutboundRule, type DeferredScopeBuffer, type WorldOutboundFilterFn } from "./hook-filters.js";
 import { relaySession } from "./im-commands.js";
@@ -130,17 +130,14 @@ export class WorldLiveController {
       },
       log: this.log,
     });
-    const extDataRoot = deps.dataRoot ?? (deps.credentialStorePath ? path.dirname(deps.credentialStorePath) : undefined);
-    this.extensionManager = new WorldExtensionManager({
-      worldState: deps.worldState,
-      messagingHistory: deps.messagingHistory,
-      ...(extDataRoot ? { dataRoot: extDataRoot } : {}),
-      now: this.now,
-      log: this.log,
-      recordActivity: (input) => this.recordActivity(input),
-      sendProactive: (scopeKey, text, opts) => this.sendProactiveMessage({ scopeKey, text, ...(opts?.markdown !== undefined ? { markdown: opts.markdown } : {}) }),
-      isTrustedController: (p, b, s) => this.isTrustedController(p, b, s),
-    });
+    this.extensionManager = new WorldExtensionManager(
+      buildExtensionManagerDeps(() => this.portsSource, deps, {
+        now: this.now,
+        log: this.log,
+        recordActivity: (input) => this.recordActivity(input),
+        isTrustedController: (p, b, s) => this.isTrustedController(p, b, s),
+      }),
+    );
     this.portsSource = this.createPortsSource();
   }
 

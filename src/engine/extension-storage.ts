@@ -14,15 +14,18 @@ import type { WorldState } from "../storage/index.js";
 import type {
   WorldChatKind,
   WorldEvent,
+  WorldExtensionDecision,
   WorldExtensionDryRunInput,
+  WorldExtensionDryRunResult,
   WorldExtensionHookName,
   WorldExtensionRecord,
+  WorldExtensionRevisionRecord,
   WorldPlatform,
 } from "../shared/vocabulary.js";
 import { sanitizeFilterChildEnv } from "./hook-filters.js";
 import { atomicWriteScriptFile } from "./filter-source.js";
 import type { WorldCommandRegistry } from "./command-registry.js";
-import type { ExtensionCircuitBreaker, WorldExtensionHost } from "./extension-host.js";
+import type { ExtensionCircuitBreaker, ExtensionInvokeResult, WorldExtensionHost } from "./extension-host.js";
 import { WorldControllerError, type ActivityRecordInput } from "./runtime-bridge.js";
 
 export const WORLD_EXTENSIONS_DIRNAME = "world-extensions";
@@ -302,4 +305,233 @@ export async function handleExtensionCircuitBreakerFailure(args: {
     summary: `扩展「${latestExt.title}」连续异常 ${trip.count} 次触发熔断，已自动停用（暂无可回滚健康版本）`,
     detail: errMsg.slice(0, 300),
   });
+}
+
+/** Executes an approved `extension_write` local approval request safely via `saveSource`. */
+export async function applyExtensionWriteApproval(
+  approval: { id: string; payload: Record<string, unknown> },
+  saveSource: (input: {
+    name: string;
+    sourceCode: string;
+    scopeKey?: string;
+    title?: string;
+    description?: string;
+    mode?: "standard" | "restricted";
+    enabled?: boolean;
+    note?: string;
+    source?: "ai";
+  }) => Promise<{ extension: WorldExtensionRecord; revision: { revision: number } }>,
+): Promise<{ applied: boolean; kind: "extension_write"; summary: string }> {
+  const name = typeof approval.payload.name === "string" ? approval.payload.name.trim() : "";
+  const sourceCode = typeof approval.payload.sourceCode === "string" ? approval.payload.sourceCode : "";
+  if (!name || !sourceCode.trim()) {
+    return { applied: false, kind: "extension_write", summary: "审批载荷缺少有效的扩展名称或源码内容，未写入扩展。" };
+  }
+  try {
+    const saved = await saveSource({
+      name,
+      sourceCode,
+      ...(typeof approval.payload.scopeKey === "string" ? { scopeKey: approval.payload.scopeKey } : {}),
+      ...(typeof approval.payload.title === "string" ? { title: approval.payload.title } : {}),
+      ...(typeof approval.payload.description === "string" ? { description: approval.payload.description } : {}),
+      ...(approval.payload.mode === "restricted" || approval.payload.mode === "standard"
+        ? { mode: approval.payload.mode }
+        : {}),
+      ...(typeof approval.payload.enabled === "boolean" ? { enabled: approval.payload.enabled } : {}),
+      note:
+        typeof approval.payload.note === "string" && approval.payload.note.trim()
+          ? approval.payload.note.trim()
+          : `approval:${approval.id}`,
+      source: "ai",
+    });
+    return {
+      applied: true,
+      kind: "extension_write",
+      summary: `已批准并热加载扩展「${saved.extension.title}」（${saved.extension.name} rev #${saved.revision.revision}）。`,
+    };
+  } catch (err) {
+    return {
+      applied: false,
+      kind: "extension_write",
+      summary: `扩展写入失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+/** Rolls an extension back to a recorded healthy revision, reloads it, and syncs registries. */
+export async function executeRollbackExtension(args: {
+  worldState: WorldState;
+  host: WorldExtensionHost;
+  circuitBreaker: ExtensionCircuitBreaker;
+  extensionsDir: string;
+  ext: WorldExtensionRecord;
+  revisionNumber: number;
+  syncRegistries: () => void;
+  recordActivity?: (input: ActivityRecordInput) => void;
+}): Promise<{ extension: WorldExtensionRecord; revision: WorldExtensionRevisionRecord }> {
+  const { worldState, host, circuitBreaker, extensionsDir, ext, revisionNumber, syncRegistries, recordActivity } = args;
+  const targetRev = worldState.getExtensionRevision(ext.name, revisionNumber);
+  if (!targetRev) {
+    throw new WorldControllerError(404, "extension_revision_not_found", `未找到扩展「${ext.name}」的历史版本 rev #${revisionNumber}。`);
+  }
+  const filePath =
+    ext.packageKind === "directory" && ext.filePath
+      ? ext.filePath
+      : resolveSafeExtensionPath(extensionsDir, ext.name).filePath;
+  validateExtensionSyntax(extensionsDir, targetRev.sourceCode, path.basename(filePath));
+  atomicWriteScriptFile(filePath, targetRev.sourceCode);
+  if (ext.packageKind === "directory") await host.restartWorker();
+  const loaded = await host.loadExtension(ext.name, filePath);
+
+  const marked = worldState.markExtensionRevisionStatus(ext.name, targetRev.revision, "active") ?? targetRev;
+  const updated = worldState.patchExtension(ext.name, {
+    filePath,
+    activeRevision: marked.revision,
+    status: ext.enabled ? "active" : "disabled",
+    consecutiveFailures: 0,
+    manifest: loaded.manifest,
+    lastError: null,
+  })!;
+  circuitBreaker.reset(ext.name);
+  if (!updated.enabled) await host.unloadExtension(ext.name);
+  syncRegistries();
+
+  recordActivity?.({
+    kind: "extension",
+    status: "ok",
+    ...(updated.scopeKey !== "*" ? { scopeKey: updated.scopeKey } : {}),
+    summary: `已将扩展「${updated.title}」回滚至版本 rev #${marked.revision}`,
+  });
+  return { extension: updated, revision: marked };
+}
+
+/** Runs an extension in zero-side-effect dry-run sandbox mode and formats the structured result. */
+export async function executeDryRunExtension(args: {
+  host: WorldExtensionHost;
+  commandRegistry: WorldCommandRegistry;
+  nowMs: number;
+  ext: WorldExtensionRecord;
+  input: WorldExtensionDryRunInput;
+}): Promise<WorldExtensionDryRunResult> {
+  const { host, commandRegistry, nowMs, ext, input } = args;
+  const { scopeKey, hook, payload } = buildDryRunContext(ext, input, commandRegistry, nowMs);
+  try {
+    const res = await host.dryRun({
+      name: ext.name,
+      hook,
+      payload,
+      mode: ext.mode,
+      scopeKey,
+      filePath: ext.filePath,
+    });
+    return {
+      ok: true,
+      extName: ext.name,
+      hook,
+      decision: res.decision,
+      durationMs: res.durationMs,
+      logs: res.logs,
+      ...(res.repliedText !== undefined ? { repliedText: res.repliedText } : {}),
+      ...(res.handoffPrompt !== undefined ? { handoffPrompt: res.handoffPrompt } : {}),
+      sideEffects: false,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      extName: ext.name,
+      hook,
+      decision: { action: "next" },
+      durationMs: 0,
+      logs: [],
+      error: err instanceof Error ? err.message : String(err),
+      sideEffects: false,
+    };
+  }
+}
+
+/** Executes Stage 4 `onBeforeSend` hooks in strict fail-closed mode. */
+export async function runBeforeSendStage(args: {
+  candidates: readonly WorldExtensionRecord[];
+  payload: { scopeKey: string; platform: WorldPlatform; sessionId: string; text: string; markdown: boolean; [k: string]: unknown };
+  invoke: (ext: WorldExtensionRecord, hook: WorldExtensionHookName, scopeKey: string, payload: unknown) => Promise<ExtensionInvokeResult>;
+  recordActivity?: (input: ActivityRecordInput) => void;
+}): Promise<WorldExtensionDecision> {
+  const { candidates, payload, invoke, recordActivity } = args;
+  if (candidates.length === 0) return { action: "next" };
+  let currentText = payload.text;
+  let currentMarkdown = payload.markdown;
+  let modified = false;
+  let lastReason: string | undefined;
+
+  for (const ext of candidates) {
+    try {
+      const res = await invoke(ext, "onBeforeSend", payload.scopeKey, { ...payload, text: currentText, markdown: currentMarkdown });
+      if (res.decision.action === "drop") {
+        return { action: "drop", reason: res.decision.reason ?? `extension_before_send_drop:${ext.name}` };
+      }
+      if (res.decision.action === "modify") {
+        currentText = res.decision.textOverride;
+        if (res.decision.markdown !== undefined) currentMarkdown = res.decision.markdown;
+        modified = true;
+        if (res.decision.reason) lastReason = res.decision.reason;
+      }
+    } catch (err) {
+      recordActivity?.({
+        kind: "extension",
+        status: "warning",
+        platform: payload.platform,
+        scopeKey: payload.scopeKey,
+        sessionId: payload.sessionId,
+        summary: `扩展「${ext.title}」onBeforeSend 执行异常，已按 fail-closed 严格拦截外发`,
+        detail: (err instanceof Error ? err.message : String(err)).slice(0, 300),
+      });
+      return { action: "drop", reason: `extension_before_send_error:${ext.name}` };
+    }
+  }
+  if (modified) {
+    return { action: "modify", textOverride: currentText, markdown: currentMarkdown, ...(lastReason ? { reason: lastReason } : {}) };
+  }
+  return { action: "next" };
+}
+
+/** Executes ordered `onEvent` / `onBeforeAgent` extension hooks with chained `modify` support. */
+export async function runOrderedEventStage(args: {
+  hook: "onEvent" | "onBeforeAgent";
+  candidates: readonly WorldExtensionRecord[];
+  baseEvent: WorldEvent;
+  invoke: (ext: WorldExtensionRecord, hook: WorldExtensionHookName, scopeKey: string, payload: unknown) => Promise<ExtensionInvokeResult>;
+  log: (line: string) => void;
+}): Promise<{ handled: boolean; decision: WorldExtensionDecision; extName?: string }> {
+  const { hook, candidates, baseEvent, invoke, log } = args;
+  if (candidates.length === 0) return { handled: false, decision: { action: "next" } };
+  let currentEvent = baseEvent;
+  let modified = false;
+  let lastExtName: string | undefined;
+  let lastReason: string | undefined;
+
+  for (const ext of candidates) {
+    try {
+      const res = await invoke(ext, hook, currentEvent.scopeKey, currentEvent);
+      if (res.decision.action === "modify") {
+        currentEvent = { ...currentEvent, text: res.decision.textOverride };
+        modified = true;
+        lastExtName = ext.name;
+        if (res.decision.reason) lastReason = res.decision.reason;
+        continue;
+      }
+      if (res.decision.action !== "next") {
+        return { handled: true, decision: res.decision, extName: ext.name };
+      }
+    } catch (err) {
+      log(`[world:ext] ${hook} failed for ${ext.name}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (modified) {
+    return {
+      handled: true,
+      decision: { action: "modify", textOverride: currentEvent.text ?? "", ...(lastReason ? { reason: lastReason } : {}) },
+      ...(lastExtName ? { extName: lastExtName } : {}),
+    };
+  }
+  return { handled: false, decision: { action: "next" } };
 }

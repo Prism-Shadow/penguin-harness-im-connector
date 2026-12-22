@@ -12,6 +12,9 @@ import type {
   WorldBindingRecord,
   WorldEvent,
   WorldExtensionMode,
+  WorldExtensionReplyButton,
+  WorldExtensionReplyFile,
+  WorldOutboundButton,
   WorldOutboxReceipt,
   WorldPlatform,
   WorldSenderTrustTier,
@@ -45,6 +48,20 @@ export interface WorldRequestExtensionWriteApprovalInput {
   note?: string;
   requestedBy?: string;
   sessionId?: string;
+}
+
+function mapReplyButtons(
+  extName: string | undefined,
+  buttons?: readonly WorldExtensionReplyButton[],
+): WorldOutboundButton[][] | undefined {
+  if (!Array.isArray(buttons) || buttons.length === 0) return undefined;
+  const row: WorldOutboundButton[] = buttons
+    .filter((b) => b && typeof b.id === "string" && typeof b.label === "string" && b.label.trim())
+    .map((b) => ({
+      label: b.label.trim(),
+      callbackData: `wext:${extName ?? "ext"}:${b.id.trim()}`,
+    }));
+  return row.length > 0 ? [row] : undefined;
 }
 
 /** Converts a Layer 0 `NormalizedFrame` into a `WorldEvent` envelope for extension hooks. */
@@ -147,6 +164,11 @@ export async function runNonMessageExtensionEvent(
       createdAt: nowIso,
       updatedAt: nowIso,
     };
+    const attachments =
+      dispatch.decision.files?.length && dispatch.extName
+        ? manager.resolveReplyAttachments(dispatch.extName, dispatch.decision.files)
+        : undefined;
+    const buttons = mapReplyButtons(dispatch.extName, dispatch.decision.buttons);
     const receipt = await host.deliverOutbound({
       binding: deliveryBinding,
       chatId: event.chatId,
@@ -156,6 +178,8 @@ export async function runNonMessageExtensionEvent(
         : {}),
       text: dispatch.decision.text,
       markdown: dispatch.decision.markdown ?? deliveryBinding.markdown,
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      ...(buttons ? { buttons } : {}),
       activitySummary: `扩展「${dispatch.extName ?? "extension"}」响应 ${event.subType ?? event.kind} 事件（零 Token）`,
     });
     host.recordActivity({
@@ -231,6 +255,8 @@ async function deliverPreGateReplyOutcome(
     text: string;
     markdown?: boolean;
     replyToOrigin?: boolean;
+    files?: WorldExtensionReplyFile[];
+    buttons?: WorldExtensionReplyButton[];
     reason?: string;
     extName?: string;
     commandName?: string;
@@ -239,6 +265,11 @@ async function deliverPreGateReplyOutcome(
 ): Promise<ExtensionPreGateOutcome> {
   const { scopeKey, normalized, primary, nowMs } = args;
   const deliveryBinding = primary ?? buildSyntheticExtensionBinding(scopeKey, normalized, nowMs);
+  const attachments =
+    args.files?.length && args.extName && host.extensionManager
+      ? host.extensionManager.resolveReplyAttachments(args.extName, args.files)
+      : undefined;
+  const buttons = mapReplyButtons(args.extName, args.buttons);
   const receipt = await host.deliverOutbound({
     binding: deliveryBinding,
     chatId: normalized.chatId,
@@ -246,6 +277,8 @@ async function deliverPreGateReplyOutcome(
     ...(args.replyToOrigin !== false ? { replyToMessageId: normalized.eventId } : {}),
     text: args.text,
     markdown: args.markdown ?? deliveryBinding.markdown,
+    ...(attachments && attachments.length > 0 ? { attachments } : {}),
+    ...(buttons ? { buttons } : {}),
     activitySummary: args.commandName
       ? `扩展「${args.extName ?? "extension"}」零 Token 响应 /${args.commandName}`
       : `扩展「${args.extName ?? "extension"}」零 Token 自动回复`,
@@ -356,6 +389,8 @@ export async function runExtensionPreGate(
       text: decision.text,
       ...(decision.markdown !== undefined ? { markdown: decision.markdown } : {}),
       ...(decision.replyToOrigin !== undefined ? { replyToOrigin: decision.replyToOrigin } : {}),
+      ...(decision.files?.length ? { files: decision.files } : {}),
+      ...(decision.buttons?.length ? { buttons: decision.buttons } : {}),
       ...(decision.reason ? { reason: decision.reason } : {}),
       ...(dispatch.extName ? { extName: dispatch.extName } : {}),
       ...(dispatch.commandName ? { commandName: dispatch.commandName } : {}),
@@ -437,6 +472,11 @@ export async function runExtensionBeforeAgent(
 
   const decision = stage.decision;
   if (decision.action === "reply") {
+    const attachments =
+      decision.files?.length && stage.extName
+        ? manager.resolveReplyAttachments(stage.extName, decision.files)
+        : undefined;
+    const buttons = mapReplyButtons(stage.extName, decision.buttons);
     const receipt = await host.deliverOutbound({
       binding: activePrimary,
       chatId: normalized.chatId,
@@ -444,6 +484,8 @@ export async function runExtensionBeforeAgent(
       ...(decision.replyToOrigin !== false ? { replyToMessageId: normalized.eventId } : {}),
       text: decision.text,
       markdown: decision.markdown ?? activePrimary.markdown,
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      ...(buttons ? { buttons } : {}),
       activitySummary: `扩展「${stage.extName ?? "extension"}」在 Agent 前置阶段直接回复`,
     });
     host.recordActivity({

@@ -6,18 +6,28 @@
  * Strict L1 module: imports only `node:sqlite`, `./world-db.js`, and L0 vocabulary.
  */
 
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { parseJsonObject } from "./world-db.js";
 import type {
+  WorldExtensionConfigField,
   WorldExtensionKvEntry,
   WorldExtensionManifest,
   WorldExtensionMode,
+  WorldExtensionPackageKind,
   WorldExtensionRecord,
   WorldExtensionRevisionRecord,
   WorldExtensionRevisionSource,
   WorldExtensionRevisionStatus,
   WorldExtensionStatus,
 } from "../shared/vocabulary.js";
+
+export interface WorldExtensionConfigRecord {
+  extName: string;
+  scopeKey: string;
+  config: Record<string, unknown>;
+  updatedAt: string;
+}
 
 const MAX_REVISIONS_PER_EXTENSION = 20;
 
@@ -33,6 +43,7 @@ export interface UpsertWorldExtensionInput {
   consecutiveFailures?: number;
   activeRevision?: number;
   manifest?: WorldExtensionManifest;
+  packageKind?: WorldExtensionPackageKind;
   lastError?: string | null;
 }
 
@@ -47,6 +58,7 @@ export interface PatchWorldExtensionInput {
   consecutiveFailures?: number;
   activeRevision?: number;
   manifest?: WorldExtensionManifest;
+  packageKind?: WorldExtensionPackageKind;
   lastError?: string | null;
 }
 
@@ -85,6 +97,12 @@ function parseManifest(raw: unknown, fallbackName: string, fallbackTitle: string
     : [];
   const commands = Array.isArray(obj.commands) ? obj.commands : undefined;
   const schedules = Array.isArray(obj.schedules) ? obj.schedules : undefined;
+  const entry = typeof obj.entry === "string" && obj.entry.trim() ? obj.entry.trim() : undefined;
+  const packageKind: WorldExtensionPackageKind | undefined =
+    obj.packageKind === "directory" || obj.packageKind === "single_file" ? obj.packageKind : undefined;
+  const configSchema = Array.isArray(obj.configSchema)
+    ? (obj.configSchema as WorldExtensionConfigField[])
+    : undefined;
   return {
     name: typeof obj.name === "string" && obj.name.trim() ? obj.name : fallbackName,
     title: typeof obj.title === "string" && obj.title.trim() ? obj.title : fallbackTitle,
@@ -93,12 +111,19 @@ function parseManifest(raw: unknown, fallbackName: string, fallbackTitle: string
     hooks,
     ...(commands ? { commands: commands as WorldExtensionManifest["commands"] } : {}),
     ...(schedules ? { schedules: schedules as WorldExtensionManifest["schedules"] } : {}),
+    ...(entry ? { entry } : {}),
+    ...(packageKind ? { packageKind } : {}),
+    ...(configSchema ? { configSchema } : {}),
   };
 }
 
 function mapExtensionRow(row: Record<string, unknown>): WorldExtensionRecord {
   const name = String(row.name ?? "");
   const title = String(row.title ?? name);
+  const filePath = String(row.file_path ?? "");
+  const manifest = parseManifest(row.manifest_json, name, title);
+  const packageKind: WorldExtensionPackageKind = manifest.packageKind ?? "single_file";
+  const packageDir = packageKind === "directory" && filePath ? path.dirname(filePath) : undefined;
   const lastError =
     typeof row.last_error === "string" && row.last_error.trim() !== ""
       ? row.last_error.trim()
@@ -107,14 +132,16 @@ function mapExtensionRow(row: Record<string, unknown>): WorldExtensionRecord {
     name,
     title,
     description: String(row.description ?? ""),
-    filePath: String(row.file_path ?? ""),
+    filePath,
     scopeKey: String(row.scope_key ?? "*"),
     enabled: Number(row.enabled ?? 1) !== 0,
     mode: normalizeMode(row.mode),
     status: normalizeStatus(row.status),
     consecutiveFailures: Number(row.consecutive_failures ?? 0),
     activeRevision: Number(row.active_revision ?? 1),
-    manifest: parseManifest(row.manifest_json, name, title),
+    manifest,
+    packageKind,
+    ...(packageDir ? { packageDir } : {}),
     ...(lastError ? { lastError } : {}),
     createdAt: String(row.created_at ?? ""),
     updatedAt: String(row.updated_at ?? ""),
@@ -195,13 +222,17 @@ export class ExtensionsStore {
     const status = normalizeStatus(input.status ?? (enabled ? existing?.status ?? "active" : "disabled"));
     const consecutiveFailures = input.consecutiveFailures ?? existing?.consecutiveFailures ?? 0;
     const activeRevision = input.activeRevision ?? existing?.activeRevision ?? 1;
-    const manifest: WorldExtensionManifest = input.manifest ?? existing?.manifest ?? {
+    const baseManifest: WorldExtensionManifest = input.manifest ?? existing?.manifest ?? {
       name,
       title,
       version: "1.0.0",
       description,
       hooks: [],
     };
+    const effectivePkgKind = input.packageKind ?? baseManifest.packageKind ?? existing?.packageKind;
+    const manifest: WorldExtensionManifest = effectivePkgKind
+      ? { ...baseManifest, packageKind: effectivePkgKind }
+      : baseManifest;
     const lastError = input.lastError === undefined ? (existing?.lastError ?? null) : input.lastError;
     const createdAt = existing?.createdAt || now;
 
@@ -259,6 +290,9 @@ export class ExtensionsStore {
       consecutiveFailures: patch.consecutiveFailures ?? existing.consecutiveFailures,
       activeRevision: patch.activeRevision ?? existing.activeRevision,
       manifest: patch.manifest ?? existing.manifest,
+      ...(patch.packageKind ?? existing.packageKind
+        ? { packageKind: patch.packageKind ?? existing.packageKind }
+        : {}),
       lastError: patch.lastError === undefined ? (existing.lastError ?? null) : patch.lastError,
     });
   }
@@ -269,6 +303,7 @@ export class ExtensionsStore {
     const res = this.db.prepare("DELETE FROM world_extensions WHERE name = ?").run(trimmed);
     this.db.prepare("DELETE FROM world_extension_revisions WHERE ext_name = ?").run(trimmed);
     this.db.prepare("DELETE FROM world_extension_kv WHERE ext_name = ?").run(trimmed);
+    this.db.prepare("DELETE FROM world_extension_configs WHERE ext_name = ?").run(trimmed);
     return Number(res.changes ?? 0) > 0;
   }
 
@@ -503,6 +538,59 @@ export class ExtensionsStore {
       scopeKey: String(row.scope_key ?? "*"),
       key: String(row.k ?? ""),
       value: parseKvValue(row.v_json),
+      updatedAt: String(row.updated_at ?? ""),
+    }));
+  }
+
+  // ---- Per-Extension Per-Scope Configs ----
+
+  getExtensionConfig(extName: string, scopeKey = "*"): Record<string, unknown> {
+    this.ensureSchema();
+    const row = this.db
+      .prepare(
+        `SELECT config_json FROM world_extension_configs
+          WHERE ext_name = ? AND scope_key = ?`,
+      )
+      .get(extName.trim(), scopeKey.trim() || "*") as { config_json?: unknown } | undefined;
+    return row ? parseJsonObject(row.config_json) : {};
+  }
+
+  setExtensionConfig(
+    extName: string,
+    scopeKey: string,
+    config: Record<string, unknown>,
+  ): WorldExtensionConfigRecord {
+    this.ensureSchema();
+    const ext = extName.trim();
+    const scope = scopeKey.trim() || "*";
+    const now = new Date().toISOString();
+    const encoded = JSON.stringify(config ?? {});
+    this.db
+      .prepare(
+        `INSERT INTO world_extension_configs (ext_name, scope_key, config_json, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(ext_name, scope_key) DO UPDATE SET
+           config_json = excluded.config_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(ext, scope, encoded, now);
+    return { extName: ext, scopeKey: scope, config: parseJsonObject(encoded), updatedAt: now };
+  }
+
+  listExtensionConfigs(extName: string): WorldExtensionConfigRecord[] {
+    this.ensureSchema();
+    const rows = this.db
+      .prepare(
+        `SELECT ext_name, scope_key, config_json, updated_at
+           FROM world_extension_configs
+          WHERE ext_name = ?
+          ORDER BY scope_key ASC`,
+      )
+      .all(extName.trim()) as Record<string, unknown>[];
+    return rows.map((row) => ({
+      extName: String(row.ext_name ?? ""),
+      scopeKey: String(row.scope_key ?? "*"),
+      config: parseJsonObject(row.config_json),
       updatedAt: String(row.updated_at ?? ""),
     }));
   }

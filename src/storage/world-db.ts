@@ -321,6 +321,16 @@ const WORLD_GOVERNANCE_AND_AUTOMATION_TABLES_SQL = `
   );
   CREATE INDEX IF NOT EXISTS idx_world_ext_kv_scope
     ON world_extension_kv(ext_name, scope_key);
+
+  CREATE TABLE IF NOT EXISTS world_extension_configs (
+    ext_name    TEXT NOT NULL,
+    scope_key   TEXT NOT NULL DEFAULT '*',
+    config_json TEXT NOT NULL DEFAULT '{}',
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (ext_name, scope_key)
+  );
+  CREATE INDEX IF NOT EXISTS idx_world_ext_configs_name
+    ON world_extension_configs(ext_name);
 `;
 
 const WORLD_HISTORY_TABLES_SQL = `

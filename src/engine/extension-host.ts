@@ -51,17 +51,15 @@ export interface ExtensionHostCallbacks {
   kvSet: (extName: string, scopeKey: string, key: string, value: unknown) => WorldExtensionKvEntry;
   kvDel: (extName: string, scopeKey: string, key: string) => boolean;
   kvList: (extName: string, scopeKey: string, prefix?: string) => WorldExtensionKvEntry[];
-  readHistory: (
-    extName: string,
-    scopeKey: string,
-    opts?: Record<string, unknown>,
-  ) => Promise<unknown> | unknown;
-  send: (
-    extName: string,
-    scopeKey: string,
-    text: string,
-    opts?: Record<string, unknown>,
-  ) => Promise<unknown> | unknown;
+  readHistory: (extName: string, scopeKey: string, opts?: Record<string, unknown>) => Promise<unknown> | unknown;
+  send: (extName: string, scopeKey: string, text: string, opts?: Record<string, unknown>) => Promise<unknown> | unknown;
+  configGet?: (extName: string, scopeKey: string, key?: string) => unknown;
+  filesRead?: (extName: string, relPath: string) => string | null;
+  filesWrite?: (extName: string, relPath: string, data: string, dryRun?: boolean) => unknown;
+  filesList?: (extName: string, prefix?: string) => unknown;
+  action?: (extName: string, scopeKey: string, action: string, args?: Record<string, unknown>) => Promise<unknown> | unknown;
+  ask?: (extName: string, scopeKey: string, question: string, options: unknown[]) => Promise<unknown> | unknown;
+  sessionRun?: (extName: string, scopeKey: string, opts: Record<string, unknown>) => Promise<unknown> | unknown;
   onLog?: (extName: string | undefined, level: string, message: string) => void;
   onScheduleTick?: (extName: string, scheduleId: string, scopeKey: string) => Promise<void> | void;
 }
@@ -474,6 +472,15 @@ export class WorldExtensionHost {
     });
   }
 
+  private async runPausedRpc<T>(callId: string | undefined, fn: () => Promise<T> | T): Promise<T> {
+    this.pauseCallTimer(callId);
+    try {
+      return await fn();
+    } finally {
+      this.resumeCallTimer(callId);
+    }
+  }
+
   private async handleReverseRpc(
     id: string,
     method: string,
@@ -483,7 +490,6 @@ export class WorldExtensionHost {
     const cb = this.opts.callbacks;
     const extName = String(params.extName ?? "");
     const scopeKey = String(params.scopeKey ?? "*");
-
     const reply = (ok: boolean, result?: unknown, errorMessage?: string) => {
       if (!this.child || this.child.exitCode !== null) return;
       try {
@@ -499,51 +505,59 @@ export class WorldExtensionHost {
     };
 
     try {
-      if (method === "kv.get") {
-        reply(true, cb.kvGet(extName, scopeKey, String(params.key ?? "")));
-        return;
-      }
-      if (method === "kv.set") {
-        reply(true, cb.kvSet(extName, scopeKey, String(params.key ?? ""), params.value));
-        return;
-      }
-      if (method === "kv.del") {
-        reply(true, cb.kvDel(extName, scopeKey, String(params.key ?? "")));
-        return;
-      }
+      if (method === "kv.get") return reply(true, cb.kvGet(extName, scopeKey, String(params.key ?? "")));
+      if (method === "kv.set") return reply(true, cb.kvSet(extName, scopeKey, String(params.key ?? ""), params.value));
+      if (method === "kv.del") return reply(true, cb.kvDel(extName, scopeKey, String(params.key ?? "")));
       if (method === "kv.list") {
+        return reply(true, cb.kvList(extName, scopeKey, typeof params.prefix === "string" ? params.prefix : undefined));
+      }
+      if (method === "configGet") {
+        const key = typeof params.key === "string" ? params.key : undefined;
+        return reply(true, cb.configGet ? cb.configGet(extName, scopeKey, key) : key ? undefined : {});
+      }
+      if (method === "filesRead") {
+        return reply(true, cb.filesRead ? cb.filesRead(extName, String(params.relPath ?? "")) : null);
+      }
+      if (method === "filesWrite") {
+        if (!cb.filesWrite) return reply(false, undefined, "files_unavailable");
+        return reply(true, cb.filesWrite(extName, String(params.relPath ?? ""), String(params.data ?? ""), params.dryRun === true));
+      }
+      if (method === "filesList") {
         const prefix = typeof params.prefix === "string" ? params.prefix : undefined;
-        reply(true, cb.kvList(extName, scopeKey, prefix));
-        return;
+        return reply(true, cb.filesList ? cb.filesList(extName, prefix) : []);
       }
       if (method === "readHistory") {
-        const histOpts =
-          params.opts && typeof params.opts === "object"
-            ? (params.opts as Record<string, unknown>)
-            : undefined;
-        reply(true, await cb.readHistory(extName, scopeKey, histOpts));
-        return;
+        const histOpts = params.opts && typeof params.opts === "object" ? (params.opts as Record<string, unknown>) : undefined;
+        return reply(true, await cb.readHistory(extName, scopeKey, histOpts));
       }
       if (method === "send") {
-        const sendOpts =
-          params.opts && typeof params.opts === "object"
-            ? (params.opts as Record<string, unknown>)
-            : undefined;
-        reply(true, await cb.send(extName, scopeKey, String(params.text ?? ""), sendOpts));
-        return;
+        const sendOpts = params.opts && typeof params.opts === "object" ? (params.opts as Record<string, unknown>) : undefined;
+        return reply(true, await cb.send(extName, scopeKey, String(params.text ?? ""), sendOpts));
+      }
+      if (method === "action") {
+        if (!cb.action) return reply(true, { ok: false, reason: "action_unavailable" });
+        const actArgs = params.args && typeof params.args === "object" ? (params.args as Record<string, unknown>) : undefined;
+        return reply(true, await cb.action(extName, scopeKey, String(params.action ?? ""), actArgs));
+      }
+      if (method === "ask") {
+        if (!cb.ask) return reply(true, { ok: false, reason: "ask_unavailable" });
+        const options = Array.isArray(params.options) ? params.options : [];
+        const res = await this.runPausedRpc(callId, () => cb.ask!(extName, scopeKey, String(params.question ?? ""), options));
+        return reply(true, res);
+      }
+      if (method === "sessionRun") {
+        if (!cb.sessionRun) return reply(true, { ok: false, text: "", error: "session_runner_unavailable" });
+        const res = await this.runPausedRpc(callId, () => cb.sessionRun!(extName, scopeKey, params));
+        return reply(true, res);
       }
       if (method === "waitNextMessage") {
-        const senderId = typeof params.senderId === "string" && params.senderId.trim()
-          ? params.senderId.trim()
-          : "*";
+        const senderId = typeof params.senderId === "string" && params.senderId.trim() ? params.senderId.trim() : "*";
         const rawWaitMs = Number(params.timeoutMs);
         const waitMs =
           Number.isFinite(rawWaitMs) && rawWaitMs > 0
             ? Math.max(100, Math.min(300_000, Math.floor(rawWaitMs)))
             : DEFAULT_EXTENSION_WAIT_TIMEOUT_MS;
-        const event = await this.registerWaiter({ extName, scopeKey, senderId, timeoutMs: waitMs, callId });
-        reply(true, event);
-        return;
+        return reply(true, await this.registerWaiter({ extName, scopeKey, senderId, timeoutMs: waitMs, callId }));
       }
       reply(false, undefined, `Unsupported host RPC method: ${method}`);
     } catch (err) {
@@ -655,6 +669,33 @@ export class WorldExtensionHost {
     await this.loadExtension(name, targetPath);
   }
 
+  private async runHookRpc(
+    method: "invoke" | "dryRun",
+    args: {
+      name: string;
+      hook: WorldExtensionHookName;
+      payload: unknown;
+      mode: WorldExtensionMode;
+      scopeKey: string;
+      filePath?: string;
+      timeoutMs?: number;
+    },
+  ): Promise<ExtensionInvokeResult> {
+    const startedAt = Date.now();
+    await this.ensureExtensionLoaded(args.name, args.filePath);
+    const raw = await this.sendRpc<{
+      decision: WorldExtensionDecision;
+      logs: string[];
+      repliedText?: string;
+      handoffPrompt?: string;
+    }>(
+      method,
+      { name: args.name, hook: args.hook, payload: args.payload, mode: args.mode, scopeKey: args.scopeKey },
+      args.timeoutMs ?? this.defaultTimeoutMs,
+    );
+    return { ...raw, durationMs: Math.max(0, Date.now() - startedAt) };
+  }
+
   async invoke(args: {
     name: string;
     hook: WorldExtensionHookName;
@@ -664,28 +705,7 @@ export class WorldExtensionHost {
     filePath?: string;
     timeoutMs?: number;
   }): Promise<ExtensionInvokeResult> {
-    const startedAt = Date.now();
-    await this.ensureExtensionLoaded(args.name, args.filePath);
-    const raw = await this.sendRpc<{
-      decision: WorldExtensionDecision;
-      logs: string[];
-      repliedText?: string;
-      handoffPrompt?: string;
-    }>(
-      "invoke",
-      {
-        name: args.name,
-        hook: args.hook,
-        payload: args.payload,
-        mode: args.mode,
-        scopeKey: args.scopeKey,
-      },
-      args.timeoutMs ?? this.defaultTimeoutMs,
-    );
-    return {
-      ...raw,
-      durationMs: Math.max(0, Date.now() - startedAt),
-    };
+    return await this.runHookRpc("invoke", args);
   }
 
   async dryRun(args: {
@@ -697,28 +717,25 @@ export class WorldExtensionHost {
     filePath?: string;
     timeoutMs?: number;
   }): Promise<ExtensionInvokeResult> {
-    const startedAt = Date.now();
-    await this.ensureExtensionLoaded(args.name, args.filePath);
-    const raw = await this.sendRpc<{
-      decision: WorldExtensionDecision;
-      logs: string[];
-      repliedText?: string;
-      handoffPrompt?: string;
-    }>(
-      "dryRun",
-      {
-        name: args.name,
-        hook: args.hook,
-        payload: args.payload,
-        mode: args.mode,
-        scopeKey: args.scopeKey,
-      },
-      args.timeoutMs ?? this.defaultTimeoutMs,
-    );
-    return {
-      ...raw,
-      durationMs: Math.max(0, Date.now() - startedAt),
-    };
+    return await this.runHookRpc("dryRun", args);
+  }
+
+  /**
+   * Restarts the worker child process cleanly and reloads all registered extensions,
+   * flushing Node's ESM module graph so edited nested `lib/*.mjs` files reload fresh.
+   */
+  async restartWorker(): Promise<void> {
+    const snapshot = [...this.registeredFiles.entries()];
+    this.terminateWorkerProcess("ExtensionHost worker restarting");
+    if (snapshot.length === 0) return;
+    await this.ensureWorker();
+    for (const [name, entry] of snapshot) {
+      if (fs.existsSync(entry.filePath)) {
+        await this.loadExtension(name, entry.filePath).catch((err) => {
+          this.log(`[world:ext-host] reload after restart failed for ${name}: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      }
+    }
   }
 
   // ---- Lightweight Schedule Runner ----
@@ -812,39 +829,30 @@ export class WorldExtensionHost {
     });
   }
 
-  /** Cleanly shuts down the persistent worker process, timers, schedules, and waiters. */
-  stop(): void {
-    this.clearSchedules();
-    this.clearAllWaiters();
-
-    const err = new Error("ExtensionHost stopped");
+  private terminateWorkerProcess(reason: string): void {
+    const err = new Error(reason);
     for (const [id, pending] of [...this.pendingCalls.entries()]) {
       this.pendingCalls.delete(id);
       if (pending.timer) clearTimeout(pending.timer);
       pending.reject(err);
     }
-
     const child = this.child;
     this.child = null;
     this.startPromise = null;
     this.loadedInWorker.clear();
     this.stdoutBuf = "";
-
     if (child && child.exitCode === null) {
-      try {
-        child.stdin?.end();
-      } catch {
-        // ignore
-      }
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        try {
-          child.kill();
-        } catch {
-          // ignore
-        }
+      try { child.stdin?.end(); } catch { /* ignore */ }
+      try { child.kill("SIGTERM"); } catch {
+        try { child.kill(); } catch { /* ignore */ }
       }
     }
+  }
+
+  /** Cleanly shuts down the persistent worker process, timers, schedules, and waiters. */
+  stop(): void {
+    this.clearSchedules();
+    this.clearAllWaiters();
+    this.terminateWorkerProcess("ExtensionHost stopped");
   }
 }

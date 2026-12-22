@@ -77,6 +77,56 @@ export interface WorldExtensionScheduleSpec {
   description?: string;
 }
 
+export type WorldExtensionPackageKind = "single_file" | "directory";
+
+export interface WorldExtensionConfigField {
+  key: string;
+  label: string;
+  type: "string" | "number" | "boolean" | "select" | "string_list";
+  description?: string;
+  default?: unknown;
+  options?: string[];
+  min?: number;
+  max?: number;
+}
+
+export interface WorldExtensionPackageFileInfo {
+  relPath: string;
+  size: number;
+  editable: boolean;
+  updatedAt: string;
+}
+
+export interface WorldExtensionDataFileInfo {
+  relPath: string;
+  size: number;
+  mimeType: string;
+  url: string;
+  updatedAt: string;
+}
+
+export interface WorldExtensionSessionRunResult {
+  ok: boolean;
+  text: string;
+  sessionId?: string;
+  error?: string;
+  durationMs?: number;
+}
+
+export interface WorldExtensionReplyFile {
+  path?: string;
+  dataFile?: string;
+  name?: string;
+  mimeType?: string;
+  caption?: string;
+}
+
+export interface WorldExtensionReplyButton {
+  id: string;
+  label: string;
+  description?: string;
+}
+
 export interface WorldExtensionManifest {
   name: string;
   title: string;
@@ -85,6 +135,9 @@ export interface WorldExtensionManifest {
   hooks: WorldExtensionHookName[];
   commands?: WorldExtensionCommandSpec[];
   schedules?: WorldExtensionScheduleSpec[];
+  entry?: string;
+  packageKind?: WorldExtensionPackageKind;
+  configSchema?: WorldExtensionConfigField[];
 }
 
 export type WorldExtensionMode = "standard" | "restricted";
@@ -103,6 +156,8 @@ export interface WorldExtensionRecord {
   consecutiveFailures: number;
   activeRevision: number;
   manifest: WorldExtensionManifest;
+  packageKind?: WorldExtensionPackageKind;
+  packageDir?: string;
   lastError?: string;
   createdAt: string;
   updatedAt: string;
@@ -147,7 +202,15 @@ export interface WorldRegisteredCommandInfo {
 export type WorldExtensionDecision =
   | { action: "next" }
   | { action: "modify"; textOverride: string; markdown?: boolean; reason?: string }
-  | { action: "reply"; text: string; markdown?: boolean; replyToOrigin?: boolean; reason?: string }
+  | {
+      action: "reply";
+      text: string;
+      markdown?: boolean;
+      replyToOrigin?: boolean;
+      reason?: string;
+      files?: WorldExtensionReplyFile[];
+      buttons?: WorldExtensionReplyButton[];
+    }
   | { action: "handoff"; prompt: string; reason?: string }
   | { action: "drop"; reason?: string }
   | { action: "defer"; delayMs: number; reason?: string };

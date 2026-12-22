@@ -43,6 +43,7 @@ import {
   type PatchWorldExtensionInput,
   type RecordExtensionRevisionInput,
   type UpsertWorldExtensionInput,
+  type WorldExtensionConfigRecord,
 } from "./extensions-store.js";
 import type {
   WorldAccountRecord,
@@ -89,6 +90,7 @@ export type {
   UpsertWorldExtensionInput,
   PatchWorldExtensionInput,
   RecordExtensionRevisionInput,
+  WorldExtensionConfigRecord,
 };
 
 export type WorldState = WorldStateRepo;
@@ -444,5 +446,21 @@ export class WorldStateRepo {
     opts?: { scopeKey?: string; prefix?: string; limit?: number },
   ): WorldExtensionKvEntry[] {
     return this.extensions.listExtensionKv(extName, opts);
+  }
+
+  getExtensionConfig(extName: string, scopeKey = "*"): Record<string, unknown> {
+    return this.extensions.getExtensionConfig(extName, scopeKey);
+  }
+
+  setExtensionConfig(
+    extName: string,
+    scopeKey: string,
+    config: Record<string, unknown>,
+  ): WorldExtensionConfigRecord {
+    return this.extensions.setExtensionConfig(extName, scopeKey, config);
+  }
+
+  listExtensionConfigs(extName: string): WorldExtensionConfigRecord[] {
+    return this.extensions.listExtensionConfigs(extName);
   }
 }
