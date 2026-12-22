@@ -86,6 +86,9 @@ export const SAFE_READONLY_WORLD_TOOLS = new Set([
 export const READ_ONLY_WORLD_TOOLS = SAFE_READONLY_WORLD_TOOLS;
 
 export const READ_ONLY_EXTENSION_ACTIONS = new Set([
+  "capabilities",
+  "packs",
+  "logs",
   "list",
   "templates",
   "read",
@@ -217,7 +220,7 @@ function evaluateMixedWorldToolGuard(
       input.context.sessionId,
       `${toolName}:${action || "unknown"}`,
       policy,
-      `安全边界拦截：当前消息来自未授权的普通群成员，无权创建、修改、回滚、启停或删除 World 扩展插件代码或配置（world_extension:${action || "unknown"}）。仅允许只读查询与无副作用试运行（list / templates / read / list_files / read_file / get_config / data_files / commands / kv / dry_run），代码或配置修改需由可信主人审批或在电脑端操作。`,
+      `安全边界拦截：当前消息来自未授权的普通群成员，无权创建、修改、回滚、启停或删除 World 扩展插件代码或配置（world_extension:${action || "unknown"}）。仅允许只读查询与无副作用试运行（capabilities / packs / logs / list / templates / read / list_files / read_file / get_config / data_files / commands / kv / dry_run），代码或配置修改需由可信主人审批或在电脑端操作。`,
     );
   }
   if (toolName === "world_call_action") {

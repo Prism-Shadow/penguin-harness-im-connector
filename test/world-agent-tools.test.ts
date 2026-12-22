@@ -1592,6 +1592,7 @@ describe("Host Tools Seam (packages/core) + World Agent Tools", () => {
       "group_timing",
       "router_worker",
       "cli_atoms",
+      "extensions",
     ]);
 
     // Fuzzy Chinese & English matching
@@ -2535,9 +2536,9 @@ describe("Host Tools Seam (packages/core) + World Agent Tools", () => {
     }
     expect(blockedTools).toEqual(["world_ask_user", "world_relay_session", "world_stop_turn"]);
 
-    // 5. world_guide fuzzy matching for 接力 / 打断 / 提问卡 while preserving exact 5-topic catalog
+    // 5. world_guide fuzzy matching for 接力 / 打断 / 提问卡 while preserving exact 6-topic catalog
     const allGuide = await runTool(harness.env, "world_guide", { topic: "all" });
-    expect((allGuide.parsed.recipes as unknown[]).length).toBe(5);
+    expect((allGuide.parsed.recipes as unknown[]).length).toBe(6);
 
     const relayGuide = await runTool(harness.env, "world_guide", { topic: "接力" });
     expect(relayGuide.parsed.ok).toBe(true);
@@ -2719,12 +2720,12 @@ describe("Host Tools Seam (packages/core) + World Agent Tools", () => {
     expect((guardRecs.at(-1)!.payload as { status: string }).status).toBe("fatal");
     expect(blockedTools).toContain("world_filter:rm");
 
-    // 6. world_guide matches 出站脚本 / 30% / 四象限 while keeping exact 5-topic catalog & <8000 JSON size
+    // 6. world_guide matches 出站脚本 / 30% / 四象限 while keeping exact 6-topic catalog & <12000 JSON size
     activeTrigger = { tier: "local_desktop", startedAtMs: Date.now() };
     const allGuide = await runTool(harness.env, "world_guide", { topic: "all" });
     expect(allGuide.parsed.ok).toBe(true);
-    expect((allGuide.parsed.recipes as unknown[]).length).toBe(5);
-    expect(allGuide.rawOutput.length).toBeLessThan(12000);
+    expect((allGuide.parsed.recipes as unknown[]).length).toBe(6);
+    expect(allGuide.rawOutput.length).toBeLessThan(14000);
 
     const outScriptGuide = await runTool(harness.env, "world_guide", { topic: "出站脚本" });
     expect(outScriptGuide.parsed.ok).toBe(true);

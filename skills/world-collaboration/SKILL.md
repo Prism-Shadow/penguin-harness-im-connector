@@ -164,7 +164,13 @@ Combine a lightweight `per_account` Router with isolated Worktree Workers for co
 
 ## 7. 编写 World 扩展插件（`world_extension`）
 
-Use `world_extension` to build, test, hot-reload, configure, and manage **zero-dependency ESM extensions** running inside World's persistent isolated ExtensionHost worker.
+Use `world_extension` to inspect capabilities, install bundled curated packs, or build, test, hot-reload, configure, and manage **zero-dependency ESM extensions** running inside World's persistent isolated ExtensionHost worker.
+
+### Step 0 Cold-Start Rule (ALWAYS First!)
+
+1. **Always call `world_extension(action="capabilities")` FIRST** (1 step, `< 5ms`): inspect all 6 lifecycle hooks, flat `ctx` primitives, online platform real action matrix (including `nativeButtons`), reserved commands, currently installed extensions, and bundled curated packs (`group-digest`, `feed-catcher`, `room-sense`, `point-checkin`).
+2. **Prefer `install_pack` (3s) over reinventing the wheel**: if a curated pack fits (or fits after `set_config` tuning), run `world_extension(action="install_pack", packId=...)` (or CLI `penguin world ext install <packId> [--scope <key>] [--overwrite]`).
+3. **Only write custom code for tailored workflows**: create a Level 2 package via `save_package` (or small Level 1 file via `save`), verify multi-step state via `dry_run` (`steps` + `mockSessionText` + `buttonId`), and inspect runtime issues via `action="logs"`.
 
 ### 4-Stage Mental Model
 
@@ -186,9 +192,10 @@ Think of every World extension as a clean 4-stage pipeline:
 | `ctx.action(scopeKey, name, args?)` | Invoke a platform atomic action (blocked when `mode: "restricted"`). |
 | `ctx.session.run({ prompt, skill?, isolate?: true, timeoutMs? })` | Run an isolated Agent task (auto-loads package `SKILL.md` unless `skill: false`; mocked in `dry_run`). |
 | `ctx.session.handoff(prompt)` | Escalate the triggering message directly into the bound main AI Session (`{ action: "handoff", prompt }`). |
-| `ctx.kv.get(k, scope?)` / `set(k, v, scope?)` / `del` / `list(prefix?)` | Extension-isolated SQLite KV store (ephemeral in `dry_run`, never mutates live data). |
+| `ctx.kv.get(k, scope?)` / `set(k, v, scope?)` / `del` / `list(prefix?)` / `incr(k, delta?, scope?)` | Extension-isolated SQLite KV store with atomic numeric `incr` (ephemeral in `dry_run`, never mutates live data). |
 | `ctx.config.get(key?)` | Read effective merged config (`configSchema` defaults → `"*"` global → current `scopeKey` override). |
 | `ctx.files.read(rel)` / `write(rel, data)` / `list(prefix?)` / `url(rel)` | Confined `data/` storage for reports/HTML/CSV/exports; `url(rel)` returns the safe `/api/world/extensions/:name/files/...` link (HTML served with `script-src 'none'` CSP). |
+| `ctx.scopes(filter?: { platform?, enabledOnly? })` | List bound/discovered chat scopes and online state for multi-group schedules and fan-out broadcasts. |
 | `ctx.ask({ question, options, scopeKey? })` | Send a 2–4 option interactive decision card. |
 | `ctx.waitNextMessage({ timeoutMs?, scopeKey?, senderId? })` | Suspend a multi-step command flow until the user's next message without blocking other users. |
 | `ctx.fetch(url, init?)` | Outbound HTTP fetch (blocked with `EXTENSION_RESTRICTED_NETWORK` when `mode: "restricted"`). |
@@ -198,8 +205,8 @@ Think of every World extension as a clean 4-stage pipeline:
 
 - **Level 1 Single-File (`action="save"`, `<name>.mjs`)**: Use for small, self-contained automations (< ~120 lines)—a single `/签到` command, keyword auto-reply, member-join welcome, or fail-closed `onBeforeSend` redaction.
 - **Level 2 Layered Package (`action="save_package"`, `<name>/`)**: Use for structured workflows, multi-step reports, configurable group bots, or AI-assisted analyzers:
-  - `manifest.json`: metadata, `commands`, `schedules`, and `configSchema` (preferred array format `[{ key, label, type: "string"|"number"|"boolean"|"select"|"string_list", default, options?, min?, max? }]`; standard JSON Schema `{ type: "object", properties: { ... } }` is also automatically normalized and rendered in the UI `配置` tab).
-  - `index.mjs`: thin orchestration entry—supports both classic `export default { ... }` and **`pi`-style `export default function setup(api)`** (`api.command(spec, fn)`, `api.on("event" | "beforeAgent" | "beforeSend" | "afterSend" | "schedule", fn)`, `api.schedule(spec, fn)`).
+  - `manifest.json`: metadata, `commands`, `schedules`, optional `priority` (ascending execution order, default `100`), optional `observe: true` (side-effect observer that never short-circuits downstream extensions), and `configSchema` (preferred array format `[{ key, label, type: "string"|"number"|"boolean"|"select"|"string_list", default, options?, min?, max? }]`; standard JSON Schema `{ type: "object", properties: { ... } }` is also automatically normalized and rendered in the UI `配置` tab).
+  - `index.mjs`: thin orchestration entry—supports both classic `export default { ... }` and **`pi`-style `export default function setup(api)`** (`api.command(spec, fn)`, `api.on("event" | "beforeAgent" | "beforeSend" | "afterSend" | "schedule", fn)`, `api.schedule(spec, fn)`). Handle `wext:` reply button clicks inside `onEvent` by matching `event.kind === "interaction" && event.subType === "button"` and inspecting `event.rawMeta?.buttonId`.
   - `lib/*.mjs`: pure-JS parsers, counters, and formatters (0 Token).
   - `SKILL.md`: domain prompt automatically injected by `ctx.session.run(...)`.
   - `templates/*`: reusable HTML/Markdown templates.
@@ -258,11 +265,12 @@ export default function setup(api) {
 
 1. **Zero External Dependencies**: NEVER import npm packages (`axios`, `lodash`, etc.). Use ONLY pure JS or Node built-ins (`node:crypto`, `node:url`, etc.).
 2. **Never Shadow Reserved Commands**: `/stop`, `/status`, `/sessions`, `/relay`, `/confirm`, and `/help` are strictly reserved by the runtime.
-3. **Always Verify via `dry_run`**: After `save`, `save_package`, `write_file`, or `scaffold`, confirm `dryRun.ok === true` and the expected `decision` before replying to the user.
+3. **Always Verify via Multi-Step `dry_run` & `logs`**: After `save`, `save_package`, `write_file`, or `scaffold`, confirm `dryRun.ok === true` and the expected `decision` before replying. Use `dry_run` with `steps` (sequential stateful KV checks), `mockSessionText` (mock `ctx.session.run`), and `buttonId` (test `wext:` button callbacks), and inspect live runs with `action="logs"`.
 4. **3-Tier Self-Modification Guard**:
-   - `local_desktop`: `save` / `save_package` / `write_file` / `scaffold` syntax-checks, hot-reloads, and auto-dry-runs immediately.
-   - External IM (`trusted_controller`): code writes & `delete` syntax-check + dry-run in isolation and create a local `extension_write` approval (`status: "approval_required"`) for owner confirmation in「待处理中心」.
-   - `untrusted_member`: strictly limited to read-only actions (`list`, `templates`, `read`, `list_files`, `read_file`, `get_config`, `data_files`, `commands`, `kv`, `dry_run`).
-5. **Templates & CLI Parity**:
+   - `local_desktop`: `install_pack` / `save` / `save_package` / `write_file` / `scaffold` syntax-checks, hot-reloads, and auto-dry-runs immediately.
+   - External IM (`trusted_controller`): may run `install_pack` for trusted first-party bundled packs; custom code writes & `delete` syntax-check + dry-run in isolation and create a local `extension_write` approval (`status: "approval_required"`) for owner confirmation in「待处理中心」.
+   - `untrusted_member`: strictly limited to read-only actions (`capabilities`, `packs`, `logs`, `list`, `templates`, `read`, `list_files`, `read_file`, `get_config`, `data_files`, `commands`, `kv`, `dry_run`).
+5. **Curated Packs, Templates & CLI Parity**:
+   - Curated packs (`action="packs"` / `install_pack`): `group-digest`, `feed-catcher`, `room-sense`, `point-checkin`.
    - Built-in templates (`action="templates"`): `point-checkin`, `keyword-reply`, `member-welcome`, `scheduled-digest`.
-   - CLI: `penguin world ext ls|templates|create|read|save|test|reload|revisions|rollback|toggle|mode|delete|commands|kv|files|config|data`.
+   - CLI: `penguin world ext capabilities|packs|install|logs|ls|templates|create|read|save|test|reload|revisions|rollback|toggle|mode|delete|commands|kv|files|config|data`.

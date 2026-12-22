@@ -14,6 +14,9 @@
 import type { Context, Hono } from "hono";
 import { HttpError, type AppEnv } from "@prismshadow/penguin-server/plugin";
 import {
+  buildExtensionCapabilitiesReport,
+  installCuratedPack,
+  listCuratedPacks,
   listExtensionTemplates,
   WorldCommandRegistry,
   WorldControllerError,
@@ -129,7 +132,10 @@ function parsePositiveIntQuery(raw: string | undefined, label: string, maxVal: n
   return Math.min(maxVal, parsed);
 }
 
-function parseDryRunBody(body: Record<string, unknown>): WorldExtensionDryRunInput {
+function parseDryRunStepBody(
+  body: Record<string, unknown>,
+  allowSteps: boolean,
+): WorldExtensionDryRunInput {
   const out: WorldExtensionDryRunInput = {};
   const kind = optionalString(body, "kind", { maxLen: 40 })?.trim();
   if (kind !== undefined) {
@@ -186,7 +192,50 @@ function parseDryRunBody(body: Record<string, unknown>): WorldExtensionDryRunInp
   }
   const eventId = optionalString(body, "eventId", { maxLen: 160 })?.trim();
   if (eventId) out.eventId = eventId;
+  if (body.mockSessionText !== undefined) {
+    if (typeof body.mockSessionText !== "string") throw badRequest("mockSessionText 必须为字符串。");
+    out.mockSessionText = body.mockSessionText;
+  }
+  const buttonId = optionalString(body, "buttonId", { maxLen: 240 })?.trim();
+  if (buttonId) out.buttonId = buttonId;
+  const targetMessageId = optionalString(body, "targetMessageId", { maxLen: 160 })?.trim();
+  if (targetMessageId) out.targetMessageId = targetMessageId;
+  if (body.rawMeta !== undefined) {
+    if (body.rawMeta === null || typeof body.rawMeta !== "object" || Array.isArray(body.rawMeta)) {
+      throw badRequest("rawMeta 必须为 JSON 对象。");
+    }
+    out.rawMeta = body.rawMeta as Record<string, unknown>;
+  }
+  if (allowSteps && body.steps !== undefined) {
+    if (!Array.isArray(body.steps)) throw badRequest("steps 必须为对象数组。");
+    out.steps = body.steps.map((item, idx) => {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) {
+        throw badRequest(`steps[${idx}] 必须为 JSON 对象。`);
+      }
+      return parseDryRunStepBody(item as Record<string, unknown>, false);
+    });
+  }
   return out;
+}
+
+function parseDryRunBody(body: Record<string, unknown>): WorldExtensionDryRunInput {
+  return parseDryRunStepBody(body, true);
+}
+
+function listRouteAccountStatuses(deps: WorldRouteDeps) {
+  try {
+    const receivers = deps.controller?.status().activeReceivers ?? [];
+    return receivers.map((r) => ({
+      platform: r.platform,
+      status: r.transportState ?? r.connection,
+      connected:
+        r.transportState === "connected" ||
+        r.connection === "connected" ||
+        r.connection === "online",
+    }));
+  } catch {
+    return [];
+  }
 }
 
 function listFallbackCommands(deps: WorldRouteDeps, scopeKey?: string) {
@@ -344,6 +393,51 @@ async function handlePatchExtension(c: Context<AppEnv>, deps: WorldRouteDeps) {
   }
 }
 
+/** Registers static capability, curated pack, and runtime log endpoints before dynamic `:name` routes. */
+function registerExtensionMetaRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
+  app.get("/extensions/capabilities", (c) => {
+    const extMgr = requireExtensionManager(deps);
+    const capabilities = buildExtensionCapabilitiesReport({
+      extMgr,
+      listAccounts: () => listRouteAccountStatuses(deps),
+    });
+    return c.json({ ok: true, capabilities }, 200);
+  });
+
+  app.get("/extensions/packs", (c) => {
+    const extMgr = requireExtensionManager(deps);
+    const packs = listCuratedPacks(extMgr);
+    return c.json({ ok: true, packs }, 200);
+  });
+
+  app.post("/extensions/packs/:packId/install", async (c) => {
+    const packId = safeDecodeParam(c.req.param("packId") ?? "").trim();
+    if (!packId) throw badRequest("packId 不能为空。");
+    const body = await readOptionalJson(c);
+    const scopeKey = optionalString(body, "scopeKey", { maxLen: 240 })?.trim() || undefined;
+    const overwrite = optionalBoolean(body, "overwrite");
+    const extMgr = requireExtensionManager(deps);
+    try {
+      const result = await installCuratedPack(extMgr, packId, {
+        ...(scopeKey ? { scopeKey } : {}),
+        ...(overwrite !== undefined ? { overwrite } : {}),
+      });
+      return c.json(result, 200);
+    } catch (err) {
+      rethrowExtensionError(err);
+    }
+  });
+
+  app.get("/extensions/:name/logs", (c) => {
+    const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+    if (!name) throw badRequest("name 不能为空。");
+    const limit = parsePositiveIntQuery(c.req.query("limit"), "limit", 200);
+    const extMgr = requireExtensionManager(deps);
+    const logs = extMgr.listExtensionLogs(name, limit);
+    return c.json({ ok: true, name, logs }, 200);
+  });
+}
+
 /** Registers `/extensions/*` and `/commands` endpoints on the World Hono sub-app. */
 export function registerExtensionRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
   app.get("/extensions", (c) => {
@@ -367,6 +461,7 @@ export function registerExtensionRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps)
   });
 
   app.post("/extensions", (c) => handleCreateExtension(c, deps));
+  registerExtensionMetaRoutes(app, deps);
 
   app.get("/extensions/:name/source", (c) => {
     const name = safeDecodeParam(c.req.param("name") ?? "").trim();

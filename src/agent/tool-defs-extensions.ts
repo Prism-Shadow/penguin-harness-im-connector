@@ -17,6 +17,11 @@
  */
 import type { BuiltinTool, HostToolContext, ToolExecutionContext } from "@prismshadow/penguin-core";
 import type { WorldExtensionManager } from "../engine/extension-manager.js";
+import {
+  buildExtensionCapabilitiesReport,
+  installCuratedPack,
+  listCuratedPacks,
+} from "../engine/extension-packs.js";
 import { renderExtensionTemplate } from "../engine/extension-templates.js";
 import type { WorldExtensionMode } from "../shared/vocabulary.js";
 import {
@@ -49,6 +54,10 @@ import {
 } from "./tool-defs-extensions-pkg.js";
 
 const VALID_EXTENSION_ACTIONS = new Set([
+  "capabilities",
+  "packs",
+  "install_pack",
+  "logs",
   "list",
   "templates",
   "scaffold",
@@ -70,6 +79,23 @@ const VALID_EXTENSION_ACTIONS = new Set([
   "commands",
   "kv",
 ]);
+
+function collectRuntimeAccountStatuses(deps: WorldAgentToolsDeps) {
+  try {
+    const status = deps.controller.status?.();
+    const receivers = status?.activeReceivers ?? [];
+    return receivers.map((r) => ({
+      platform: r.platform,
+      status: r.transportState ?? r.connection,
+      connected:
+        r.transportState === "connected" ||
+        r.connection === "connected" ||
+        r.connection === "online",
+    }));
+  } catch {
+    return [];
+  }
+}
 
 async function* handleExternalWriteApproval(
   deps: WorldAgentToolsDeps,
@@ -320,6 +346,17 @@ async function* executeExtensionReadAction(
   args: Record<string, unknown>,
   execCtx: ToolExecutionContext,
 ) {
+  if (action === "capabilities") {
+    const capabilities = buildExtensionCapabilitiesReport({
+      extMgr,
+      listAccounts: () => collectRuntimeAccountStatuses(deps),
+    });
+    return yield* emitJsonResult(execCtx, { ok: true, action: "capabilities", capabilities });
+  }
+  if (action === "packs") {
+    const packs = listCuratedPacks(extMgr);
+    return yield* emitJsonResult(execCtx, { ok: true, action: "packs", count: packs.length, packs });
+  }
   if (
     action === "list_files" ||
     action === "read_file" ||
@@ -394,6 +431,21 @@ async function* executeExtensionReadAction(
       entries,
     });
   }
+  if (action === "logs") {
+    const rawLimit = args["limit"];
+    const limit =
+      typeof rawLimit === "number" && Number.isInteger(rawLimit) && rawLimit > 0
+        ? Math.min(200, rawLimit)
+        : undefined;
+    const logs = extMgr.listExtensionLogs(name, limit);
+    return yield* emitJsonResult(execCtx, {
+      ok: true,
+      action: "logs",
+      name,
+      count: logs.length,
+      logs,
+    });
+  }
   const result = await extMgr.dryRunExtension(name, parseDryRunInput(args));
   return yield* emitJsonResult(execCtx, {
     ok: result.ok,
@@ -414,7 +466,7 @@ async function* executeExtensionTool(
     return yield* failFatal(
       execCtx,
       "invalid_action",
-      '参数 action 必须为 "list"、"templates"、"scaffold"、"read"、"save"、"save_package"、"list_files"、"read_file"、"write_file"、"get_config"、"set_config"、"data_files"、"dry_run"、"reload"、"rollback"、"toggle"、"mode"、"delete"、"commands" 或 "kv" 之一。',
+      '参数 action 必须为 "capabilities"、"packs"、"install_pack"、"logs"、"list"、"templates"、"scaffold"、"read"、"save"、"save_package"、"list_files"、"read_file"、"write_file"、"get_config"、"set_config"、"data_files"、"dry_run"、"reload"、"rollback"、"toggle"、"mode"、"delete"、"commands" 或 "kv" 之一。',
     );
   }
 
@@ -441,6 +493,23 @@ async function* executeExtensionTool(
   try {
     if (READ_ONLY_EXTENSION_ACTIONS.has(action)) {
       return yield* executeExtensionReadAction(deps, extMgr, action, args, execCtx);
+    }
+
+    if (action === "install_pack") {
+      const packId = asNonEmptyString(args["packId"]) ?? asNonEmptyString(args["name"]);
+      if (!packId) {
+        return yield* failFatal(execCtx, "missing_pack_id", "操作 install_pack 缺少必填参数 packId。", {
+          action: "install_pack",
+        });
+      }
+      const scopeKey = asNonEmptyString(args["scopeKey"]) ?? asNonEmptyString(args["scope_key"]);
+      const overwrite = asOptBool(args["overwrite"]);
+      const installed = await installCuratedPack(
+        extMgr,
+        packId,
+        stripUndefined({ scopeKey, overwrite }),
+      );
+      return yield* emitJsonResult(execCtx, { action: "install_pack", ...installed });
     }
 
     const isExternalOrigin = trigger.tier !== "local_desktop";
@@ -515,14 +584,19 @@ export function buildExtensionTool(
       name: "world_extension",
       permission: "rw",
       description:
-        "管理 World 零依赖 ESM 扩展插件（Level 1 单文件与 Level 2 分层目录包：manifest.json + index.mjs + lib/* + SKILL.md + templates/*）：支持 list、templates、scaffold、read、save、save_package、list_files、read_file、write_file、get_config、set_config、data_files、dry_run、reload、rollback、toggle、mode、delete、commands、kv。" +
-        "内置 3 级自改安全守卫：普通群友仅允许只读与 dry_run；电脑端主人 save/save_package/scaffold/write_file 自动执行语法校验、热加载并立即 dry_run 验证；外部 IM 会话触发代码写入/删除时自动校验并提交 extension_write 本机审批，待主人在「待处理中心」确认后生效。\n" +
-        "Manage zero-dependency ESM World Extensions (Level 1 single-file and Level 2 layered directory packages). Actions: list, templates, scaffold, read, save, save_package, list_files, read_file, write_file, get_config, set_config, data_files, dry_run, reload, rollback, toggle, mode, delete, commands, kv. Enforces 3-tier self-modification guard.",
+        "开发或推荐 IM 扩展插件前，第一步务必先调用 action='capabilities' 一次性获取全部钩子、ctx 原语、在线平台真实动作矩阵与内置精选包清单！" +
+        "管理 World 零依赖 ESM 扩展插件（Level 1 单文件与 Level 2 分层目录包：manifest.json + index.mjs + lib/* + SKILL.md + templates/*）：支持 capabilities、packs、install_pack、logs、list、templates、scaffold、read、save、save_package、list_files、read_file、write_file、get_config、set_config、data_files、dry_run（支持 steps 多步连续状态试跑 + mockSessionText + buttonId）、reload、rollback、toggle、mode、delete、commands、kv。" +
+        "内置 3 级自改安全守卫：普通群友仅允许只读与 dry_run；电脑端主人与可信主人可一键 install_pack 安装官方精选包；电脑端主人 save/save_package/scaffold/write_file 自动执行语法校验、热加载并立即 dry_run 验证；外部 IM 会话触发自定义代码写入/删除时自动校验并提交 extension_write 本机审批，待主人在「待处理中心」确认后生效。\n" +
+        "FIRST STEP before recommending or building any IM extension: ALWAYS call action='capabilities' to inspect all 6 lifecycle hooks, flat ctx primitives, live platform action matrix, and bundled curated packs (group-digest, feed-catcher, room-sense, point-checkin). Prefer install_pack (3s) when a curated pack fits; use save_package + multi-step dry_run (steps + mockSessionText) for tailored extensions. Enforces 3-tier self-modification guard.",
       parameters: {
         type: "object",
         required: ["action"],
         properties: {
           action: strProp("Extension operation / 扩展操作类型", [
+            "capabilities",
+            "packs",
+            "install_pack",
+            "logs",
             "list",
             "templates",
             "scaffold",
@@ -545,6 +619,12 @@ export function buildExtensionTool(
             "kv",
           ]),
           name: strProp("Extension slug name (letters/digits/-/_) / 扩展唯一名称"),
+          packId: strProp(
+            "Curated bundled pack ID for install_pack (group-digest, feed-catcher, room-sense, point-checkin) / 内置精选包 ID",
+          ),
+          overwrite: boolProp(
+            "Whether install_pack overwrites an existing extension with the same name (default false) / 安装精选包时是否覆盖同名扩展",
+          ),
           templateId: strProp("Built-in template ID for scaffold / 模板 ID", [
             "point-checkin",
             "keyword-reply",
@@ -593,6 +673,22 @@ export function buildExtensionTool(
           mentioned: boolProp("Optional mentioned flag for dry_run / 试运行是否 @ 机器人"),
           scheduleId: strProp("Optional schedule ID to trigger onSchedule in dry_run / 试运行定时任务 ID"),
           outboundText: strProp("Optional outbound reply text to test onBeforeSend in dry_run / 试运行出站消息文本"),
+          mockSessionText: strProp(
+            "Optional mocked AI output text returned by ctx.session.run during dry_run / dry_run 时模拟 ctx.session.run 返回的文本",
+          ),
+          buttonId: strProp(
+            "Optional wext: button callback ID for interaction dry_run / 试运行原生按钮回调 ID",
+          ),
+          targetMessageId: strProp(
+            "Optional targetMessageId for reaction/interaction dry_run / 试运行目标消息 ID",
+          ),
+          rawMeta: objProp("Optional rawMeta payload for dry_run / 试运行附加元数据对象"),
+          steps: {
+            type: "array" as const,
+            items: { type: "object" as const },
+            description:
+              "Optional ordered list of dry-run step inputs for stateful multi-step dry_run verification / 多步连续试运行事件序列",
+          },
           testEvent: objProp("Optional structured WorldExtensionDryRunInput object for dry_run or post-save verification / 试运行事件对象"),
         },
         additionalProperties: false,

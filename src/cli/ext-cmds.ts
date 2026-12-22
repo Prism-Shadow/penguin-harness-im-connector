@@ -22,13 +22,25 @@ import {
   type WorldCliIo,
   type WorldServerRequestConfig,
 } from "./http-client.js";
-import { runExtConfig, runExtData, runExtFiles } from "./ext-pkg-cmds.js";
+import {
+  runExtCapabilities,
+  runExtConfig,
+  runExtData,
+  runExtFiles,
+  runExtInstall,
+  runExtLogs,
+  runExtPacks,
+} from "./ext-pkg-cmds.js";
 
 const VALID_MODES = new Set<string>(["standard", "restricted"]);
 
 function formatExtUsage(): string {
   return [
     "用法：",
+    "  penguin world [--server <url>] ext capabilities [--json]",
+    "  penguin world [--server <url>] ext packs [--json]",
+    "  penguin world [--server <url>] ext install <packId> [--scope <scopeKey>] [--overwrite] [--json]",
+    "  penguin world [--server <url>] ext logs <name> [--limit <n>] [--json]",
     "  penguin world [--server <url>] ext ls [--scope <scopeKey>] [--json]",
     "  penguin world [--server <url>] ext templates [--json]",
     "  penguin world [--server <url>] ext create <name> [--template <id>] [--scope <scopeKey>] [--title <t>] [--mode standard|restricted] [--disabled] [--json]",
@@ -722,6 +734,10 @@ export async function runExtSubcommand(
     io.stdout.write(formatExtUsage());
     return 0;
   }
+  if (sub === "capabilities" || sub === "caps") return await runExtCapabilities(subRest, config, io);
+  if (sub === "packs") return await runExtPacks(subRest, config, io);
+  if (sub === "install") return await runExtInstall(subRest, config, io);
+  if (sub === "logs") return await runExtLogs(subRest, config, io);
   if (sub === "ls" || sub === "list") return await runExtLs(subRest, config, io);
   if (sub === "templates") return await runExtTemplates(subRest, config, io);
   if (sub === "create" || sub === "scaffold") return await runExtCreate(subRest, config, io);
@@ -743,7 +759,7 @@ export async function runExtSubcommand(
   if (sub === "data") return await runExtData(subRest, config, io);
 
   io.stderr.write(
-    `未知的 ext 子命令：${sub}（支持 ls、templates、create、read、save、test、reload、revisions、rollback、toggle、mode、delete、commands、kv、files、config、data）。\n`,
+    `未知的 ext 子命令：${sub}（支持 capabilities、packs、install、logs、ls、templates、create、read、save、test、reload、revisions、rollback、toggle、mode、delete、commands、kv、files、config、data）。\n`,
   );
   return 1;
 }

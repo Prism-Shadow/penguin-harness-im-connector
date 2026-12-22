@@ -57,39 +57,70 @@ export function parseMode(raw: unknown): WorldExtensionMode | undefined {
   return s === "standard" || s === "restricted" ? s : undefined;
 }
 
-export function parseDryRunInput(args: Record<string, unknown>): WorldExtensionDryRunInput {
-  const rawTest = isPlainRecord(args["testEvent"]) ? args["testEvent"] : {};
-  const merged = { ...rawTest, ...args };
-  const rawKind = asNonEmptyString(merged["kind"]);
-  const rawSub = asNonEmptyString(merged["subType"]);
-  const rawPlatform = asNonEmptyString(merged["platform"]);
-  const rawChatKind = asNonEmptyString(merged["chatKind"]);
-  const rawTier = asNonEmptyString(merged["senderTrustTier"]);
+function parseSingleDryRunStep(
+  raw: Record<string, unknown>,
+  overrideScope?: string,
+  overrideText?: string,
+): WorldExtensionDryRunInput {
+  const rawKind = asNonEmptyString(raw["kind"]);
+  const rawSub = asNonEmptyString(raw["subType"]);
+  const rawPlatform = asNonEmptyString(raw["platform"]);
+  const rawChatKind = asNonEmptyString(raw["chatKind"]);
+  const rawTier = asNonEmptyString(raw["senderTrustTier"]);
   const text =
-    typeof args["dryRunText"] === "string"
-      ? args["dryRunText"]
-      : typeof merged["text"] === "string"
-        ? merged["text"]
+    overrideText !== undefined
+      ? overrideText
+      : typeof raw["text"] === "string"
+        ? raw["text"]
         : undefined;
 
   return stripUndefined({
     kind: rawKind && VALID_EVENT_KINDS.has(rawKind as WorldEventKind) ? (rawKind as WorldEventKind) : undefined,
     subType: rawSub && VALID_EVENT_SUBTYPES.has(rawSub as WorldEventSubType) ? (rawSub as WorldEventSubType) : undefined,
-    scopeKey:
-      asNonEmptyString(merged["dryRunScopeKey"]) ??
-      asNonEmptyString(rawTest["scopeKey"]) ??
-      asNonEmptyString(args["scopeKey"]),
+    scopeKey: overrideScope ?? asNonEmptyString(raw["scopeKey"]),
     platform: rawPlatform && isWorldPlatform(rawPlatform) ? (rawPlatform as WorldPlatform) : undefined,
     chatKind: rawChatKind === "private" || rawChatKind === "group" ? (rawChatKind as WorldChatKind) : undefined,
-    senderId: asNonEmptyString(merged["senderId"]),
-    senderLabel: asNonEmptyString(merged["senderLabel"]),
+    senderId: asNonEmptyString(raw["senderId"]),
+    senderLabel: asNonEmptyString(raw["senderLabel"]),
     senderTrustTier: rawTier && VALID_TRUST_TIERS.has(rawTier as WorldSenderTrustTier) ? (rawTier as WorldSenderTrustTier) : undefined,
-    mentioned: asOptBool(merged["mentioned"]),
+    mentioned: asOptBool(raw["mentioned"]),
     text,
-    scheduleId: asNonEmptyString(merged["scheduleId"]),
-    outboundText: typeof merged["outboundText"] === "string" ? merged["outboundText"] : undefined,
-    eventId: asNonEmptyString(merged["eventId"]),
+    scheduleId: asNonEmptyString(raw["scheduleId"]),
+    outboundText: typeof raw["outboundText"] === "string" ? raw["outboundText"] : undefined,
+    eventId: asNonEmptyString(raw["eventId"]),
+    mockSessionText: typeof raw["mockSessionText"] === "string" ? raw["mockSessionText"] : undefined,
+    buttonId: asNonEmptyString(raw["buttonId"]),
+    targetMessageId: asNonEmptyString(raw["targetMessageId"]),
+    rawMeta: isPlainRecord(raw["rawMeta"]) ? raw["rawMeta"] : undefined,
   });
+}
+
+export function parseDryRunInput(args: Record<string, unknown>): WorldExtensionDryRunInput {
+  const rawTest = isPlainRecord(args["testEvent"]) ? args["testEvent"] : {};
+  const merged = { ...rawTest, ...args };
+  const resolvedScope =
+    asNonEmptyString(merged["dryRunScopeKey"]) ??
+    asNonEmptyString(rawTest["scopeKey"]) ??
+    asNonEmptyString(args["scopeKey"]);
+  const resolvedText =
+    typeof args["dryRunText"] === "string"
+      ? args["dryRunText"]
+      : typeof merged["text"] === "string"
+        ? merged["text"]
+        : undefined;
+  const base = parseSingleDryRunStep(merged, resolvedScope, resolvedText);
+  const rawSteps = Array.isArray(args["steps"])
+    ? args["steps"]
+    : Array.isArray(rawTest["steps"])
+      ? rawTest["steps"]
+      : undefined;
+  if (rawSteps && rawSteps.length > 0) {
+    const steps = rawSteps
+      .filter((item): item is Record<string, unknown> => isPlainRecord(item))
+      .map((item) => parseSingleDryRunStep(item));
+    if (steps.length > 0) base.steps = steps;
+  }
+  return base;
 }
 
 function hasExplicitDryRunInput(args: Record<string, unknown>): boolean {
@@ -98,7 +129,9 @@ function hasExplicitDryRunInput(args: Record<string, unknown>): boolean {
       args["dryRunText"] !== undefined ||
       args["text"] !== undefined ||
       args["outboundText"] !== undefined ||
-      args["scheduleId"] !== undefined,
+      args["scheduleId"] !== undefined ||
+      args["buttonId"] !== undefined ||
+      args["steps"] !== undefined,
   );
 }
 
