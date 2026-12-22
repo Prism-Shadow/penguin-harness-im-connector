@@ -535,6 +535,21 @@ function readInstalledSourceFiles(
   }
 }
 
+function diffBundleFileEntry(
+  relPath: string,
+  currentFiles: Record<string, string>,
+  nextFiles: Record<string, string>,
+): WorldExtensionUpgradeDiffEntry | null {
+  const hasOld = Object.prototype.hasOwnProperty.call(currentFiles, relPath);
+  const hasNew = Object.prototype.hasOwnProperty.call(nextFiles, relPath);
+  const oldText = hasOld ? (currentFiles[relPath] ?? "") : "";
+  const newText = hasNew ? (nextFiles[relPath] ?? "") : "";
+  if (!hasOld && hasNew) return { path: relPath, status: "added", oldText: "", newText };
+  if (hasOld && !hasNew) return { path: relPath, status: "removed", oldText, newText: "" };
+  if (oldText !== newText) return { path: relPath, status: "modified", oldText, newText };
+  return null;
+}
+
 function computeUpgradeDiff(
   extMgr: WorldExtensionManager,
   bundle: WorldExtensionBundle,
@@ -544,17 +559,8 @@ function computeUpgradeDiff(
     const allPaths = [...new Set([...Object.keys(currentFiles), ...Object.keys(bundle.files)])].sort();
     const entries: WorldExtensionUpgradeDiffEntry[] = [];
     for (const relPath of allPaths) {
-      const hasOld = Object.prototype.hasOwnProperty.call(currentFiles, relPath);
-      const hasNew = Object.prototype.hasOwnProperty.call(bundle.files, relPath);
-      const oldText = hasOld ? (currentFiles[relPath] ?? "") : "";
-      const newText = hasNew ? (bundle.files[relPath] ?? "") : "";
-      if (!hasOld && hasNew) {
-        entries.push({ path: relPath, status: "added", oldText: "", newText });
-      } else if (hasOld && !hasNew) {
-        entries.push({ path: relPath, status: "removed", oldText, newText: "" });
-      } else if (oldText !== newText) {
-        entries.push({ path: relPath, status: "modified", oldText, newText });
-      }
+      const entry = diffBundleFileEntry(relPath, currentFiles, bundle.files);
+      if (entry) entries.push(entry);
     }
     return entries;
   } catch {
