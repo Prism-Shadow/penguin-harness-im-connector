@@ -69,16 +69,9 @@ export interface WorldUnboundSessionPaneProps {
   currentSessionId: string;
   isNarrow: boolean;
   draft: string;
-  onDraftChange: (next: string) => void;
-  focusToken: number;
   inspirations: readonly SimpleIntentInspiration[];
   onPickInspiration: (prompt: string) => void;
   onFillIntent: (prompt: string, inspirations?: readonly SimpleIntentInspiration[]) => void;
-  onSendDraft: () => Promise<void>;
-  chatSending: boolean;
-  lastSentNote?: string | null;
-  lastSentSessionId?: string | null;
-  onOpenSession?: (sessionId: string) => void;
   onBindSession?: (payload: CreateWorldBindingPayload) => Promise<void>;
   onSelectBoundScope: (scopeKey: string) => void;
   onBackToList: () => void;
@@ -90,16 +83,9 @@ export function WorldUnboundSessionPane({
   currentSessionId,
   isNarrow,
   draft,
-  onDraftChange,
-  focusToken,
   inspirations,
   onPickInspiration,
   onFillIntent,
-  onSendDraft,
-  chatSending,
-  lastSentNote,
-  lastSentSessionId,
-  onOpenSession,
   onBindSession,
   onSelectBoundScope,
   onBackToList,
@@ -233,17 +219,10 @@ export function WorldUnboundSessionPane({
         <RuledSection title="跟 AI 说一声" level={2}>
           <WorldChatComposer
             draft={draft}
-            onDraftChange={onDraftChange}
-            focusToken={focusToken}
             inspirations={inspirations}
             onPickInspiration={onPickInspiration}
-            sending={chatSending}
-            lastSentNote={lastSentNote}
-            lastSentSessionId={lastSentSessionId}
-            onOpenSession={onOpenSession}
-            onSend={onSendDraft}
           />
-          <div className="mt-3 divide-y divide-line-muted border-t border-line-muted">
+          <div className="divide-y divide-line-muted">
             {UNBOUND_INTENTS.map((item) => (
               <ListRow
                 key={item.id}

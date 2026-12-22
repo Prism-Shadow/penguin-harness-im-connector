@@ -46,12 +46,7 @@ function WorkspaceActiveSubView({
     return (
       <WorldOnboardingEmpty
         overview={ws.overview}
-        chatSending={ws.chatSending}
-        externalDraft={ws.pendingDraft}
-        lastSentNote={ws.lastChatSent?.note ?? null}
-        lastSentSessionId={ws.lastChatSent?.sessionId ?? null}
-        onSendChat={ws.handleSendChatPrompt}
-        onOpenSession={ws.openSession}
+        onPrefillComposer={ws.prefillChatDraft}
         onStartScenario={(preset) => ws.openWizard(preset)}
       />
     );
@@ -166,12 +161,7 @@ function WorkspaceBody({
         <div className="min-h-0 flex-1 overflow-y-auto pb-6">
           <WorldOnboardingEmpty
             overview={ws.overview}
-            chatSending={ws.chatSending}
-            externalDraft={ws.pendingDraft}
-            lastSentNote={ws.lastChatSent?.note ?? null}
-            lastSentSessionId={ws.lastChatSent?.sessionId ?? null}
-            onSendChat={ws.handleSendChatPrompt}
-            onOpenSession={ws.openSession}
+            onPrefillComposer={ws.prefillChatDraft}
             onStartScenario={(preset) => ws.openWizard(preset)}
           />
         </div>
@@ -186,9 +176,7 @@ function WorkspaceBody({
           initialSelectedScopeKey={ws.selectedScopeKey}
           busy={ws.busy}
           chatSending={ws.chatSending}
-          externalDraft={ws.pendingDraft}
-          lastSentNote={ws.lastChatSent?.note ?? null}
-          lastSentSessionId={ws.lastChatSent?.sessionId ?? null}
+          onPrefillComposer={ws.prefillChatDraft}
           onSendChat={ws.handleSendChatPrompt}
           onBindSession={ws.handleCreateBinding}
           onPatchBinding={ws.handlePatchBinding}
@@ -235,7 +223,7 @@ export function WorldWorkspacePanel({
   const { pendingCount: inboxPendingCount } = partitionInboxItems(ws.overview);
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden p-3">
+    <div data-world-panel="true" className="flex h-full min-h-0 flex-col gap-3 overflow-hidden p-3">
       <WorldWorkspaceHeader
         overview={ws.overview}
         selectedScopeKey={ws.selectedScopeKey}

@@ -105,3 +105,73 @@ export async function sendMessageToAiChat(
     ...(res?.queued ? { queued: true } : {}),
   };
 }
+
+function findHostChatComposerTextarea(): HTMLTextAreaElement | null {
+  if (typeof document === "undefined") return null;
+  const isEligible = (el: HTMLTextAreaElement): boolean => {
+    if (el.disabled || el.readOnly) return false;
+    if (el.closest('[data-world-panel="true"], [role="dialog"]')) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const exact = document.querySelectorAll<HTMLTextAreaElement>(
+    'textarea[aria-label="输入消息"], textarea[aria-label="Message"], textarea[aria-label="Send a message"]',
+  );
+  for (const el of exact) {
+    if (isEligible(el)) return el;
+  }
+  const all = document.querySelectorAll<HTMLTextAreaElement>("textarea");
+  for (const el of all) {
+    if (!isEligible(el)) continue;
+    const hint = `${el.getAttribute("aria-label") ?? ""} ${el.getAttribute("placeholder") ?? ""}`;
+    if (/输入消息|type a message|send a message|enter/i.test(hint)) return el;
+  }
+  return null;
+}
+
+/**
+ * Prefills Penguin's native bottom chat composer textarea so the user can edit
+ * and send using the single unified host composer (zero duplicate input boxes).
+ */
+export function fillHostChatComposer(text: string): boolean {
+  const el = findHostChatComposerTextarea();
+  if (!el) return false;
+  const prevValue = el.value;
+  const valueSetter = Object.getOwnPropertyDescriptor(
+    HTMLTextAreaElement.prototype,
+    "value",
+  )?.set;
+  if (valueSetter) {
+    valueSetter.call(el, text);
+  } else {
+    el.value = text;
+  }
+  const tracker = (el as HTMLTextAreaElement & { _valueTracker?: { setValue?: (v: string) => void } })
+    ._valueTracker;
+  tracker?.setValue?.(prevValue === text ? "" : prevValue);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.focus();
+  try {
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
+  } catch {
+    // Non-fatal in environments without selection range support.
+  }
+  return true;
+}
+
+/** Prefills Penguin's native bottom composer, falling back to clipboard if hidden (e.g. fullscreen dock). */
+export async function prefillHostComposerOrCopy(
+  text: string,
+): Promise<"filled" | "copied" | "failed"> {
+  if (fillHostChatComposer(text)) return "filled";
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return "copied";
+    }
+  } catch {
+    // ignore clipboard errors
+  }
+  return "failed";
+}

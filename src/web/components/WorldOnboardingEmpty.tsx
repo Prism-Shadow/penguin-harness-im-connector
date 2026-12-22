@@ -1,15 +1,14 @@
 /**
  * Chat-first onboarding empty state for `WorldWorkspacePanel` when no bots or accounts exist.
- * Uses Penguin's ruled typography: `EmptyState`, `RuledSection`, `ListRow`, and `TextAction`.
+ * Prefills Penguin's single native bottom chat composer directly (zero duplicate input boxes).
  */
-import { useEffect, useState } from "react";
-import { EmptyState, ListRow, RuledSection, TextAction } from "@prismshadow/penguin-ui";
+import { EmptyState, ListRow, RuledSection, TextAction, toastSuccess } from "@prismshadow/penguin-ui";
 import type {
   WorldOverviewResponse,
   WorldPlatform,
   WorldSessionGranularity,
 } from "../../shared/vocabulary.js";
-import { WorldChatComposer } from "./WorldChatComposer";
+import { prefillHostComposerOrCopy } from "../api-chat";
 import { WorldPlatformIcon } from "./WorldPlatformIcon";
 import { buildOnboardDraft, type OnboardScenarioKey } from "./WorldSimpleIntents";
 
@@ -61,73 +60,36 @@ const ONBOARDING_SCENARIOS: readonly ScenarioItem[] = [
 /** Props for `WorldOnboardingEmpty`. */
 export interface WorldOnboardingEmptyProps {
   overview: WorldOverviewResponse;
-  chatSending?: boolean;
-  externalDraft?: { text: string; seq: number } | null;
-  lastSentNote?: string | null;
-  lastSentSessionId?: string | null;
-  onSendChat?: (text: string) => Promise<boolean>;
-  onOpenSession?: (sessionId: string) => void;
+  onPrefillComposer?: (text: string) => void;
   onStartScenario: (preset?: OnboardingScenarioPreset) => void;
 }
 
-/** Chat-first empty onboarding view guiding users to tell AI which platform to connect. */
+/** Chat-first empty onboarding view guiding users to pick a scenario into Penguin's bottom composer. */
 export function WorldOnboardingEmpty({
-  chatSending,
-  externalDraft,
-  lastSentNote,
-  lastSentSessionId,
-  onSendChat,
-  onOpenSession,
+  onPrefillComposer,
   onStartScenario,
 }: WorldOnboardingEmptyProps) {
-  const [draft, setDraft] = useState("");
-  const [focusToken, setFocusToken] = useState(0);
-
-  useEffect(() => {
-    if (!externalDraft) return;
-    setDraft(externalDraft.text);
-    setFocusToken((prev) => prev + 1);
-  }, [externalDraft]);
-
   const handlePickScenario = (item: ScenarioItem) => {
-    if (!onSendChat) {
-      onStartScenario(item.preset);
+    const prompt = buildOnboardDraft(item.scenarioKey);
+    if (onPrefillComposer) {
+      onPrefillComposer(prompt);
       return;
     }
-    setDraft(buildOnboardDraft(item.scenarioKey));
-    setFocusToken((prev) => prev + 1);
-  };
-
-  const handleSend = async (submittedText?: string): Promise<void> => {
-    const text = (submittedText ?? draft).trim();
-    if (!text || !onSendChat) return;
-    const ok = await onSendChat(text);
-    if (ok) setDraft("");
+    void prefillHostComposerOrCopy(prompt).then((outcome) => {
+      if (outcome === "filled") toastSuccess("已填入下方输入框，可直接修改后发送");
+      else if (outcome === "copied") toastSuccess("已复制到剪贴板，切回对话即可粘贴发送");
+    });
   };
 
   return (
     <div className="space-y-6">
       <EmptyState
         title="还没有接入任何平台"
-        description="选择下面的场景或直接告诉 AI 你想接哪个平台，AI 会在对话里一步步带你完成。"
+        description="点击下方任一场景会自动填入底部对话框，改完直接发送，AI 会一步步带你接入。"
       />
 
-      <RuledSection title="跟 AI 说一声" level={2}>
-        <WorldChatComposer
-          draft={draft}
-          onDraftChange={setDraft}
-          focusToken={focusToken}
-          sending={chatSending}
-          placeholder="例如：帮我接入飞书机器人，我平时主要在手机私聊和项目群里用"
-          lastSentNote={lastSentNote}
-          lastSentSessionId={lastSentSessionId}
-          onOpenSession={onOpenSession}
-          onSend={handleSend}
-        />
-      </RuledSection>
-
-      <RuledSection title="常见场景" count={ONBOARDING_SCENARIOS.length} level={2}>
-        <div>
+      <RuledSection title="跟 AI 说一声" count={ONBOARDING_SCENARIOS.length} level={2}>
+        <div className="divide-y divide-line-muted">
           {ONBOARDING_SCENARIOS.map((item) => (
             <ListRow
               key={item.scenarioKey}

@@ -20,7 +20,7 @@ import {
   listHostSessions,
   stopWorldScopeTurn,
 } from "../api";
-import { sendMessageToAiChat } from "../api-chat";
+import { prefillHostComposerOrCopy, sendMessageToAiChat } from "../api-chat";
 import { friendlyWorldError } from "../api-meta";
 import { useWorldApprovals, useWorldMutations } from "./use-world-mutations";
 import {
@@ -65,7 +65,6 @@ function useWorldWorkspaceNav() {
   const [viewMode, setViewMode] = useState<WorldViewMode>("simple");
   const [subView, setSubViewState] = useState<WorldSubView>("tree");
   const [selectedScopeKey, setSelectedScopeKey] = useState<string | null>(null);
-  const [pendingDraft, setPendingDraft] = useState<{ text: string; seq: number } | null>(null);
   const [guideDismissed, setGuideDismissed] = useState<boolean>(() => readGuideDismissed());
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardPreset, setWizardPreset] = useState<WorldWizardPreset | null>(null);
@@ -75,16 +74,14 @@ function useWorldWorkspaceNav() {
   } | null>(null);
 
   const prefillChatDraft = useCallback((text: string) => {
-    setPendingDraft((prev) => ({ text, seq: prev ? prev.seq + 1 : 1 }));
-  }, []);
-
-  const clearPendingDraft = useCallback(() => {
-    setPendingDraft(null);
+    void prefillHostComposerOrCopy(text).then((outcome) => {
+      if (outcome === "filled") toastSuccess("已填入下方输入框，可直接修改后发送");
+      else if (outcome === "copied") toastSuccess("已复制到剪贴板，切回对话即可粘贴发送");
+    });
   }, []);
 
   const enterAdvancedView = useCallback(
     (targetSubView?: WorldSubView, scopeKey?: string | null) => {
-      setPendingDraft(null);
       setViewMode("advanced");
       if (targetSubView) setSubViewState(targetSubView);
       if (scopeKey !== undefined) setSelectedScopeKey(scopeKey);
@@ -93,7 +90,6 @@ function useWorldWorkspaceNav() {
   );
 
   const exitAdvancedView = useCallback(() => {
-    setPendingDraft(null);
     setViewMode("simple");
   }, []);
 
@@ -155,9 +151,7 @@ function useWorldWorkspaceNav() {
     viewMode,
     enterAdvancedView,
     exitAdvancedView,
-    pendingDraft,
     prefillChatDraft,
-    clearPendingDraft,
     subView,
     setSubView,
     selectedScopeKey,
@@ -186,13 +180,11 @@ function useWorldChatActions({
   resolvedProjectId,
   defaultAgentId,
   onNavigateSession,
-  onClearPendingDraft,
 }: {
   sessionId: string;
   resolvedProjectId?: string;
   defaultAgentId: string;
   onNavigateSession: (sessionId: string) => void;
-  onClearPendingDraft: () => void;
 }) {
   const [chatSending, setChatSending] = useState(false);
   const [lastChatSent, setLastChatSent] = useState<{ note: string; sessionId: string } | null>(
@@ -212,7 +204,6 @@ function useWorldChatActions({
           agentId: defaultAgentId,
           onNavigateSession,
         });
-        onClearPendingDraft();
         setLastChatSent({
           note: res.queued ? "已排队发给 AI" : "已发给当前对话",
           sessionId: res.sessionId,
@@ -232,7 +223,7 @@ function useWorldChatActions({
         setChatSending(false);
       }
     },
-    [defaultAgentId, onClearPendingDraft, onNavigateSession, resolvedProjectId, sessionId],
+    [defaultAgentId, onNavigateSession, resolvedProjectId, sessionId],
   );
 
   return { chatSending, lastChatSent, handleSendChatPrompt };
@@ -414,7 +405,6 @@ export function useWorldWorkspace({
     resolvedProjectId,
     defaultAgentId,
     onNavigateSession: nav.openSession,
-    onClearPendingDraft: nav.clearPendingDraft,
   });
 
   const inboxOpen = approvals.approvalOpen;

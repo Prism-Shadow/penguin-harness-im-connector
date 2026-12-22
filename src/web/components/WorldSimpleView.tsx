@@ -12,6 +12,7 @@ import type {
   WorldBindingRecord, WorldBotInfo, WorldOverviewResponse, WorldScopeNode,
 } from "../../shared/vocabulary.js";
 import { testWorldAccountConnection, type CreateWorldBindingPayload, type PatchWorldBindingPayload } from "../api";
+import { prefillHostComposerOrCopy } from "../api-chat";
 import { friendlyWorldError } from "../api-meta";
 import { getPlatformBadgeMeta } from "./WorldBotSettingsBar";
 import { WorldChatComposer } from "./WorldChatComposer";
@@ -40,11 +41,12 @@ export interface WorldSimpleViewProps {
   availableSessions?: ReadonlyArray<{ sessionId: string; title?: string | null }>;
   initialSelectedScopeKey?: string | null;
   busy: boolean;
-  chatSending: boolean;
+  chatSending?: boolean;
   externalDraft?: { text: string; seq: number } | null;
   lastSentNote?: string | null;
   lastSentSessionId?: string | null;
-  onSendChat: (text: string) => Promise<boolean>;
+  onPrefillComposer?: (text: string) => void;
+  onSendChat?: (text: string) => Promise<boolean>;
   onBindSession?: (payload: CreateWorldBindingPayload) => Promise<void>;
   onPatchBinding?: (name: string, patch: PatchWorldBindingPayload) => Promise<void>;
   onSelectScopeKey?: (scopeKey: string | null) => void;
@@ -116,13 +118,27 @@ function useSimpleViewState(props: WorldSimpleViewProps) {
     [activeBot, selectedScope],
   );
 
+  const prefillNativeComposer = (prompt: string) => {
+    if (props.onPrefillComposer) {
+      props.onPrefillComposer(prompt);
+      return;
+    }
+    void prefillHostComposerOrCopy(prompt).then((outcome) => {
+      if (outcome === "filled") toastSuccess("已填入下方输入框，可直接修改后发送");
+      else if (outcome === "copied") toastSuccess("已复制到剪贴板，切回对话即可粘贴发送");
+    });
+  };
   const sendDraft = async () => {
-    if (await onSendChat(draft)) { setDraft(""); setActiveInspirations([]); }
+    if (onSendChat && (await onSendChat(draft))) { setDraft(""); setActiveInspirations([]); }
   };
   const fillIntent = (prompt: string, nextInspirations: readonly SimpleIntentInspiration[] = []) => {
     setDraft(prompt); setActiveInspirations(nextInspirations); setFocusToken((n) => n + 1);
+    prefillNativeComposer(prompt);
   };
-  const pickInspiration = (prompt: string) => { setDraft(prompt); setFocusToken((n) => n + 1); };
+  const pickInspiration = (prompt: string) => {
+    setDraft(prompt); setFocusToken((n) => n + 1);
+    prefillNativeComposer(prompt);
+  };
   const togglePause = async () => {
     if (!primaryBinding || !onPatchBinding) return;
     setTogglingBinding(true);
@@ -328,23 +344,21 @@ function SimpleRightPane({ props, st, isNarrow }: {
         )}
         <RuledSection title="跟 AI 说一声" level={2}>
           <WorldChatComposer
-            draft={st.draft} onDraftChange={st.setDraft} focusToken={st.focusToken}
-            inspirations={st.activeInspirations} onPickInspiration={st.pickInspiration}
-            sending={props.chatSending} lastSentNote={props.lastSentNote}
-            lastSentSessionId={props.lastSentSessionId} onOpenSession={props.onOpenSession}
-            onSend={st.sendDraft}
+            draft={st.draft}
+            inspirations={st.activeInspirations}
+            onPickInspiration={st.pickInspiration}
           />
-      {st.intents.length > 0 && (
-        <div className="mt-3 divide-y divide-line-muted border-t border-line-muted">
-          {st.intents.map((item) => (
-            <ListRow
-              key={item.id} leading={<WorldIntentIcon icon={item.icon} size={15} />}
-              title={item.title} description={item.example} meta="填入"
-              onClick={() => st.fillIntent(item.prompt, item.inspirations)}
-            />
-          ))}
-        </div>
-      )}
+          {st.intents.length > 0 && (
+            <div className="divide-y divide-line-muted">
+              {st.intents.map((item) => (
+                <ListRow
+                  key={item.id} leading={<WorldIntentIcon icon={item.icon} size={15} />}
+                  title={item.title} description={item.example} meta="填入"
+                  onClick={() => st.fillIntent(item.prompt, item.inspirations)}
+                />
+              ))}
+            </div>
+          )}
         </RuledSection>
         <div className="mt-auto border-t border-line pt-3 text-xs">
           <TextAction onClick={() => props.onOpenAdvanced("tree", st.selectedScope?.scopeKey ?? null)}>
@@ -366,17 +380,9 @@ export function WorldSimpleView(props: WorldSimpleViewProps) {
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4">
         <EmptyState
           title="还没有接入任何机器人"
-          description="直接告诉 AI 你想接入哪个平台，它会一步步带你完成配置。"
+          description="点下方按钮将提示填入底部对话框，AI 会一步步带你完成配置。"
           action={<Button variant="primary" size="sm" onClick={() => st.fillIntent(buildOnboardDraft())}>让 AI 带我接入</Button>}
         />
-        <RuledSection title="跟 AI 说一声" level={2}>
-          <WorldChatComposer
-            draft={st.draft} onDraftChange={st.setDraft} focusToken={st.focusToken}
-            sending={props.chatSending} lastSentNote={props.lastSentNote}
-            lastSentSessionId={props.lastSentSessionId} onOpenSession={props.onOpenSession}
-            onSend={st.sendDraft}
-          />
-        </RuledSection>
       </div>
     );
   }
@@ -409,11 +415,10 @@ export function WorldSimpleView(props: WorldSimpleViewProps) {
   const rightPane = st.showUnboundSession && props.currentSessionId ? (
     <WorldUnboundSessionPane
       overview={props.overview} currentSessionId={props.currentSessionId} isNarrow={isNarrow}
-      draft={st.draft} onDraftChange={st.setDraft} focusToken={st.focusToken}
+      draft={st.draft}
       inspirations={st.activeInspirations} onPickInspiration={st.pickInspiration}
-      onFillIntent={st.fillIntent} onSendDraft={st.sendDraft} chatSending={props.chatSending}
-      lastSentNote={props.lastSentNote} lastSentSessionId={props.lastSentSessionId}
-      onOpenSession={props.onOpenSession} onBindSession={props.onBindSession}
+      onFillIntent={st.fillIntent}
+      onBindSession={props.onBindSession}
       onSelectBoundScope={st.selectScope} onBackToList={() => st.setMobileShowDetail(false)}
       onOpenAdvanced={() => props.onOpenAdvanced("tree", null)}
     />

@@ -1631,12 +1631,13 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     const emptyHtml = renderToStaticMarkup(
       h(WorldOnboardingEmpty as never, {
         overview: { ...overview, bots: [], accounts: [], scopes: [], bindings: [] },
-        onSendChat: vi.fn(async () => true),
+        onPrefillComposer: vi.fn(),
         onStartScenario: vi.fn(),
       }),
     );
     expect(emptyHtml).toContain("跟 AI 说一声");
-    expect(emptyHtml).toContain("发送给 AI");
+    expect(emptyHtml).not.toContain("<textarea");
+    expect(emptyHtml).not.toContain("发送给 AI");
     expect(emptyHtml).toContain("手机私聊随身助手");
     expect(emptyHtml).toContain("GitHub 仓库维护与 PR 审查");
     expect(emptyHtml).toContain("手动填写接入表单 →");
@@ -1802,7 +1803,8 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(simpleHtml).toContain("暂停回复");
     expect(simpleHtml).toContain("发消息 / 传图");
     expect(simpleHtml).toContain("跟 AI 说一声");
-    expect(simpleHtml).toContain("发送给 AI");
+    expect(simpleHtml).not.toContain("<textarea");
+    expect(simpleHtml).not.toContain("发送给 AI");
     expect(simpleHtml).toContain("控制 AI 什么时候说话");
     expect(simpleHtml).toContain("给消息加把关和过滤");
     expect(simpleHtml).toContain("查一下刚才为什么没回");
@@ -1854,6 +1856,8 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(composerHtml).toContain("例如这样说：");
     expect(composerHtml).toContain("只在 @ 我时回复");
     expect(composerHtml).toContain("过滤水群只回重点");
+    expect(composerHtml).not.toContain("<textarea");
+    expect(composerHtml).not.toContain("发送给 AI");
 
     const { FilterSourceTab } = await importWeb<{
       FilterSourceTab: (props: Record<string, unknown>) => unknown;
