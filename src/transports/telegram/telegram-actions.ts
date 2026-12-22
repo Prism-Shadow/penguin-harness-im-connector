@@ -103,6 +103,26 @@ export async function sendTelegramTyping(
   }
 }
 
+function buildTelegramInlineKeyboard(
+  buttons: unknown,
+): { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } | undefined {
+  if (!Array.isArray(buttons) || buttons.length === 0) return undefined;
+  const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+  for (const row of buttons) {
+    if (!Array.isArray(row)) continue;
+    const mapped: Array<{ text: string; callback_data: string }> = [];
+    for (const btn of row) {
+      if (!btn || typeof btn !== "object") continue;
+      const rec = btn as { label?: unknown; callbackData?: unknown };
+      const text = typeof rec.label === "string" ? rec.label : "";
+      const cb = typeof rec.callbackData === "string" ? rec.callbackData : "";
+      if (text && cb) mapped.push({ text, callback_data: cb.slice(0, 64) });
+    }
+    if (mapped.length > 0) rows.push(mapped);
+  }
+  return rows.length > 0 ? { inline_keyboard: rows } : undefined;
+}
+
 async function sendFormattedTextChunk(
   host: TelegramActionsHost,
   args: {
@@ -120,17 +140,7 @@ async function sendFormattedTextChunk(
   errorCode?: number;
   description?: string;
 }> {
-  const replyMarkup =
-    args.buttons && args.buttons.length > 0
-      ? {
-          inline_keyboard: args.buttons.map((row) =>
-            row.map((btn) => ({
-              text: btn.label,
-              callback_data: btn.callbackData.slice(0, 64),
-            })),
-          ),
-        }
-      : undefined;
+  const replyMarkup = buildTelegramInlineKeyboard(args.buttons);
   const basePayload = {
     chat_id: args.chatIdWire,
     ...(args.threadIdNum !== undefined ? { message_thread_id: args.threadIdNum } : {}),
@@ -442,8 +452,11 @@ async function handleTelegramMessageEdit(
     );
   }
   const chatIdWire = wireChatId(req.chatId);
-  const editExtra: Record<string, unknown> =
-    req.args?.clearButtons === true ? { reply_markup: { inline_keyboard: [] } } : {};
+  const editMarkup =
+    req.args?.clearButtons === true
+      ? { inline_keyboard: [] }
+      : buildTelegramInlineKeyboard(req.args?.buttons);
+  const editExtra: Record<string, unknown> = editMarkup ? { reply_markup: editMarkup } : {};
   let htmlText = "";
   try {
     htmlText = telegramHtmlOf(text);

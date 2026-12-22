@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AmspRecord } from "@prismshadow/penguin-core";
 import { extractExtensionButtonInteraction } from "../src/engine/extension-button-router.js";
 import { extractJsonFromText } from "../src/engine/extension-interactive-helpers.js";
+import { callTelegramAction } from "../src/transports/telegram/telegram-actions.js";
 import {
   hasActiveExtensionRuns,
   WorldLiveController,
@@ -404,6 +405,42 @@ describe("C19.1 wext: Automatic Platform ACK, updateOrigin: true In-Place Edit &
     expect(h.sentOutbound[0]?.req.attachments?.length).toBe(1);
     expect(h.sentOutbound[0]?.req.buttons).toBeUndefined();
   }, 20_000);
+
+  it("serializes updated inline_keyboard buttons in telegram.message.edit reply_markup (live TG Web K regression)", async () => {
+    const calls: Array<{ method: string; payload?: Record<string, unknown> }> = [];
+    const res = await callTelegramAction(
+      {
+        botId: "tg1",
+        botToken: "fake_token",
+        secrets: [],
+        topicNameCache: new Map(),
+        getSelfId: () => "12345",
+        setSelfIdentity: () => {},
+        methodUrl: (m) => `https://example.invalid/${m}`,
+        callMethod: async <T>(method: string, payload?: Record<string, unknown>) => {
+          calls.push({ method, payload });
+          return { ok: true, status: 200, result: { message_id: 901 } as T };
+        },
+      },
+      {
+        scopeKey: "telegram/tg1/group/-1001",
+        chatId: "-1001",
+        chatKind: "group",
+        action: "telegram.message.edit",
+        eventId: "901",
+        args: {
+          messageId: "901",
+          text: "✅ 网页看板已生成",
+          buttons: [[{ id: "refresh", label: "🔄 刷新网页看板", callbackData: "wext:group-digest:render_html" }]],
+        },
+      },
+    );
+    expect(res.ok).toBe(true);
+    expect(calls[0]?.method).toBe("editMessageText");
+    expect(calls[0]?.payload?.reply_markup).toEqual({
+      inline_keyboard: [[{ text: "🔄 刷新网页看板", callback_data: "wext:group-digest:render_html" }]],
+    });
+  });
 
   it("keeps built-in wstop:, wapp:, and wask: prefixes 100% untouched", async () => {
     const h = await createInteractiveHarness();
