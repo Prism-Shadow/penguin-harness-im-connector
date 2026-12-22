@@ -13,6 +13,7 @@ import type {
   WorldExtensionRecord,
   WorldExtensionRevisionRecord,
   WorldExtensionRuntimeLogEntry,
+  WorldExtensionRuntimeLogStats,
 } from "../shared/vocabulary.js";
 
 export type {
@@ -22,6 +23,7 @@ export type {
   WorldExtensionPackageFileInfo,
   WorldExtensionPackageKind,
   WorldExtensionRuntimeLogEntry,
+  WorldExtensionRuntimeLogStats,
 };
 
 /** Response envelope for `GET /api/world/extensions/:name/files-source`. */
@@ -235,6 +237,7 @@ export interface WorldExtensionLogsResponse {
   ok?: boolean;
   name: string;
   logs: WorldExtensionRuntimeLogEntry[];
+  stats?: WorldExtensionRuntimeLogStats;
 }
 
 /** Lists curated ready-to-use World extension packs and their installation status. */
@@ -262,16 +265,22 @@ export function installWorldExtensionPack(
   );
 }
 
-/** Fetches recent runtime invocation logs (decisions, durations, `ctx.log`, errors) for an extension. */
-export function fetchWorldExtensionLogs(
+/** Fetches recent runtime invocation logs (decisions, durations, `ctx.log`, errors, stats) for an extension. */
+export async function fetchWorldExtensionLogs(
   name: string,
-  limit = 30,
+  limit = 50,
 ): Promise<WorldExtensionLogsResponse> {
-  return apiFetch<WorldExtensionLogsResponse>(
+  const raw = await apiFetch<Partial<WorldExtensionLogsResponse> | null>(
     `/api/world/extensions/${encodeURIComponent(name)}/logs`,
     {
       query: { limit },
       server: null,
     },
   );
+  return {
+    ...(raw?.ok !== undefined ? { ok: raw.ok } : {}),
+    name: raw?.name ?? name,
+    logs: Array.isArray(raw?.logs) ? raw.logs : [],
+    ...(raw?.stats ? { stats: raw.stats } : {}),
+  };
 }

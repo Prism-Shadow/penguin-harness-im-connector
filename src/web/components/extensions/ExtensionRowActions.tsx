@@ -37,7 +37,6 @@ export function ExtensionRowActions({
   onRequestDelete,
 }: ExtensionRowActionsProps) {
   const [menuOpen, setMenuOpen] = useState(defaultMenuOpen);
-  const hasConfig = (extension.manifest?.configSchema?.length ?? 0) > 0;
   const displayName = extension.title || extension.name;
 
   return (
@@ -68,15 +67,13 @@ export function ExtensionRowActions({
         }
       >
         <Menu label={`更多操作：${displayName}`} density="sm">
-          {hasConfig && (
-            <MenuItem
-              label="配置"
-              onSelect={() => {
-                setMenuOpen(false);
-                onOpenWorkbench(extension, "config");
-              }}
-            />
-          )}
+          <MenuItem
+            label="配置"
+            onSelect={() => {
+              setMenuOpen(false);
+              onOpenWorkbench(extension, "config");
+            }}
+          />
           <MenuItem
             label="重载"
             onSelect={() => {

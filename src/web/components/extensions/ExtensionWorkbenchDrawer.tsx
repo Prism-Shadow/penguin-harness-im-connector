@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Drawer, Tabs } from "@prismshadow/penguin-ui";
 import type {
+  WorldBindingRecord,
   WorldExtensionDataFileInfo,
   WorldExtensionDryRunResult,
   WorldExtensionKvEntry,
@@ -16,7 +17,9 @@ import type {
   WorldExtensionRecord,
   WorldExtensionRevisionRecord,
   WorldExtensionRuntimeLogEntry,
+  WorldExtensionRuntimeLogStats,
   WorldOverviewResponse,
+  WorldScopeNode,
 } from "../../../shared/vocabulary.js";
 import {
   listWorldExtensionRevisions,
@@ -38,6 +41,8 @@ export interface ExtensionWorkbenchDrawerProps {
   open: boolean;
   extension: WorldExtensionRecord | null;
   initialTab?: ExtensionWorkbenchTab;
+  scopes?: readonly WorldScopeNode[];
+  bindings?: readonly WorldBindingRecord[];
   defaultScopeKey?: string;
   overview?: WorldOverviewResponse | null;
   initialSource?: WorldExtensionSourceRecord | null;
@@ -50,6 +55,7 @@ export interface ExtensionWorkbenchDrawerProps {
   initialDataFiles?: readonly WorldExtensionDataFileInfo[];
   initialFilePreview?: ExtensionDataFilePreview | null;
   initialLogs?: readonly WorldExtensionRuntimeLogEntry[];
+  initialLogStats?: WorldExtensionRuntimeLogStats | null;
   onRefresh: () => Promise<void>;
   onClose: () => void;
 }
@@ -66,6 +72,8 @@ export function ExtensionWorkbenchDrawer({
   open,
   extension,
   initialTab = "source",
+  scopes,
+  bindings,
   defaultScopeKey,
   overview,
   initialSource,
@@ -78,6 +86,7 @@ export function ExtensionWorkbenchDrawer({
   initialDataFiles,
   initialFilePreview,
   initialLogs,
+  initialLogStats,
   onRefresh,
   onClose,
 }: ExtensionWorkbenchDrawerProps) {
@@ -115,6 +124,9 @@ export function ExtensionWorkbenchDrawer({
   }, [open, extension, initialRevisions, loadRevisions]);
 
   if (!extension) return null;
+
+  const effectiveScopes = scopes ?? overview?.scopes ?? [];
+  const effectiveBindings = bindings ?? overview?.bindings ?? [];
 
   return (
     <Drawer
@@ -155,10 +167,11 @@ export function ExtensionWorkbenchDrawer({
         {tab === "config" && (
           <ExtensionConfigTab
             extension={extension}
-            scopes={overview?.scopes}
-            bindings={overview?.bindings}
+            scopes={effectiveScopes}
+            bindings={effectiveBindings}
             defaultScopeKey={defaultScopeKey}
             initialConfig={initialConfig}
+            onRefresh={onRefresh}
             onSaved={onRefresh}
           />
         )}
@@ -175,6 +188,7 @@ export function ExtensionWorkbenchDrawer({
         {tab === "dryrun" && (
           <ExtensionDryRunTab
             extension={extension}
+            scopes={effectiveScopes}
             defaultScopeKey={defaultScopeKey}
             recentActivity={overview?.recentActivity ?? []}
             initialResult={initialDryRunResult}
@@ -188,6 +202,7 @@ export function ExtensionWorkbenchDrawer({
             initialDataFiles={initialDataFiles}
             initialFilePreview={initialFilePreview}
             initialLogs={initialLogs}
+            initialLogStats={initialLogStats}
           />
         )}
       </div>

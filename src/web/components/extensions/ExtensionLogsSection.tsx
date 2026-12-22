@@ -1,28 +1,17 @@
 /**
- * Quiet runtime invocation logs section mounted inside `ExtensionKvTab`:
- * Calls `GET /api/world/extensions/:name/logs?limit=30` and displays recent invocations
- * with status `Dot`, hook + decision action, timestamp, durationMs, and `ctx.log` / error details.
+ * Quiet persistent runtime invocation logs & AI stats section mounted inside `ExtensionKvTab`:
+ * Calls `GET /api/world/extensions/:name/logs?limit=50` and renders aggregate stats + per-row logs.
  */
 import { useCallback, useEffect, useState } from "react";
-import {
-  CollapsibleSection,
-  Dot,
-  EmptyState,
-  ListRow,
-  Notice,
-  TextAction,
-} from "@prismshadow/penguin-ui";
-import type { WorldExtensionRuntimeLogEntry } from "../../../shared/vocabulary.js";
+import { CollapsibleSection, Dot, EmptyState, ListRow, Notice, TextAction } from "@prismshadow/penguin-ui";
+import type { WorldExtensionRuntimeLogEntry, WorldExtensionRuntimeLogStats } from "../../../shared/vocabulary.js";
 import { fetchWorldExtensionLogs } from "../../api-extensions";
-import {
-  EXTENSION_HOOK_LABELS,
-  extractExactExtensionError,
-  formatExtensionTimestamp,
-} from "./extension-helpers";
+import { EXTENSION_HOOK_LABELS, extractExactExtensionError, formatExtensionTimestamp } from "./extension-helpers";
 
 export interface ExtensionLogsSectionProps {
   extensionName: string;
   initialLogs?: readonly WorldExtensionRuntimeLogEntry[];
+  initialStats?: WorldExtensionRuntimeLogStats | null;
   limit?: number;
 }
 
@@ -38,9 +27,7 @@ const LOG_ACTION_META: Readonly<
   error: { label: "执行异常", tone: "danger" },
 };
 
-function resolveLogTone(
-  entry: WorldExtensionRuntimeLogEntry,
-): "success" | "attention" | "danger" | "neutral" {
+function resolveLogTone(entry: WorldExtensionRuntimeLogEntry): "success" | "attention" | "danger" | "neutral" {
   if (!entry.ok || entry.action === "error") return "danger";
   return LOG_ACTION_META[entry.action]?.tone ?? "neutral";
 }
@@ -59,7 +46,11 @@ function LogEntryRow({
   const logLines = Array.isArray(entry.logs) ? entry.logs : [];
   const hasCollapsibleLogs = logLines.length > 2;
   const shownLogs = expanded || !hasCollapsibleLogs ? logLines : logLines.slice(0, 2);
-  const metaParts = [formatExtensionTimestamp(entry.timestamp), entry.scopeKey].filter(Boolean);
+  const metaParts = [
+    formatExtensionTimestamp(entry.timestamp),
+    entry.scopeKey,
+    entry.sessionRuns && entry.sessionRuns > 0 ? `AI ×${entry.sessionRuns}` : "",
+  ].filter(Boolean);
 
   return (
     <div className="py-1">
@@ -70,13 +61,9 @@ function LogEntryRow({
         description={entry.detail}
         trailing={
           <span className="inline-flex items-center gap-2">
-            <span className="font-mono text-xs tabular-nums text-fg-muted">
-              {entry.durationMs}ms
-            </span>
+            <span className="font-mono text-xs tabular-nums text-fg-muted">{entry.durationMs}ms</span>
             {hasCollapsibleLogs && (
-              <TextAction onClick={onToggle}>
-                {expanded ? "收起" : `展开 (${logLines.length})`}
-              </TextAction>
+              <TextAction onClick={onToggle}>{expanded ? "收起" : `展开 (${logLines.length})`}</TextAction>
             )}
           </span>
         }
@@ -98,11 +85,11 @@ function LogEntryRow({
 export function ExtensionLogsSection({
   extensionName,
   initialLogs,
-  limit = 30,
+  initialStats = null,
+  limit = 50,
 }: ExtensionLogsSectionProps) {
-  const [logs, setLogs] = useState<WorldExtensionRuntimeLogEntry[]>(() =>
-    initialLogs ? [...initialLogs] : [],
-  );
+  const [logs, setLogs] = useState<WorldExtensionRuntimeLogEntry[]>(() => (initialLogs ? [...initialLogs] : []));
+  const [stats, setStats] = useState<WorldExtensionRuntimeLogStats | null>(initialStats);
   const [loading, setLoading] = useState(!initialLogs);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
@@ -113,6 +100,7 @@ export function ExtensionLogsSection({
     try {
       const res = await fetchWorldExtensionLogs(extensionName, limit);
       setLogs(Array.isArray(res?.logs) ? res.logs : []);
+      setStats(res?.stats ?? null);
     } catch (err) {
       setErrorText(extractExactExtensionError(err, "加载扩展运行日志失败。"));
     } finally {
@@ -125,28 +113,34 @@ export function ExtensionLogsSection({
     void loadLogs();
   }, [initialLogs, loadLogs]);
 
-  const toggleExpand = (id: string) => {
-    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
+  const toggleExpand = (id: string) => setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
 
   return (
     <div data-testid={`extension-logs-${extensionName}`}>
       <CollapsibleSection
         title="运行日志"
         meta={logs.length > 0 ? `最近 ${logs.length} 条` : "暂无记录"}
-        defaultOpen={Boolean(initialLogs && initialLogs.length > 0)}
-        actions={
-          <TextAction busy={loading} onClick={() => void loadLogs()}>
-            刷新
-          </TextAction>
-        }
+        defaultOpen={Boolean((initialLogs && initialLogs.length > 0) || (stats && stats.totalRuns > 0))}
+        actions={<TextAction busy={loading} onClick={() => void loadLogs()}>刷新</TextAction>}
       >
         <div className="p-2">
-          {errorText && (
-            <div className="mb-2">
-              <Notice tone="danger">{errorText}</Notice>
+          {stats && stats.totalRuns > 0 && (
+            <div
+              data-testid="extension-logs-stats"
+              className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line-muted px-2 pb-2 text-xs tabular-nums text-fg-muted"
+            >
+              <span>
+                总触发 {stats.totalRuns} · 隔离 AI {stats.totalSessionRuns} 次 · 平均 {stats.avgDurationMs}ms
+              </span>
+              {stats.errorRuns > 0 && (
+                <span className="inline-flex items-center gap-1 text-tone-danger-fg">
+                  <Dot tone="danger" />
+                  <span>失败 {stats.errorRuns}</span>
+                </span>
+              )}
             </div>
           )}
+          {errorText && <div className="mb-2"><Notice tone="danger">{errorText}</Notice></div>}
           {!loading && logs.length === 0 ? (
             <EmptyState
               title="暂无运行日志"

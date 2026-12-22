@@ -13,6 +13,8 @@ import type {
   WorldExtensionRecord,
   WorldExtensionRevisionRecord,
   WorldExtensionRevisionSource,
+  WorldExtensionScopePolicy,
+  WorldExtensionScopePolicyMode,
   WorldExtensionTemplateInfo,
   WorldRegisteredCommandInfo,
 } from "../shared/vocabulary.js";
@@ -27,6 +29,8 @@ export type {
   WorldExtensionMode,
   WorldExtensionRecord,
   WorldExtensionRevisionRecord,
+  WorldExtensionScopePolicy,
+  WorldExtensionScopePolicyMode,
   WorldExtensionTemplateInfo,
   WorldRegisteredCommandInfo,
 };
@@ -91,6 +95,7 @@ export interface PatchWorldExtensionInput {
   enabled?: boolean;
   mode?: WorldExtensionMode;
   scopeKey?: string;
+  scopePolicy?: WorldExtensionScopePolicy | null;
 }
 
 /** Lists all persisted World extensions, registered commands, and starter templates. */
@@ -151,7 +156,7 @@ export function saveWorldExtensionSource(
   );
 }
 
-/** Patches operational metadata (`enabled`, `mode`, `scopeKey`) of a World extension. */
+/** Patches operational metadata (`enabled`, `mode`, `scopeKey`, `scopePolicy`) of a World extension. */
 export function patchWorldExtension(
   name: string,
   input: PatchWorldExtensionInput,
@@ -164,6 +169,7 @@ export function patchWorldExtension(
         ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
         ...(input.mode !== undefined ? { mode: input.mode } : {}),
         ...(input.scopeKey !== undefined ? { scopeKey: input.scopeKey } : {}),
+        ...(input.scopePolicy !== undefined ? { scopePolicy: input.scopePolicy } : {}),
       },
       server: null,
     },
@@ -236,8 +242,10 @@ export async function dryRunWorldExtension(
     method: "POST",
     body: {
       ...input,
+      ...(input.scopeKey !== undefined ? { scopeKey: input.scopeKey } : {}),
       ...(input.mockSessionText !== undefined ? { mockSessionText: input.mockSessionText } : {}),
       ...(input.buttonId !== undefined ? { buttonId: input.buttonId } : {}),
+      ...(input.mockAttachment !== undefined ? { mockAttachment: input.mockAttachment } : {}),
       ...(input.steps !== undefined ? { steps: input.steps } : {}),
     },
     server: null,

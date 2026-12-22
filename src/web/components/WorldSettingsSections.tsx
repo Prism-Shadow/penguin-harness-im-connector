@@ -301,7 +301,11 @@ export function GitHubWebhookSection({
       <SettingsGroup>
         <PrefRow label="回调地址模板" wrapControl>
           <div className="flex min-w-0 items-center gap-1.5">
-            <code className="max-w-[280px] truncate font-mono text-xs text-fg" title={resolvedTemplateUrl}>
+            <code
+              className="truncate font-mono text-xs text-fg"
+              style={{ maxWidth: 280 }}
+              title={resolvedTemplateUrl}
+            >
               {resolvedTemplateUrl}
             </code>
             <CopyButton text={resolvedTemplateUrl} label="复制回调模板" size="sm" />

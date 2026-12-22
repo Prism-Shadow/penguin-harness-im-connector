@@ -1,8 +1,8 @@
 /**
  * Tab 4 of `ExtensionWorkbenchDrawer`:
- * Zero-side-effect dry-run runner supporting real recent messages OR synthetic trigger modes
- * (`斜杠指令` / `新人入群` / `定时触发` / `按钮点击` / `出站改写`) plus optional
- * `mockSessionText` to test `ctx.session.run` parsing & rendering without LLM token spend.
+ * Zero-side-effect dry-run runner supporting real chat scopes (`scopeKey` with auto-inferred
+ * `platform`/`chatKind`), synthetic trigger modes, optional `mockSessionText`, and
+ * collapsible 2–5 step multi-step sequence dry-runs sharing temporary state.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -17,116 +17,43 @@ import {
 } from "@prismshadow/penguin-ui";
 import type {
   WorldActivityEntry,
-  WorldExtensionDryRunInput,
   WorldExtensionDryRunResult,
   WorldExtensionRecord,
+  WorldScopeNode,
 } from "../../../shared/vocabulary.js";
 import { dryRunWorldExtension } from "../../api-extensions";
 import { formatActivityOptionLabel } from "../filter-preset-meta";
+import { DryRunStepsEditor, type DryRunSequenceStep } from "./DryRunStepsEditor";
+import {
+  buildDryRunPayload,
+  DRY_RUN_TRIGGER_OPTIONS,
+  formatDryRunScopeLabel,
+  resolveDefaultDryRunText,
+  resolveDefaultTriggerMode,
+  resolveInitialDryRunScopeKey,
+  sortRealScopes,
+  type ExtensionDryRunTriggerMode,
+} from "./extension-dryrun-helpers";
 import { extractExactExtensionError } from "./extension-helpers";
 import { DryRunResultPanel } from "./ExtensionDryRunResultPanel";
 
-export type ExtensionDryRunTriggerMode =
-  | "command"
-  | "notice"
-  | "schedule"
-  | "interaction"
-  | "outbound";
-
-const TRIGGER_OPTIONS = [
-  { value: "command", label: "斜杠指令" },
-  { value: "notice", label: "新人入群" },
-  { value: "schedule", label: "定时触发" },
-  { value: "interaction", label: "按钮点击" },
-  { value: "outbound", label: "出站改写" },
-] as const;
+export type { ExtensionDryRunTriggerMode };
 
 export interface ExtensionDryRunTabProps {
   extension: WorldExtensionRecord;
+  scopes?: readonly WorldScopeNode[];
   defaultScopeKey?: string;
   recentActivity?: readonly WorldActivityEntry[];
   initialResult?: WorldExtensionDryRunResult | null;
   initialTriggerMode?: ExtensionDryRunTriggerMode;
   initialMockSessionText?: string;
+  initialSteps?: readonly DryRunSequenceStep[];
   autoRunSignal?: number;
 }
 
-function resolveDefaultTriggerMode(ext: WorldExtensionRecord): ExtensionDryRunTriggerMode {
-  const hooks = ext.manifest?.hooks ?? [];
-  if (hooks.includes("onCommand")) return "command";
-  if (hooks.includes("onSchedule")) return "schedule";
-  if (hooks.includes("onBeforeSend")) return "outbound";
-  if (ext.name.includes("welcome")) return "notice";
-  return "command";
-}
-
-function resolveDefaultText(ext: WorldExtensionRecord, mode: ExtensionDryRunTriggerMode): string {
-  if (mode === "command") {
-    const firstCmd = ext.manifest?.commands?.[0];
-    if (firstCmd) return firstCmd.usage?.trim() || `/${firstCmd.name}`;
-    return "/ping";
-  }
-  if (mode === "notice") return "新成员 小明 加入了群聊";
-  if (mode === "outbound") return "这是一条待发出的测试回复内容";
-  return "";
-}
-
-function buildDryRunPayload({
-  extension,
-  defaultScopeKey,
-  eventId,
-  triggerMode,
-  sampleText,
-  scheduleId,
-  buttonId,
-  mockSessionText,
-}: {
-  extension: WorldExtensionRecord;
-  defaultScopeKey?: string;
-  eventId: string;
-  triggerMode: ExtensionDryRunTriggerMode;
-  sampleText: string;
-  scheduleId: string;
-  buttonId: string;
-  mockSessionText: string;
-}): WorldExtensionDryRunInput {
-  const scopeKey =
-    extension.scopeKey && extension.scopeKey !== "*"
-      ? extension.scopeKey
-      : defaultScopeKey || undefined;
-
-  const payload: WorldExtensionDryRunInput = {
-    ...(scopeKey ? { scopeKey } : {}),
-    ...(eventId.trim() ? { eventId: eventId.trim() } : {}),
-    ...(mockSessionText.trim() ? { mockSessionText } : {}),
-    senderLabel: "试跑用户",
-  };
-
-  if (triggerMode === "notice") {
-    payload.kind = "notice";
-    payload.subType = "member_join";
-    payload.text = sampleText.trim() || "新成员加入群聊";
-  } else if (triggerMode === "schedule") {
-    payload.kind = "schedule";
-    payload.subType = "interval";
-    payload.scheduleId = scheduleId.trim() || "default";
-  } else if (triggerMode === "interaction") {
-    payload.kind = "interaction";
-    payload.subType = "button";
-    payload.buttonId = buttonId.trim() || "action_1";
-    if (sampleText.trim()) payload.text = sampleText.trim();
-  } else if (triggerMode === "outbound") {
-    payload.kind = "message";
-    payload.outboundText = sampleText.trim() || "待发出测试正文";
-  } else {
-    payload.kind = "message";
-    payload.subType = "text";
-    payload.text = sampleText.trim() || resolveDefaultText(extension, "command");
-  }
-  return payload;
-}
-
 function DryRunTriggerControls({
+  sortedScopes,
+  selectedScopeKey,
   triggerMode,
   recentCandidates,
   selectedActivityId,
@@ -135,6 +62,7 @@ function DryRunTriggerControls({
   sampleText,
   mockSessionText,
   running,
+  onScopeKeyChange,
   onTriggerModeChange,
   onSelectActivity,
   onScheduleIdChange,
@@ -142,6 +70,8 @@ function DryRunTriggerControls({
   onSampleTextChange,
   onMockSessionTextChange,
 }: {
+  sortedScopes: readonly WorldScopeNode[];
+  selectedScopeKey: string;
   triggerMode: ExtensionDryRunTriggerMode;
   recentCandidates: readonly WorldActivityEntry[];
   selectedActivityId: string;
@@ -150,6 +80,7 @@ function DryRunTriggerControls({
   sampleText: string;
   mockSessionText: string;
   running: boolean;
+  onScopeKeyChange: (value: string) => void;
   onTriggerModeChange: (next: ExtensionDryRunTriggerMode) => void;
   onSelectActivity: (id: string) => void;
   onScheduleIdChange: (value: string) => void;
@@ -159,6 +90,22 @@ function DryRunTriggerControls({
 }) {
   return (
     <>
+      <Select
+        label="测试空间（scopeKey）"
+        aria-label="测试空间（scopeKey）"
+        size="sm"
+        value={selectedScopeKey}
+        disabled={running}
+        onChange={(e) => onScopeKeyChange(e.target.value)}
+      >
+        {sortedScopes.map((scope) => (
+          <option key={scope.scopeKey} value={scope.scopeKey}>
+            {formatDryRunScopeLabel(scope)}
+          </option>
+        ))}
+        <option value="">默认模拟空间</option>
+      </Select>
+
       <div className="space-y-2">
         <div className="text-xs font-medium text-fg-muted">触发场景</div>
         <ChoiceGroup
@@ -167,7 +114,7 @@ function DryRunTriggerControls({
           aria-label="试跑触发场景"
           value={triggerMode}
           onChange={(v) => onTriggerModeChange(v as ExtensionDryRunTriggerMode)}
-          options={TRIGGER_OPTIONS}
+          options={DRY_RUN_TRIGGER_OPTIONS}
         />
       </div>
 
@@ -249,27 +196,36 @@ function DryRunTriggerControls({
 
 export function ExtensionDryRunTab({
   extension,
+  scopes = [],
   defaultScopeKey,
   recentActivity = [],
   initialResult = null,
   initialTriggerMode,
   initialMockSessionText = "",
+  initialSteps = [],
   autoRunSignal,
 }: ExtensionDryRunTabProps) {
+  const sortedScopes = useMemo(() => sortRealScopes(scopes), [scopes]);
   const initialMode = initialTriggerMode ?? resolveDefaultTriggerMode(extension);
+  const [selectedScopeKey, setSelectedScopeKey] = useState<string>(() =>
+    resolveInitialDryRunScopeKey(sortedScopes, defaultScopeKey),
+  );
   const [triggerMode, setTriggerMode] = useState<ExtensionDryRunTriggerMode>(initialMode);
   const [selectedActivityId, setSelectedActivityId] = useState("");
   const [eventId, setEventId] = useState("");
-  const [sampleText, setSampleText] = useState(() => resolveDefaultText(extension, initialMode));
-  const [scheduleId, setScheduleId] = useState(
-    () => extension.manifest?.schedules?.[0]?.id || "default",
-  );
+  const [sampleText, setSampleText] = useState(() => resolveDefaultDryRunText(extension, initialMode));
+  const [scheduleId, setScheduleId] = useState(() => extension.manifest?.schedules?.[0]?.id || "default");
   const [buttonId, setButtonId] = useState("action_1");
   const [mockSessionText, setMockSessionText] = useState(initialMockSessionText);
+  const [sequenceSteps, setSequenceSteps] = useState<DryRunSequenceStep[]>(() => [...initialSteps]);
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<WorldExtensionDryRunResult | null>(initialResult);
   const [errorText, setErrorText] = useState<string | null>(null);
 
+  const selectedScope = useMemo(
+    () => sortedScopes.find((s) => s.scopeKey === selectedScopeKey),
+    [sortedScopes, selectedScopeKey],
+  );
   const recentCandidates = useMemo(
     () => recentActivity.filter((e) => e.kind !== "transport").slice(0, 15),
     [recentActivity],
@@ -279,7 +235,7 @@ export function ExtensionDryRunTab({
     setTriggerMode(next);
     setSelectedActivityId("");
     setEventId("");
-    setSampleText(resolveDefaultText(extension, next));
+    setSampleText(resolveDefaultDryRunText(extension, next));
   };
 
   const handleSelectActivity = (id: string) => {
@@ -299,15 +255,18 @@ export function ExtensionDryRunTab({
       const payload = buildDryRunPayload({
         extension,
         defaultScopeKey,
+        selectedScopeKey,
+        selectedScope,
+        hasRealScopes: sortedScopes.length > 0,
         eventId,
         triggerMode,
         sampleText,
         scheduleId,
         buttonId,
         mockSessionText,
+        sequenceSteps,
       });
-      const res = await dryRunWorldExtension(extension.name, payload);
-      setResult(res);
+      setResult(await dryRunWorldExtension(extension.name, payload));
     } catch (err) {
       const msg = extractExactExtensionError(err, "模拟试跑失败，请检查扩展源码后重试。");
       setErrorText(msg);
@@ -318,12 +277,16 @@ export function ExtensionDryRunTab({
   }, [
     extension,
     defaultScopeKey,
+    selectedScopeKey,
+    selectedScope,
+    sortedScopes.length,
     eventId,
     triggerMode,
     sampleText,
     scheduleId,
     buttonId,
     mockSessionText,
+    sequenceSteps,
   ]);
 
   const runRef = useRef(handleRun);
@@ -339,6 +302,8 @@ export function ExtensionDryRunTab({
   return (
     <div data-testid={`extension-dry-run-${extension.name}`} className="space-y-4">
       <DryRunTriggerControls
+        sortedScopes={sortedScopes}
+        selectedScopeKey={selectedScopeKey}
         triggerMode={triggerMode}
         recentCandidates={recentCandidates}
         selectedActivityId={selectedActivityId}
@@ -347,6 +312,7 @@ export function ExtensionDryRunTab({
         sampleText={sampleText}
         mockSessionText={mockSessionText}
         running={running}
+        onScopeKeyChange={setSelectedScopeKey}
         onTriggerModeChange={handleTriggerModeChange}
         onSelectActivity={handleSelectActivity}
         onScheduleIdChange={setScheduleId}
@@ -355,8 +321,19 @@ export function ExtensionDryRunTab({
         onMockSessionTextChange={setMockSessionText}
       />
 
+      <DryRunStepsEditor
+        steps={sequenceSteps}
+        defaultCommandText={resolveDefaultDryRunText(extension, "command")}
+        disabled={running}
+        onChange={setSequenceSteps}
+      />
+
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <span className="text-xs text-fg-muted">无副作用试跑，不会真实向群聊发送消息</span>
+        <span className="text-xs text-fg-muted">
+          {sequenceSteps.length > 0
+            ? `将连续试跑 ${sequenceSteps.length} 步并共享临时状态，无副作用`
+            : "无副作用试跑，不会真实向群聊发送消息"}
+        </span>
         <Button variant="primary" size="sm" disabled={running} onClick={() => void handleRun()}>
           {running ? "试跑中…" : "运行试跑"}
         </Button>

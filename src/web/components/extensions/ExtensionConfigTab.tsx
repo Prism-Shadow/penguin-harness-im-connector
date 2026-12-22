@@ -38,6 +38,7 @@ import {
   type ExtensionConfigDraft,
 } from "./extension-config-helpers";
 import { extractExactExtensionError } from "./extension-helpers";
+import { ExtensionScopePolicySection } from "./ExtensionScopePolicySection";
 
 export interface ExtensionConfigTabProps {
   extension: WorldExtensionRecord;
@@ -45,6 +46,7 @@ export interface ExtensionConfigTabProps {
   bindings?: readonly WorldBindingRecord[];
   defaultScopeKey?: string;
   initialConfig?: WorldExtensionConfigResponse | null;
+  onRefresh?: () => Promise<void>;
   onSaved?: () => Promise<void>;
 }
 
@@ -73,7 +75,7 @@ function ConfigFieldControl({
   if (field.type === "select") {
     const options = field.options ?? [];
     return (
-      <div className="min-w-[10rem]">
+      <div style={{ minWidth: 160 }}>
         <Select
           aria-label={label}
           size="sm"
@@ -107,7 +109,7 @@ function ConfigFieldControl({
   }
   if (field.type === "string_list") {
     return (
-      <div className="w-full min-w-[10rem]">
+      <div className="w-full" style={{ minWidth: 160 }}>
         <Textarea
           aria-label={label}
           rows={2}
@@ -224,9 +226,11 @@ export function ExtensionConfigTab({
   bindings = [],
   defaultScopeKey,
   initialConfig = null,
+  onRefresh,
   onSaved,
 }: ExtensionConfigTabProps) {
-  const st = useExtensionConfigState({ extension, initialConfig, onSaved });
+  const handleRefreshed = onRefresh ?? onSaved;
+  const st = useExtensionConfigState({ extension, initialConfig, onSaved: handleRefreshed });
   const scopeOptions = useMemo(() => {
     const base = buildScopeSelectOptions(bindings, scopes);
     const seen = new Set(base.map((opt) => opt.value));
@@ -245,40 +249,46 @@ export function ExtensionConfigTab({
 
   return (
     <div data-testid={`extension-config-${extension.name}`} className="space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-2">
-        <div className="min-w-[10rem] flex-1">
-          <Select
-            label="配置作用范围"
-            aria-label="配置作用范围"
-            size="sm"
-            value={st.selectedScope}
-            disabled={disabled}
-            onChange={(e) => st.setSelectedScope(e.target.value)}
-          >
-            <option value="*">全局默认 (*)</option>
-            {scopeOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </Select>
-        </div>
-        {st.persistedScopes.length > 0 && (
-          <span className="pb-1 text-xs text-fg-muted">
-            已配置 {st.persistedScopes.length} 个范围
-          </span>
-        )}
-      </div>
+      <ExtensionScopePolicySection
+        extension={extension}
+        scopes={scopes}
+        onRefresh={handleRefreshed}
+      />
 
       {st.errorText && <Notice tone="danger">{st.errorText}</Notice>}
 
       {!st.loading && st.schema.length === 0 ? (
         <EmptyState
           title="此扩展暂无可配置项"
-          description="在扩展 manifest.configSchema 中声明配置字段后，可在此按群可视化编辑参数。"
+          description="上方已支持按群启用/排除；在 manifest.configSchema 中声明参数后，可在此按群编辑扩展配置。"
         />
       ) : (
         <>
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <div className="flex-1" style={{ minWidth: 160 }}>
+              <Select
+                label="配置作用范围"
+                aria-label="配置作用范围"
+                size="sm"
+                value={st.selectedScope}
+                disabled={disabled}
+                onChange={(e) => st.setSelectedScope(e.target.value)}
+              >
+                <option value="*">全局默认 (*)</option>
+                {scopeOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            {st.persistedScopes.length > 0 && (
+              <span className="pb-1 text-xs text-fg-muted">
+                已配置 {st.persistedScopes.length} 个范围
+              </span>
+            )}
+          </div>
+
           <SettingsGroup title="扩展参数">
             {st.schema.map((field) => (
               <PrefRow

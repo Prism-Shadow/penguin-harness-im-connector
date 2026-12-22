@@ -339,6 +339,7 @@ const mocks = vi.hoisted(() => {
             scopeKey: "telegram/bot42/group/-10088/topic/7",
             action: "reply",
             durationMs: 12,
+            sessionRuns: 2,
             ok: true,
             timestamp: "2026-12-22T05:10:00Z",
             logs: ["[digest] loaded 18 messages", "[digest] rendered report.html"],
@@ -356,6 +357,13 @@ const mocks = vi.hoisted(() => {
             error: "TypeError: Cannot read properties of undefined",
           },
         ],
+        stats: {
+          totalRuns: 18,
+          totalSessionRuns: 6,
+          errorRuns: 2,
+          avgDurationMs: 24,
+          lastRunAt: "2026-12-22T05:15:00Z",
+        },
       };
     }
     if (/^\/api\/world\/extensions\/[^/]+\/dry-run$/.test(reqPath)) {
@@ -3038,5 +3046,280 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       .readFileSync(path.join(WEB_ROOT, "components/extensions/ExtensionLogsSection.tsx"), "utf8")
       .split(/\r?\n/).length;
     expect(logsLines).toBeLessThanOrEqual(180);
+  });
+
+  it("C21: upgrades Workbench with per-scope policy toggle, real-scope multi-step dry-run, and persistent logs + AI stats", async () => {
+    const overview = makeSampleOverview();
+    const boundScope = overview.scopes[0]!;
+    const discoveredScope: WorldScopeNode = {
+      ...boundScope,
+      scopeKey: "feishu/bot_fs/group/oc_test_99",
+      botId: "bot_fs",
+      platform: "feishu",
+      platformLabel: "飞书",
+      chatKind: "group",
+      chatLabel: "飞书测试群",
+      topicLabel: undefined,
+      discovered: true,
+      boundSessionIds: [],
+      bindingNames: [],
+    };
+    const allScopes: WorldScopeNode[] = [discoveredScope, boundScope];
+
+    // 1. API client wrappers: patchWorldExtension(scopePolicy), fetchWorldExtensionLogs(limit=50, stats), dryRunWorldExtension(mockAttachment/scopeKey/steps)
+    const api = await importWeb<Record<string, (...args: unknown[]) => Promise<unknown>>>("../src/web/api.ts");
+    mocks.apiFetchCalls.length = 0;
+
+    await api.patchWorldExtension!("group-checkin", {
+      scopePolicy: { mode: "only", scopes: [boundScope.scopeKey] },
+    });
+    const logsRes = (await api.fetchWorldExtensionLogs!("group-checkin")) as {
+      logs: Array<{ id: string; sessionRuns?: number }>;
+      stats?: { totalRuns: number; totalSessionRuns: number; errorRuns: number; avgDurationMs: number };
+    };
+    expect(logsRes.logs).toHaveLength(2);
+    expect(logsRes.stats).toMatchObject({ totalRuns: 18, totalSessionRuns: 6, errorRuns: 2, avgDurationMs: 24 });
+
+    await api.dryRunWorldExtension!("group-checkin", {
+      scopeKey: discoveredScope.scopeKey,
+      platform: "feishu",
+      chatKind: "group",
+      mockAttachment: { fileName: "notes.txt", mimeType: "text/plain", content: "hello" },
+      steps: [{ kind: "message", text: "/梳理 72" }],
+    });
+
+    const patchCall = mocks.apiFetchCalls.find(
+      (c) => c.path === "/api/world/extensions/group-checkin" && c.options?.method === "PATCH",
+    );
+    expect(patchCall?.options?.body).toEqual({
+      scopePolicy: { mode: "only", scopes: [boundScope.scopeKey] },
+    });
+    const logsCall = mocks.apiFetchCalls.find((c) => c.path === "/api/world/extensions/group-checkin/logs");
+    expect(logsCall?.options?.query).toEqual({ limit: 50 });
+    const dryCall = mocks.apiFetchCalls.find((c) => c.path === "/api/world/extensions/group-checkin/dry-run");
+    expect(dryCall?.options?.body).toMatchObject({
+      scopeKey: discoveredScope.scopeKey,
+      mockAttachment: { fileName: "notes.txt", mimeType: "text/plain", content: "hello" },
+      steps: [{ kind: "message", text: "/梳理 72" }],
+    });
+
+    // 2. ExtensionScopePolicySection inside ExtensionConfigTab (even without configSchema) + PATCH scopePolicy
+    const noSchemaExt = {
+      name: "group-checkin",
+      title: "每日签到",
+      description: "群签到",
+      filePath: "/tmp/world-extensions/group-checkin.mjs",
+      scopeKey: "*",
+      scopePolicy: { mode: "only" as const, scopes: [boundScope.scopeKey] },
+      enabled: true,
+      mode: "standard" as const,
+      status: "active" as const,
+      consecutiveFailures: 0,
+      activeRevision: 1,
+      manifest: {
+        name: "group-checkin",
+        title: "每日签到",
+        version: "1.0.0",
+        description: "群签到",
+        hooks: ["onCommand" as const],
+        commands: [{ name: "签到", description: "每日签到", permission: "anyone" as const }],
+      },
+      createdAt: "2026-12-22T01:00:00Z",
+      updatedAt: "2026-12-22T02:00:00Z",
+    };
+
+    const { ExtensionConfigTab } = await importWeb<{
+      ExtensionConfigTab: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionConfigTab.tsx");
+    const onRefresh = vi.fn(async () => undefined);
+    mocks.renderedButtons.length = 0;
+    const noSchemaConfigHtml = renderToStaticMarkup(
+      h(ExtensionConfigTab as never, {
+        extension: noSchemaExt,
+        scopes: allScopes,
+        bindings: overview.bindings,
+        initialConfig: {
+          name: "group-checkin",
+          scopeKey: "*",
+          schema: [],
+          effective: {},
+          persisted: {},
+          scopes: [],
+        },
+        onRefresh,
+      }),
+    );
+    expect(noSchemaConfigHtml).toContain("生效群聊范围");
+    expect(noSchemaConfigHtml).toContain("全部群聊");
+    expect(noSchemaConfigHtml).toContain("仅指定群");
+    expect(noSchemaConfigHtml).toContain("排除指定群");
+    expect(noSchemaConfigHtml).toContain("已选 1 个");
+    expect(noSchemaConfigHtml).toContain("核心研发群");
+    expect(noSchemaConfigHtml).toContain("飞书测试群");
+    expect(noSchemaConfigHtml).toContain('data-platform-icon="feishu"');
+    expect(noSchemaConfigHtml).toContain("保存范围");
+    expect(noSchemaConfigHtml).toContain("此扩展暂无可配置项");
+
+    const savePolicyBtn = mocks.renderedButtons.find((b) => b.label === "保存范围");
+    expect(savePolicyBtn).toBeDefined();
+    mocks.apiFetchCalls.length = 0;
+    savePolicyBtn!.onClick?.();
+    await vi.waitFor(() => {
+      expect(mocks.apiFetch).toHaveBeenCalledWith(
+        "/api/world/extensions/group-checkin",
+        expect.objectContaining({
+          method: "PATCH",
+          body: { scopePolicy: { mode: "only", scopes: [boundScope.scopeKey] } },
+        }),
+      );
+      expect(onRefresh).toHaveBeenCalled();
+    });
+
+    // ExtensionRowActions allows opening 配置 tab even when configSchema is empty
+    const { ExtensionRowActions } = await importWeb<{
+      ExtensionRowActions: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionRowActions.tsx");
+    const rowMenuHtml = renderToStaticMarkup(
+      h(ExtensionRowActions as never, {
+        extension: noSchemaExt,
+        disabled: false,
+        defaultMenuOpen: true,
+        onOpenWorkbench: vi.fn(),
+        onReload: vi.fn(),
+        onToggleEnabled: vi.fn(),
+        onRequestDelete: vi.fn(),
+      }),
+    );
+    expect(rowMenuHtml).toContain("配置");
+
+    // 3. ExtensionDryRunTab: real scopeKey selector (bound first, then discovered, + 默认模拟空间) + multi-step sequence builder
+    const { ExtensionDryRunTab } = await importWeb<{
+      ExtensionDryRunTab: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionDryRunTab.tsx");
+    mocks.renderedButtons.length = 0;
+    const dryRunRealScopeHtml = renderToStaticMarkup(
+      h(ExtensionDryRunTab as never, {
+        extension: noSchemaExt,
+        scopes: allScopes,
+        defaultScopeKey: discoveredScope.scopeKey,
+        initialSteps: [
+          { id: "s1", kind: "message", text: "/梳理 72", buttonId: "", mockSessionText: '{"summary":"ok"}' },
+          { id: "s2", kind: "interaction", text: "", buttonId: "confirm_digest", mockSessionText: "" },
+        ],
+      }),
+    );
+    expect(dryRunRealScopeHtml).toContain("核心研发群");
+    expect(dryRunRealScopeHtml).toContain("飞书测试群 (已发现)");
+    expect(dryRunRealScopeHtml).toContain("默认模拟空间");
+    expect(dryRunRealScopeHtml.indexOf("核心研发群")).toBeLessThan(
+      dryRunRealScopeHtml.indexOf("飞书测试群 (已发现)"),
+    );
+    expect(dryRunRealScopeHtml).toContain("多步连续试跑（共享临时状态）");
+    expect(dryRunRealScopeHtml).toContain("已编排 2 步");
+    expect(dryRunRealScopeHtml).toContain("步骤 1");
+    expect(dryRunRealScopeHtml).toContain("步骤 2");
+
+    const runMultiBtn = mocks.renderedButtons.find((b) => b.label === "运行试跑");
+    expect(runMultiBtn).toBeDefined();
+    mocks.apiFetchCalls.length = 0;
+    runMultiBtn!.onClick?.();
+    await vi.waitFor(() => {
+      const hit = mocks.apiFetchCalls.find((c) => c.path === "/api/world/extensions/group-checkin/dry-run");
+      expect(hit?.options?.body).toMatchObject({
+        scopeKey: discoveredScope.scopeKey,
+        platform: "feishu",
+        chatKind: "group",
+        steps: [
+          expect.objectContaining({
+            scopeKey: discoveredScope.scopeKey,
+            platform: "feishu",
+            chatKind: "group",
+            kind: "message",
+            text: "/梳理 72",
+            mockSessionText: '{"summary":"ok"}',
+          }),
+          expect.objectContaining({
+            scopeKey: discoveredScope.scopeKey,
+            platform: "feishu",
+            chatKind: "group",
+            kind: "interaction",
+            subType: "button",
+            buttonId: "confirm_digest",
+          }),
+        ],
+      });
+    });
+
+    // 4. ExtensionLogsSection: persistent logs + AI stats bar + per-row AI ×N tag
+    const { ExtensionLogsSection } = await importWeb<{
+      ExtensionLogsSection: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionLogsSection.tsx");
+    mocks.renderedButtons.length = 0;
+    const logsStatsHtml = renderToStaticMarkup(
+      h(ExtensionLogsSection as never, {
+        extensionName: "group-digest-pro",
+        initialLogs: [
+          {
+            id: "l1",
+            extName: "group-digest-pro",
+            hook: "onCommand",
+            scopeKey: boundScope.scopeKey,
+            action: "reply",
+            durationMs: 18,
+            sessionRuns: 2,
+            ok: true,
+            timestamp: "2026-12-22T06:00:00Z",
+            detail: "响应 /梳理 72",
+          },
+        ],
+        initialStats: {
+          totalRuns: 18,
+          totalSessionRuns: 6,
+          errorRuns: 2,
+          avgDurationMs: 24,
+        },
+      }),
+    );
+    expect(logsStatsHtml).toContain("总触发 18 · 隔离 AI 6 次 · 平均 24ms");
+    expect(logsStatsHtml).toContain("失败 2");
+    expect(logsStatsHtml).toContain('data-tone="danger"');
+    expect(logsStatsHtml).toContain("AI ×2");
+
+    const logsNoErrHtml = renderToStaticMarkup(
+      h(ExtensionLogsSection as never, {
+        extensionName: "group-digest-pro",
+        initialLogs: [],
+        initialStats: { totalRuns: 5, totalSessionRuns: 1, errorRuns: 0, avgDurationMs: 11 },
+      }),
+    );
+    expect(logsNoErrHtml).toContain("总触发 5 · 隔离 AI 1 次 · 平均 11ms");
+    expect(logsNoErrHtml).not.toContain("失败 0");
+
+    // 5. Hard size & Tailwind hygiene verification across EVERY file in src/web/**
+    const allWebFiles: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) allWebFiles.push(full);
+      }
+    };
+    walk(WEB_ROOT);
+    const arbitraryMaxWRe = /max-w-\[\d+px\]/;
+    for (const file of allWebFiles) {
+      const content = fs.readFileSync(file, "utf8");
+      const lines = content.split(/\r?\n/).length;
+      const rel = path.relative(WEB_ROOT, file);
+      expect(lines, `${rel} (${lines} lines) must be <= 450`).toBeLessThanOrEqual(450);
+      expect(arbitraryMaxWRe.test(content), `${rel} must not contain arbitrary max-w-[...px]`).toBe(false);
+    }
+    const policyLines = fs
+      .readFileSync(path.join(WEB_ROOT, "components/extensions/ExtensionScopePolicySection.tsx"), "utf8")
+      .split(/\r?\n/).length;
+    expect(policyLines).toBeLessThanOrEqual(200);
+    const stepsEditorLines = fs
+      .readFileSync(path.join(WEB_ROOT, "components/extensions/DryRunStepsEditor.tsx"), "utf8")
+      .split(/\r?\n/).length;
+    expect(stepsEditorLines).toBeLessThanOrEqual(150);
   });
 });

@@ -128,6 +128,13 @@ function RegisteredCommandsSection({
   );
 }
 
+function formatExtensionScopeSummary(ext: WorldExtensionRecord): string {
+  if (ext.scopePolicy?.mode === "only") return `仅 ${ext.scopePolicy.scopes.length} 群`;
+  if (ext.scopePolicy?.mode === "except") return `排除 ${ext.scopePolicy.scopes.length} 群`;
+  if (ext.scopePolicy?.mode === "all") return "全部群聊";
+  return ext.scopeKey || "*";
+}
+
 function ExtensionsTable({
   extensions,
   disabled,
@@ -177,9 +184,9 @@ function ExtensionsTable({
                 <span
                   className="block truncate font-mono text-fg-subtle"
                   style={{ maxWidth: 140 }}
-                  title={ext.scopeKey || "*"}
+                  title={formatExtensionScopeSummary(ext)}
                 >
-                  {ext.scopeKey || "*"}
+                  {formatExtensionScopeSummary(ext)}
                 </span>
               </TableCell>
               <TableCell nowrap>
@@ -387,6 +394,8 @@ export function ExtensionsSection({
         open={Boolean(st.activeExtension)}
         extension={st.activeExtension}
         initialTab={st.workbenchTab}
+        scopes={scopes}
+        bindings={bindings}
         defaultScopeKey={defaultScopeKey}
         overview={overview}
         onRefresh={onRefresh}
