@@ -18,7 +18,7 @@ import { claimFirstOwner, getAuthStatus, listPendingOwnerClaims, OneTimeAuthToke
 import { manageScopeBinding, splitScopeToIndependentSession } from "./binding-manager.js";
 import { buildAccountSettingsPort, buildApprovalsPort, buildAuthVaultHost, buildAutoSessionPort, buildDeliveryPort, buildImCommandsPort, buildLifecycleHost, buildProactiveOpsPort, buildQuestionsPort, buildTransportStatusPort, buildTurnDispatcherPort, buildWorkersHost, type ControllerPortsSource } from "./controller-ports.js";
 import { WorldExtensionManager } from "./extension-manager.js";
-import { buildExtensionWriteApprovalCreateInput, type WorldRequestExtensionWriteApprovalInput } from "./extension-pipeline.js";
+import { buildExtWriteApprovalInput, type WorldRequestExtensionWriteApprovalInput } from "./extension-pipeline.js";
 import { captureScriptSnapshotForRule, dispatchCircuitBreakerAlert, FilterCircuitBreakerTracker, FilterSourceError, readFilterSource, rollbackFilterRevision, syncFilterRulesFromDir, testFilterRule, writeFilterSource, type FilterCircuitBreakerTripEvent, type SyncFilterRulesFromDirOptions, type TestFilterRuleInput, type WorldFilterDirSyncResult, type WorldFilterRollbackResult, type WriteFilterSourceResult } from "./filter-revisions.js";
 import { compilePersistedInboundRule, compilePersistedOutboundRule, evaluateOutboundFilterChain, PERSISTED_FILTER_PREFIX, validatePersistedFilterInput, type CompiledPersistedInboundRule, type CompiledPersistedOutboundRule, type DeferredScopeBuffer, type WorldOutboundFilterFn } from "./hook-filters.js";
 import { relaySession } from "./im-commands.js";
@@ -624,7 +624,7 @@ export class WorldLiveController {
   listExtensions(filter?: { enabled?: boolean; scopeKey?: string }): WorldExtensionRecord[] { return this.extensionManager.listExtensions(filter); }
   listRegisteredCommands(scopeKey?: string): WorldRegisteredCommandInfo[] { return this.extensionManager.listCommands(scopeKey); }
   requestExtensionWriteApproval(input: WorldRequestExtensionWriteApprovalInput): WorldApprovalRequestResult {
-    const approval = this.deps.worldState.createApproval(buildExtensionWriteApprovalCreateInput(input));
+    const approval = this.deps.worldState.createApproval(buildExtWriteApprovalInput(input));
     this.recordActivity({ kind: "approval", status: "warning", ...(approval.sourceScopeKey ? { scopeKey: approval.sourceScopeKey } : {}), ...(approval.sessionId ? { sessionId: approval.sessionId } : {}), summary: `已发起扩展写入审批：${approval.title}`, detail: approval.summary });
     void maybeAutoDispatchApprovalCard(buildApprovalsPort(this.portsSource), approval);
     return { approval };

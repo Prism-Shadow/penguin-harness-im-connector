@@ -265,6 +265,15 @@ export const KNOWN_VALUE_OPTIONS = new Set<string>([
   "--account",
   "--json-sample",
   "--offline-catchup",
+  "--template",
+  "--mode",
+  "--prefix",
+  "--description",
+  "--sub-type",
+  "--outbound-text",
+  "--schedule",
+  "--rev",
+  "--revision",
 ]);
 
 export interface ExtractedServerFlags {

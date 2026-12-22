@@ -554,7 +554,8 @@ export function isWorldApprovalKind(v: unknown): v is WorldApprovalKind {
     v === "cross_group_share" ||
     v === "group_reopen" ||
     v === "file_send" ||
-    v === "github_pr_merge"
+    v === "github_pr_merge" ||
+    v === "extension_write"
   );
 }
 

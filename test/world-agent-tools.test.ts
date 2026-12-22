@@ -864,6 +864,7 @@ describe("Host Tools Seam (packages/core) + World Agent Tools", () => {
       "world_ask_user",
       "world_relay_session",
       "world_stop_turn",
+      "world_extension",
     ]);
 
     // Permissions match exact read/write governance
@@ -885,6 +886,7 @@ describe("Host Tools Seam (packages/core) + World Agent Tools", () => {
     expect(env.toolPermission("world_ask_user")).toBe("rw");
     expect(env.toolPermission("world_relay_session")).toBe("rw");
     expect(env.toolPermission("world_stop_turn")).toBe("rw");
+    expect(env.toolPermission("world_extension")).toBe("rw");
     expect(env.toolPermission("nonexistent_tool")).toBeUndefined();
 
     // Unregistering removes all tools immediately
@@ -2782,6 +2784,7 @@ describe("Host Tools Seam (packages/core) + World Agent Tools", () => {
       "world_ask_user",
       "world_relay_session",
       "world_stop_turn",
+      "world_extension",
     ]);
 
     const write = createWriteWorldAgentTools(deps, ctx);
@@ -2890,9 +2893,9 @@ describe("Host Tools Seam (packages/core) + World Agent Tools", () => {
       },
     });
 
-    // 1. Canonical 18 World tools preserved
+    // 1. Canonical 19 World tools preserved (18 + world_extension)
     const worldTools = (await env.listTools()).filter((t) => t.name.startsWith("world_"));
-    expect(worldTools).toHaveLength(18);
+    expect(worldTools).toHaveLength(19);
 
     // 2. world_filter set v1 -> test -> set v2 -> revisions -> rollback -> verify v1 restored
     const setV1 = await runTool(env, "world_filter", {

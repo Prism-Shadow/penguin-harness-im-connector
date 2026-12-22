@@ -10,7 +10,7 @@ import {
   getScopePromptExamples,
   getSetupGuides,
 } from "../../capabilities/index.js";
-import { collapseReconnectActivities } from "../../engine/index.js";
+import { collapseReconnectActivities, WorldCommandRegistry } from "../../engine/index.js";
 import {
   normalizeWorldControllers,
   normalizeWorldGroupJoinPolicy,
@@ -581,6 +581,22 @@ export function buildOverview(
       ? deps.controller.listPendingOwnerClaims()
       : computeFallbackPendingOwnerClaims(deps.worldState),
     filters: deps.controller ? deps.controller.listPersistedFilters() : deps.worldState.listHookFilters(),
+    extensions:
+      typeof deps.controller?.listExtensions === "function"
+        ? deps.controller.listExtensions()
+        : typeof deps.worldState.listExtensions === "function"
+          ? deps.worldState.listExtensions()
+          : [],
+    commands:
+      typeof deps.controller?.listRegisteredCommands === "function"
+        ? deps.controller.listRegisteredCommands()
+        : (() => {
+            const reg = new WorldCommandRegistry();
+            if (typeof deps.worldState.listExtensions === "function") {
+              reg.syncFromExtensions(deps.worldState.listExtensions());
+            }
+            return reg.listCommands();
+          })(),
     workers: deps.controller ? deps.controller.listWorkerRuns() : deps.worldState.listWorkerRuns(),
     questions: deps.controller ? deps.controller.listQuestions() : deps.worldState.listQuestions(),
   };

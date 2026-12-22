@@ -29,7 +29,7 @@ export const worldEn: WorldText = {
         "Tip: run `penguin world --help` to view all subcommands offline.",
       ].join("\n"),
     unsupportedServerSubcommand: (cmd) =>
-      `Unsupported subcommand "${cmd}" (supported: status, ls, history, cursor, auth, filter, guide, recipes, handover, workers, stop, relay, ask, sessions, binding, hook, explain, call, controllers, security, approvals).`,
+      `Unsupported subcommand "${cmd}" (supported: status, ls, history, cursor, auth, filter, ext, guide, recipes, handover, workers, stop, relay, ask, sessions, binding, hook, explain, call, controllers, security, approvals).`,
   },
 };
 
@@ -46,6 +46,6 @@ export const worldZh: WorldText = {
         "提示：运行 `penguin world --help` 可离线查看全部子命令用法。",
       ].join("\n"),
     unsupportedServerSubcommand: (cmd) =>
-      `不支持子命令「${cmd}」（支持：status、ls、history、cursor、auth、filter、guide、recipes、handover、workers、stop、relay、ask、sessions、binding、hook、explain、call、controllers、security、approvals）。`,
+      `不支持子命令「${cmd}」（支持：status、ls、history、cursor、auth、filter、ext、guide、recipes、handover、workers、stop、relay、ask、sessions、binding、hook、explain、call、controllers、security、approvals）。`,
   },
 };

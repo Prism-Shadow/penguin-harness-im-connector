@@ -234,6 +234,58 @@ function scopeSpecificity(scopeKey: string): number {
  * Unified command registry combining Layer 0 reserved built-in control commands
  * with hot-reloaded extension commands.
  */
+function collectSafeAliases(
+  normalizedName: string,
+  rawAliases: unknown,
+): string[] {
+  if (!Array.isArray(rawAliases)) return [];
+  const aliases: string[] = [];
+  const seen = new Set<string>([normalizedName]);
+  for (const rawAlias of rawAliases) {
+    if (typeof rawAlias !== "string") continue;
+    const normAlias = normalizeCommandVerb(rawAlias);
+    if (!normAlias || seen.has(normAlias) || SYSTEM_RESERVED_COMMANDS.has(normAlias)) {
+      continue;
+    }
+    seen.add(normAlias);
+    aliases.push(normAlias);
+  }
+  return aliases;
+}
+
+function buildExtensionCommandEntries(ext: WorldExtensionRecord): WorldRegisteredCommandInfo[] {
+  if (!ext.enabled || ext.status === "tripped" || ext.status === "disabled") return [];
+  const cmds = ext.manifest?.commands;
+  if (!Array.isArray(cmds) || cmds.length === 0) return [];
+  const extScope = ext.scopeKey?.trim() || "*";
+  const out: WorldRegisteredCommandInfo[] = [];
+  for (const cmd of cmds) {
+    if (!cmd || typeof cmd.name !== "string") continue;
+    const normalizedName = normalizeCommandVerb(cmd.name);
+    if (!normalizedName || SYSTEM_RESERVED_COMMANDS.has(normalizedName)) continue;
+    const displayVerb = cmd.name.trim().replace(/^\/+/, "");
+    const usage =
+      typeof cmd.usage === "string" && cmd.usage.trim() !== ""
+        ? cmd.usage.trim()
+        : `/${displayVerb}`;
+    const description =
+      typeof cmd.description === "string" && cmd.description.trim() !== ""
+        ? cmd.description.trim()
+        : ext.description || ext.title || ext.name;
+    out.push({
+      name: normalizedName,
+      aliases: collectSafeAliases(normalizedName, cmd.aliases),
+      usage,
+      description,
+      permission: normalizePermission(cmd.permission),
+      source: "extension",
+      extensionName: ext.name,
+      scopeKey: extScope,
+    });
+  }
+  return out;
+}
+
 export class WorldCommandRegistry {
   private readonly builtins: readonly WorldRegisteredCommandInfo[] = BUILTIN_COMMANDS;
   private extensionCommands: WorldRegisteredCommandInfo[] = [];
@@ -241,59 +293,9 @@ export class WorldCommandRegistry {
   /** Rebuilds active extension command registrations while blocking reserved verb collisions. */
   syncFromExtensions(extensions: readonly WorldExtensionRecord[]): void {
     const next: WorldRegisteredCommandInfo[] = [];
-
     for (const ext of extensions) {
-      if (!ext.enabled || ext.status === "tripped" || ext.status === "disabled") {
-        continue;
-      }
-      const cmds = ext.manifest?.commands;
-      if (!Array.isArray(cmds) || cmds.length === 0) continue;
-
-      const extScope = ext.scopeKey?.trim() || "*";
-      for (const cmd of cmds) {
-        if (!cmd || typeof cmd.name !== "string") continue;
-        const normalizedName = normalizeCommandVerb(cmd.name);
-        if (!normalizedName || SYSTEM_RESERVED_COMMANDS.has(normalizedName)) {
-          continue;
-        }
-
-        const aliases: string[] = [];
-        const seenAlias = new Set<string>([normalizedName]);
-        if (Array.isArray(cmd.aliases)) {
-          for (const rawAlias of cmd.aliases) {
-            if (typeof rawAlias !== "string") continue;
-            const normAlias = normalizeCommandVerb(rawAlias);
-            if (!normAlias || seenAlias.has(normAlias) || SYSTEM_RESERVED_COMMANDS.has(normAlias)) {
-              continue;
-            }
-            seenAlias.add(normAlias);
-            aliases.push(normAlias);
-          }
-        }
-
-        const displayVerb = cmd.name.trim().replace(/^\/+/, "");
-        const usage =
-          typeof cmd.usage === "string" && cmd.usage.trim() !== ""
-            ? cmd.usage.trim()
-            : `/${displayVerb}`;
-        const description =
-          typeof cmd.description === "string" && cmd.description.trim() !== ""
-            ? cmd.description.trim()
-            : ext.description || ext.title || ext.name;
-
-        next.push({
-          name: normalizedName,
-          aliases,
-          usage,
-          description,
-          permission: normalizePermission(cmd.permission),
-          source: "extension",
-          extensionName: ext.name,
-          scopeKey: extScope,
-        });
-      }
+      next.push(...buildExtensionCommandEntries(ext));
     }
-
     this.extensionCommands = next;
   }
 

@@ -675,6 +675,37 @@ function recordInboundSpeaker(
   }
 }
 
+async function tryHandleNonMessageInbound(
+  host: ControllerLifecycleHost,
+  req: WorldIngestRequest,
+  nowMs: number,
+): Promise<WorldIngestResult | null> {
+  const nonMsg = normalizeNonMessageFrame(
+    req.platform,
+    req.botId ?? "default",
+    req.frame,
+    new Date(nowMs).toISOString(),
+  );
+  if (!nonMsg) return null;
+  if (!host.extensionManager) {
+    return {
+      outcome: "ignored",
+      reason: "non_message_event_unhandled",
+      scopeKey: req.scopeKey ?? nonMsg.scopeKey,
+      eventId: nonMsg.eventId,
+    };
+  }
+  const targetScope = req.scopeKey ?? nonMsg.scopeKey;
+  const nonMsgEvent = targetScope === nonMsg.scopeKey ? nonMsg : { ...nonMsg, scopeKey: targetScope };
+  if (host.isDuplicateEvent(nonMsgEvent.scopeKey, nonMsgEvent.eventId)) {
+    return { outcome: "duplicate", scopeKey: nonMsgEvent.scopeKey, eventId: nonMsgEvent.eventId };
+  }
+  host.rememberEvent(nonMsgEvent.scopeKey, nonMsgEvent.eventId);
+  host.bumpInbound(nowMs);
+  const matched = host.worldState.listBindings().filter((b) => b.enabled && b.scopeKey === nonMsgEvent.scopeKey);
+  return await runNonMessageExtensionEvent(host, { event: nonMsgEvent, bindings: matched, nowMs });
+}
+
 /** Runs the full passive inbound pipeline (fast callbacks -> normalize -> dedupe -> bindings -> filters -> dispatch). */
 export async function runInboundIngest(
   host: ControllerLifecycleHost,
@@ -684,25 +715,11 @@ export async function runInboundIngest(
   const fastCallbackRes = await tryHandleFastPathCallbacks(host, req, nowMs);
   if (fastCallbackRes) return fastCallbackRes;
 
+  const nonMsgRes = await tryHandleNonMessageInbound(host, req, nowMs);
+  if (nonMsgRes) return nonMsgRes;
+
   const normalized = normalizeInboundFrame(host, req, nowMs);
   if (!normalized) {
-    const nonMsg = normalizeNonMessageFrame(
-      req.platform,
-      req.botId ?? "default",
-      req.frame,
-      new Date(nowMs).toISOString(),
-    );
-    if (nonMsg && host.extensionManager) {
-      const targetScope = req.scopeKey ?? nonMsg.scopeKey;
-      const nonMsgEvent = targetScope === nonMsg.scopeKey ? nonMsg : { ...nonMsg, scopeKey: targetScope };
-      if (host.isDuplicateEvent(nonMsgEvent.scopeKey, nonMsgEvent.eventId)) {
-        return { outcome: "duplicate", scopeKey: nonMsgEvent.scopeKey, eventId: nonMsgEvent.eventId };
-      }
-      host.rememberEvent(nonMsgEvent.scopeKey, nonMsgEvent.eventId);
-      host.bumpInbound(nowMs);
-      const matched = host.worldState.listBindings().filter((b) => b.enabled && b.scopeKey === nonMsgEvent.scopeKey);
-      return await runNonMessageExtensionEvent(host, { event: nonMsgEvent, bindings: matched, nowMs });
-    }
     return {
       outcome: "ignored",
       reason: "non_user_or_empty_frame",

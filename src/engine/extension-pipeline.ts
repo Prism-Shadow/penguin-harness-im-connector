@@ -221,6 +221,60 @@ export interface ExtensionPreGateOutcome {
   handoffPrompt?: string;
 }
 
+async function deliverPreGateReplyOutcome(
+  host: ExtensionPipelinePort,
+  args: {
+    scopeKey: string;
+    normalized: NormalizedFrame;
+    primary?: WorldBindingRecord;
+    nowMs: number;
+    text: string;
+    markdown?: boolean;
+    replyToOrigin?: boolean;
+    reason?: string;
+    extName?: string;
+    commandName?: string;
+    permissionDenied?: boolean;
+  },
+): Promise<ExtensionPreGateOutcome> {
+  const { scopeKey, normalized, primary, nowMs } = args;
+  const deliveryBinding = primary ?? buildSyntheticExtensionBinding(scopeKey, normalized, nowMs);
+  const receipt = await host.deliverOutbound({
+    binding: deliveryBinding,
+    chatId: normalized.chatId,
+    threadId: normalized.threadId,
+    ...(args.replyToOrigin !== false ? { replyToMessageId: normalized.eventId } : {}),
+    text: args.text,
+    markdown: args.markdown ?? deliveryBinding.markdown,
+    activitySummary: args.commandName
+      ? `扩展「${args.extName ?? "extension"}」零 Token 响应 /${args.commandName}`
+      : `扩展「${args.extName ?? "extension"}」零 Token 自动回复`,
+  });
+  host.recordActivity({
+    kind: "extension",
+    status: args.permissionDenied ? "warning" : "ok",
+    platform: normalized.platform,
+    scopeKey,
+    chatLabel: deliveryBinding.chatLabel,
+    ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+    summary: args.commandName
+      ? `扩展「${args.extName ?? "extension"}」已处理 /${args.commandName}（零 Token）`
+      : `扩展「${args.extName ?? "extension"}」已直接回复消息（零 Token）`,
+    ...(safeActivityPreview(args.text) ? { detail: safeActivityPreview(args.text) } : {}),
+  });
+  return {
+    effectiveNormalized: normalized,
+    earlyResult: {
+      outcome: args.permissionDenied ? "denied" : "observed",
+      reason: args.permissionDenied ? (args.reason ?? "extension_command_denied") : "extension_reply",
+      scopeKey,
+      eventId: normalized.eventId,
+      ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+      receipts: [receipt],
+    },
+  };
+}
+
 /**
  * Runs Stage 1-2 extension Pre-Gate (waitNextMessage -> extension command -> onEvent)
  * BEFORE `discover_only` and `mention` gates. Zero-Token on `reply` / `drop`!
@@ -252,7 +306,6 @@ export async function runExtensionPreGate(
 
   const dispatch = await manager.dispatchPreGateEvent(worldEvent);
 
-  // Built-in `/help` on unbound scopes can be served directly; bound scopes let `im-slash-cmds` handle all builtins.
   if (dispatch.isBuiltinCommand) {
     if (bindings.length === 0 && /^\/help(?:@[A-Za-z0-9_.-]+)?(?:\s|$)/i.test(normalized.text.trim())) {
       const synthetic = buildSyntheticExtensionBinding(scopeKey, normalized, nowMs, "help");
@@ -267,13 +320,7 @@ export async function runExtensionPreGate(
       });
       return {
         effectiveNormalized: normalized,
-        earlyResult: {
-          outcome: "observed",
-          reason: "im_help_command",
-          scopeKey,
-          eventId: normalized.eventId,
-          receipts: [receipt],
-        },
+        earlyResult: { outcome: "observed", reason: "im_help_command", scopeKey, eventId: normalized.eventId, receipts: [receipt] },
       };
     }
     return { effectiveNormalized: normalized };
@@ -291,12 +338,7 @@ export async function runExtensionPreGate(
     });
     return {
       effectiveNormalized: normalized,
-      earlyResult: {
-        outcome: "observed",
-        reason: "extension_waiter_consumed",
-        scopeKey,
-        eventId: normalized.eventId,
-      },
+      earlyResult: { outcome: "observed", reason: "extension_waiter_consumed", scopeKey, eventId: normalized.eventId },
     };
   }
 
@@ -306,41 +348,19 @@ export async function runExtensionPreGate(
 
   const decision = dispatch.decision;
   if (decision.action === "reply") {
-    const deliveryBinding = primary ?? buildSyntheticExtensionBinding(scopeKey, normalized, nowMs);
-    const receipt = await host.deliverOutbound({
-      binding: deliveryBinding,
-      chatId: normalized.chatId,
-      threadId: normalized.threadId,
-      ...(decision.replyToOrigin !== false ? { replyToMessageId: normalized.eventId } : {}),
-      text: decision.text,
-      markdown: decision.markdown ?? deliveryBinding.markdown,
-      activitySummary: dispatch.commandName
-        ? `扩展「${dispatch.extName ?? "extension"}」零 Token 响应 /${dispatch.commandName}`
-        : `扩展「${dispatch.extName ?? "extension"}」零 Token 自动回复`,
-    });
-    host.recordActivity({
-      kind: "extension",
-      status: dispatch.permissionDenied ? "warning" : "ok",
-      platform: normalized.platform,
+    return await deliverPreGateReplyOutcome(host, {
       scopeKey,
-      chatLabel: deliveryBinding.chatLabel,
-      ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
-      summary: dispatch.commandName
-        ? `扩展「${dispatch.extName ?? "extension"}」已处理 /${dispatch.commandName}（零 Token）`
-        : `扩展「${dispatch.extName ?? "extension"}」已直接回复消息（零 Token）`,
-      ...(safeActivityPreview(decision.text) ? { detail: safeActivityPreview(decision.text) } : {}),
+      normalized,
+      ...(primary ? { primary } : {}),
+      nowMs,
+      text: decision.text,
+      ...(decision.markdown !== undefined ? { markdown: decision.markdown } : {}),
+      ...(decision.replyToOrigin !== undefined ? { replyToOrigin: decision.replyToOrigin } : {}),
+      ...(decision.reason ? { reason: decision.reason } : {}),
+      ...(dispatch.extName ? { extName: dispatch.extName } : {}),
+      ...(dispatch.commandName ? { commandName: dispatch.commandName } : {}),
+      ...(dispatch.permissionDenied ? { permissionDenied: true } : {}),
     });
-    return {
-      effectiveNormalized: normalized,
-      earlyResult: {
-        outcome: dispatch.permissionDenied ? "denied" : "observed",
-        reason: dispatch.permissionDenied ? (decision.reason ?? "extension_command_denied") : "extension_reply",
-        scopeKey,
-        eventId: normalized.eventId,
-        ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
-        receipts: [receipt],
-      },
-    };
   }
 
   if (decision.action === "drop") {
@@ -355,12 +375,7 @@ export async function runExtensionPreGate(
     });
     return {
       effectiveNormalized: normalized,
-      earlyResult: {
-        outcome: "ignored",
-        reason: decision.reason ?? "extension_drop",
-        scopeKey,
-        eventId: normalized.eventId,
-      },
+      earlyResult: { outcome: "ignored", reason: decision.reason ?? "extension_drop", scopeKey, eventId: normalized.eventId },
     };
   }
 
@@ -382,9 +397,7 @@ export async function runExtensionPreGate(
   }
 
   if (decision.action === "modify") {
-    return {
-      effectiveNormalized: { ...normalized, text: decision.textOverride },
-    };
+    return { effectiveNormalized: { ...normalized, text: decision.textOverride } };
   }
 
   return { effectiveNormalized: normalized };
@@ -488,7 +501,7 @@ export async function runExtensionBeforeAgent(
 }
 
 /** Creates an `extension_write` approval record for human-in-the-loop extension code writes. */
-export function buildExtensionWriteApprovalCreateInput(
+export function buildExtWriteApprovalInput(
   input: WorldRequestExtensionWriteApprovalInput,
 ): {
   kind: "extension_write";

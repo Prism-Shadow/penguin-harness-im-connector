@@ -28,6 +28,7 @@
  *   independently of Session Bindings and passive hook scripts.
  */
 import type { BuiltinTool, HostToolContext } from "@prismshadow/penguin-core";
+import { buildExtensionTool } from "./tool-defs-extensions.js";
 import { createReadWorldAgentTools } from "./tool-defs-read.js";
 import { createWriteWorldAgentTools } from "./tool-defs-write.js";
 import type { WorldAgentToolsDeps } from "./tool-guard.js";
@@ -35,6 +36,7 @@ import type { WorldAgentToolsDeps } from "./tool-guard.js";
 export {
   ALWAYS_DANGEROUS_UNTRUSTED_TOOLS,
   createWorldHostToolGuard,
+  READ_ONLY_EXTENSION_ACTIONS,
   READ_ONLY_WORLD_ACTIONS,
   READ_ONLY_WORLD_TOOLS,
   SAFE_READONLY_WORLD_TOOLS,
@@ -55,7 +57,7 @@ export {
 } from "./tool-guard.js";
 
 /**
- * Creates the 18 controlled World Agent tools bound to the current Session's `HostToolContext`,
+ * Creates the 19 controlled World Agent tools bound to the current Session's `HostToolContext`,
  * preserving exact canonical tool order and 100% backwards-compatible public API.
  */
 export function createWorldAgentTools(
@@ -64,6 +66,7 @@ export function createWorldAgentTools(
 ): BuiltinTool[] {
   const read = createReadWorldAgentTools(deps, ctx);
   const write = createWriteWorldAgentTools(deps, ctx);
+  const extensionTool = buildExtensionTool(deps, ctx);
 
   return [
     read.listScopesTool,
@@ -84,5 +87,6 @@ export function createWorldAgentTools(
     write.askUserTool,
     write.relaySessionTool,
     write.stopTurnTool,
+    extensionTool,
   ];
 }

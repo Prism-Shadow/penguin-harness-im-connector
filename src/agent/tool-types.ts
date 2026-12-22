@@ -14,6 +14,8 @@ import type {
   WorldFilterDirSyncResult,
   WorldFilterRollbackResult,
 } from "../engine/filter-revisions.js";
+import type { WorldExtensionManager } from "../engine/extension-manager.js";
+import type { WorldRequestExtensionWriteApprovalInput } from "../engine/extension-pipeline.js";
 import type {
   WorldAccountRecord,
   WorldApprovalRecord,
@@ -25,6 +27,7 @@ import type {
   WorldEmitMode,
   WorldExplainRequest,
   WorldExplainResponse,
+  WorldExtensionRecord,
   WorldFilterRevisionRecord,
   WorldFilterTestResult,
   WorldHookFilterDirection,
@@ -43,6 +46,7 @@ import type {
   WorldQuestionOption,
   WorldQuestionRecord,
   WorldQuestionStatus,
+  WorldRegisteredCommandInfo,
   WorldRelaySessionResult,
   WorldRuntimeStatus,
   WorldScopeCapabilityItem,
@@ -376,6 +380,12 @@ export interface WorldAgentToolsController extends WorldControllerRound18Methods
   getWorkerRun?(
     sessionId: string,
   ): WorldWorkerRunRecord | null | Promise<WorldWorkerRunRecord | null>;
+  getExtensionManager?(): WorldExtensionManager;
+  listExtensions?(filter?: { enabled?: boolean; scopeKey?: string }): WorldExtensionRecord[];
+  listRegisteredCommands?(scopeKey?: string): WorldRegisteredCommandInfo[];
+  requestExtensionWriteApproval?(
+    input: WorldRequestExtensionWriteApprovalInput,
+  ): { approval: WorldApprovalRecord };
 }
 
 export interface WorldAgentToolsDeps {

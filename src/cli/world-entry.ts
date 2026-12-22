@@ -32,6 +32,7 @@ import { runApprovalsSubcommand } from "./approvals-cmds.js";
 import { runAuthSubcommand } from "./auth-cmds.js";
 import { runBindingSubcommand } from "./binding-cmds.js";
 import { runCallSubcommand } from "./call-cmds.js";
+import { runExtSubcommand } from "./ext-cmds.js";
 import { runFilterSubcommand } from "./filter-cmds.js";
 import {
   runCursorSubcommand,
@@ -239,6 +240,7 @@ export function formatServerHelp(): string {
     "  filter revisions <name> [--limit <n>] [--json]   查看过滤脚本本地 SQLite 版本快照",
     "  filter rollback <name> <rev> [--json]            原子回滚过滤脚本至指定历史版本",
     "  filter sync <dir> [--scope <scopeKey>] [--direction inbound|outbound] [--disabled] [--json]  校验并同步本地目录 *.mjs 脚本",
+    "  ext ls|templates|create|read|save|test|reload|revisions|rollback|toggle|mode|delete|commands|kv  管理零依赖 ESM World 扩展插件与指令表",
     "  explain [--preset <p>] [--scope <scopeKey>]      无副作用预演消息路由与可用动作",
     "          [--text <text>] [--mention] [--json]",
     "",
@@ -327,6 +329,10 @@ async function runWorldServerCommand(
     case "filter":
     case "filters":
       return await runFilterSubcommand(rest, config, io);
+    case "ext":
+    case "extension":
+    case "extensions":
+      return await runExtSubcommand(rest, config, io);
     case "guide":
     case "recipes":
       return await runGuideSubcommand(rest, config, io);

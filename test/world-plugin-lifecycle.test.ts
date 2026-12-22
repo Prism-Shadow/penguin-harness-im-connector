@@ -286,7 +286,7 @@ describe("WorldPlugin & WorldPluginModule Lifecycle (Boot, Legacy Migration, Reg
     expect(sha256File(legacyWebDbPath)).toBe(legacyHashBefore);
     expect(logs.some((l) => l.includes("migrated") && l.includes("legacy web.db"))).toBe(true);
 
-    // 2. All 18 World Agent Tools registered into the shared globalThis Symbol registry
+    // 2. All 19 World Agent Tools registered into the shared globalThis Symbol registry
     const hostTools = resolveRegisteredHostTools({
       projectId: "proj-1",
       agentId: "agent-legacy",
@@ -294,10 +294,11 @@ describe("WorldPlugin & WorldPluginModule Lifecycle (Boot, Legacy Migration, Reg
       workspaceDir: tmpRoot,
     });
     const worldToolNames = [...hostTools.keys()].filter((name) => name.startsWith("world_"));
-    expect(worldToolNames).toHaveLength(18);
+    expect(worldToolNames).toHaveLength(19);
     expect(worldToolNames).toContain("world_list_scopes");
     expect(worldToolNames).toContain("world_send_message");
     expect(worldToolNames).toContain("world_filter");
+    expect(worldToolNames).toContain("world_extension");
     expect(worldToolNames).toContain("world_ask_user");
 
     // 3. HostToolGuard registered into the shared globalThis Symbol registry & operational

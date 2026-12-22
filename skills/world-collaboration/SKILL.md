@@ -158,3 +158,90 @@ Combine a lightweight `per_account` Router with isolated Worktree Workers for co
    - `turnProgressMode` supports `reaction` (`👀 -> ✅`), `live_edit` (in-place status message/card with a Stop button on Telegram/Discord/Feishu, plus automatic delete/recall via `feishu.message.delete` on outbound drop or `NO_REPLY`), or `off`.
    - **Feishu Native Enhancements**: supports `live_edit` interactive progress cards + `⏹ 停止` fast-path + auto-recall (`feishu.message.delete`), group member name lookup (`feishu.chat.members`), parent `quotedMessage` context, root topic title (`topicLabel`), rich-text (`post`) multi-image staging, `merge_forward` expansion, and `open_id` (`ou_*`) proactive owner DM fallback for approval cards.
    - Use `world_guide(topic=...)` at runtime to retrieve concise CLI/tool recipes for `onboarding`, `multi_group`, `group_timing`, `router_worker`, or `cli_atoms`.
+
+
+---
+
+## 7. 编写 World 扩展插件（`world_extension`）
+
+Use `world_extension` to create, test, hot-reload, rollback, and manage **zero-dependency ESM `.mjs` extensions** running in World's persistent isolated ExtensionHost worker. Extensions handle slash commands (`/签到`), keyword auto-replies, non-message notices (`member_join`), cron/interval schedules, and outbound redaction with **0 LLM Tokens** on direct replies.
+
+### Standard Zero-Dep ESM Module Format
+
+Every extension lives under `<dataRoot>/world-extensions/<name>.mjs` and exports a single default object:
+
+```js
+export default {
+  name: "my-checkin",
+  title: "每日签到积分",
+  version: "1.0.0",
+  description: "零 Token 处理 /签到 并记录个人累计积分",
+  hooks: ["onCommand", "onEvent", "onSchedule", "onBeforeSend"], // optional; auto-inferred from exported methods
+  commands: [
+    {
+      name: "签到",
+      aliases: ["checkin", "qd"],
+      usage: "/签到",
+      description: "每日签到领取 +10 积分",
+      permission: "anyone", // "anyone" | "trusted_owner" | "private_only"
+    },
+  ],
+  schedules: [
+    { id: "hourly-digest", intervalMs: 3600000, description: "每小时汇总" }, // or cron: "0 9 * * *"
+  ],
+
+  // 1) Slash command handler: `cmd` carries `{ name, rawVerb, rawArgs, args, senderId, senderLabel, scopeKey, platform, chatKind, chatId, text, event }`
+  async onCommand(cmd, ctx, event) {
+    const userId = cmd.senderId || "anonymous";
+    const score = Number((await ctx.kv.get("score:" + userId)) || 0) + 10;
+    await ctx.kv.set("score:" + userId, score);
+    return ctx.reply(`✅ ${cmd.senderLabel || userId} 签到成功！当前积分：${score}`);
+  },
+
+  // 2) Pre-gate message / notice / reaction handler (`event.kind`: message | notice | reaction | interaction | schedule)
+  async onEvent(event, ctx) {
+    if (event.kind === "notice" && event.subType === "member_join") {
+      return { action: "reply", text: `🎉 欢迎 ${event.senderLabel || "新朋友"} 入群！` };
+    }
+    return { action: "next" };
+  },
+
+  // 3) Scheduled job handler (`sch`: `{ id, scheduleId, scopeKey, triggeredAt }`)
+  async onSchedule(sch, ctx) {
+    if (!sch.scopeKey || sch.scopeKey === "*") return { action: "next" };
+    const hist = await ctx.readHistory(sch.scopeKey, { limit: 10 });
+    ctx.log("digest count:", hist.messages?.length ?? 0);
+    return { action: "next" };
+  },
+
+  // 4) Outbound fail-closed hook (`payload`: `{ scopeKey, platform, sessionId, bindingName, source, text, markdown, origin }`)
+  async onBeforeSend(payload, ctx) {
+    if (payload.text.includes("INTERNAL_DRAFT")) return { action: "drop", reason: "draft_blocked" };
+    return { action: "next" };
+  },
+};
+```
+
+### Available `ctx` Runtime APIs
+
+- `ctx.reply(text, opts?)`: Returns `{ action: "reply", text, markdown?, replyToOrigin?, reason? }` for immediate **0-Token** response.
+- `ctx.kv.get(key, scopeKey?)` / `ctx.kv.set(key, value, scopeKey?)` / `ctx.kv.del(key, scopeKey?)` / `ctx.kv.list(prefix?, scopeKey?)`: Extension-isolated SQLite KV store (ephemeral in `dry_run`, never mutates live data).
+- `ctx.readHistory(scopeKey, { limit })`: Reads retained local scope history.
+- `ctx.waitNextMessage({ timeoutMs, scopeKey?, senderId? })`: Suspends the current multi-step extension flow until the user's next message arrives without blocking other users.
+- `ctx.handoffToAgent(prompt, opts?)`: Escalates from 0-Token code into the AI Agent with a prepared prompt (`{ action: "handoff", prompt }`).
+- `ctx.send(scopeKey, text, opts?)`: Proactively sends a message to a target scope (logged without sending in `dry_run`).
+- `ctx.fetch(url, init?)`: Outbound HTTP fetch (blocked with `EXTENSION_RESTRICTED_NETWORK` when `mode: "restricted"`).
+- `ctx.log(...args)`: Writes structured logs captured in `dry_run` output and runtime diagnostics.
+
+### Golden Rules & Workflow
+
+1. **Zero External Dependencies**: NEVER import npm packages (`axios`, `lodash`, etc.). Use ONLY pure JavaScript or Node built-ins (`node:crypto`, `node:url`, etc.).
+2. **Never Override Reserved System Commands**: `/stop`, `/status`, `/sessions`, `/relay`, `/confirm`, and `/help` are strictly reserved by the runtime and cannot be shadowed by extensions.
+3. **0-Token Fast Path**: Return `{ action: "reply", text }` or call `ctx.reply(text)` whenever deterministic code can answer immediately; return `{ action: "next" }` to fall through untouched.
+4. **Always Verify via `dry_run`**: After `world_extension(action="save", ...)` or `action="scaffold"`, ALWAYS inspect or run `world_extension(action="dry_run", name=..., text=...)` to confirm `ok: true` and expected `decision` BEFORE replying to the user.
+5. **Security & Approval Guard**:
+   - `local_desktop`: `save` / `scaffold` immediately runs `node --check`, hot-reloads, and auto-dry-runs.
+   - External IM chat (`trusted_controller`): `save` / `scaffold` / `delete` syntax-checks + dry-runs in isolation and creates a local `extension_write` approval (`status: "approval_required"`) for human confirmation in「待处理中心」.
+   - `untrusted_member`: strictly limited to read-only actions (`list`, `templates`, `read`, `commands`, `kv`, `dry_run`).
+   - Built-in templates (`world_extension(action="templates")`): `point-checkin`, `keyword-reply`, `member-welcome`, `scheduled-digest`.
+   - CLI parity: `penguin world ext ls|templates|create|read|save|test|reload|revisions|rollback|toggle|mode|delete|commands|kv`.

@@ -234,6 +234,7 @@ export class WorldPluginModule {
       messagingHistory,
       runner: this.buildRunnerPort(),
       channels: this.buildChannelsPort(),
+      dataRoot: this.paths.root,
       credentialStorePath,
       mediaStagingDir,
       sessions: {

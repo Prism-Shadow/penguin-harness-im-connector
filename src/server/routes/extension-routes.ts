@@ -1,0 +1,458 @@
+/**
+ * World Extension Runtime & Unified Command Registry HTTP routes (C5):
+ * - `GET /extensions`, `POST /extensions`
+ * - `GET/PUT /extensions/:name/source`
+ * - `PATCH /extensions/:name`, `DELETE /extensions/:name`
+ * - `POST /extensions/:name/reload`
+ * - `GET /extensions/:name/revisions`, `POST /extensions/:name/rollback`
+ * - `POST /extensions/:name/dry-run`
+ * - `GET /extensions/:name/kv`
+ * - `GET /commands`
+ *
+ * Strict DAG: imports ONLY `./shared.js` and lower layers (`../../shared/`, `../../engine/`).
+ */
+import type { Context, Hono } from "hono";
+import { HttpError, type AppEnv } from "@prismshadow/penguin-server/plugin";
+import {
+  listExtensionTemplates,
+  WorldCommandRegistry,
+  WorldControllerError,
+  type WorldExtensionManager,
+} from "../../engine/index.js";
+import type {
+  WorldChatKind,
+  WorldEventKind,
+  WorldEventSubType,
+  WorldExtensionDryRunInput,
+  WorldExtensionMode,
+  WorldExtensionRevisionSource,
+  WorldPlatform,
+  WorldSenderTrustTier,
+} from "../../shared/vocabulary.js";
+import {
+  badRequest,
+  isWorldPlatform,
+  optionalBoolean,
+  optionalString,
+  readJson,
+  readOptionalJson,
+  requireString,
+  safeDecodeParam,
+  type WorldRouteDeps,
+} from "./shared.js";
+
+const VALID_EVENT_KINDS = new Set<WorldEventKind>([
+  "message",
+  "notice",
+  "reaction",
+  "interaction",
+  "schedule",
+]);
+
+const VALID_EVENT_SUBTYPES = new Set<WorldEventSubType>([
+  "text",
+  "member_join",
+  "member_leave",
+  "message_recall",
+  "reaction_add",
+  "reaction_remove",
+  "cron",
+  "interval",
+  "button",
+  "slash",
+]);
+
+const VALID_REVISION_SOURCES = new Set<WorldExtensionRevisionSource>([
+  "local",
+  "ai",
+  "rollback",
+  "template",
+]);
+
+const VALID_TRUST_TIERS = new Set<WorldSenderTrustTier>([
+  "local_desktop",
+  "trusted_controller",
+  "untrusted_member",
+]);
+
+function requireExtensionManager(deps: WorldRouteDeps): WorldExtensionManager {
+  if (!deps.controller) {
+    throw new HttpError(
+      503,
+      "world_controller_unavailable",
+      "World 实时控制器未就绪，无法执行扩展插件操作。",
+    );
+  }
+  return deps.controller.getExtensionManager();
+}
+
+function rethrowExtensionError(err: unknown): never {
+  if (err instanceof HttpError) throw err;
+  if (err instanceof WorldControllerError) {
+    throw new HttpError(err.statusCode, err.code, err.message);
+  }
+  if (err instanceof Error && err.message.includes("未知扩展模板")) {
+    throw new HttpError(400, "invalid_extension_template", err.message);
+  }
+  throw err;
+}
+
+function parseOptionalMode(raw: unknown): WorldExtensionMode | undefined {
+  if (raw === undefined) return undefined;
+  if (raw !== "standard" && raw !== "restricted") {
+    throw badRequest('mode 必须为 "standard" 或 "restricted"。');
+  }
+  return raw;
+}
+
+function parseOptionalSource(raw: unknown): WorldExtensionRevisionSource | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || !VALID_REVISION_SOURCES.has(raw as WorldExtensionRevisionSource)) {
+    throw badRequest('source 必须为 "local"、"ai"、"rollback" 或 "template"。');
+  }
+  return raw as WorldExtensionRevisionSource;
+}
+
+function parsePositiveIntQuery(raw: string | undefined, label: string, maxVal: number): number | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 1) {
+    throw badRequest(`${label} 必须为正整数。`);
+  }
+  return Math.min(maxVal, parsed);
+}
+
+function parseDryRunBody(body: Record<string, unknown>): WorldExtensionDryRunInput {
+  const out: WorldExtensionDryRunInput = {};
+  const kind = optionalString(body, "kind", { maxLen: 40 })?.trim();
+  if (kind !== undefined) {
+    if (!VALID_EVENT_KINDS.has(kind as WorldEventKind)) {
+      throw badRequest('kind 必须为 "message"、"notice"、"reaction"、"interaction" 或 "schedule"。');
+    }
+    out.kind = kind as WorldEventKind;
+  }
+  const subType = optionalString(body, "subType", { maxLen: 40 })?.trim();
+  if (subType !== undefined) {
+    if (!VALID_EVENT_SUBTYPES.has(subType as WorldEventSubType)) {
+      throw badRequest("subType 取值无效。");
+    }
+    out.subType = subType as WorldEventSubType;
+  }
+  const scopeKey = optionalString(body, "scopeKey", { maxLen: 240 })?.trim();
+  if (scopeKey) out.scopeKey = scopeKey;
+  const platform = optionalString(body, "platform", { maxLen: 40 })?.trim();
+  if (platform !== undefined) {
+    if (!isWorldPlatform(platform)) {
+      throw badRequest("platform 必须为 qq、feishu、telegram、discord、wechat 或 github 之一。");
+    }
+    out.platform = platform as WorldPlatform;
+  }
+  const chatKind = optionalString(body, "chatKind", { maxLen: 20 })?.trim();
+  if (chatKind !== undefined) {
+    if (chatKind !== "group" && chatKind !== "private") {
+      throw badRequest('chatKind 必须为 "group" 或 "private"。');
+    }
+    out.chatKind = chatKind as WorldChatKind;
+  }
+  const senderId = optionalString(body, "senderId", { maxLen: 160 })?.trim();
+  if (senderId) out.senderId = senderId;
+  const senderLabel = optionalString(body, "senderLabel", { maxLen: 160 })?.trim();
+  if (senderLabel) out.senderLabel = senderLabel;
+  const tier = optionalString(body, "senderTrustTier", { maxLen: 40 })?.trim();
+  if (tier !== undefined) {
+    if (!VALID_TRUST_TIERS.has(tier as WorldSenderTrustTier)) {
+      throw badRequest('senderTrustTier 必须为 "local_desktop"、"trusted_controller" 或 "untrusted_member"。');
+    }
+    out.senderTrustTier = tier as WorldSenderTrustTier;
+  }
+  const mentioned = optionalBoolean(body, "mentioned");
+  if (mentioned !== undefined) out.mentioned = mentioned;
+  if (body.text !== undefined) {
+    if (typeof body.text !== "string") throw badRequest("text 必须为字符串。");
+    out.text = body.text;
+  }
+  const scheduleId = optionalString(body, "scheduleId", { maxLen: 120 })?.trim();
+  if (scheduleId) out.scheduleId = scheduleId;
+  if (body.outboundText !== undefined) {
+    if (typeof body.outboundText !== "string") throw badRequest("outboundText 必须为字符串。");
+    out.outboundText = body.outboundText;
+  }
+  const eventId = optionalString(body, "eventId", { maxLen: 160 })?.trim();
+  if (eventId) out.eventId = eventId;
+  return out;
+}
+
+function listFallbackCommands(deps: WorldRouteDeps, scopeKey?: string) {
+  const reg = new WorldCommandRegistry();
+  reg.syncFromExtensions(deps.worldState.listExtensions());
+  return reg.listCommands(scopeKey);
+}
+
+async function handleCreateExtension(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const body = await readJson(c);
+  const name = requireString(body, "name", { minLen: 1, maxLen: 120 }).trim();
+  if (!name) throw badRequest("name 不能为空。");
+  const templateId = optionalString(body, "templateId", { maxLen: 80 })?.trim() || undefined;
+  const rawSource = body.sourceCode !== undefined ? body.sourceCode : body.content;
+  if (rawSource !== undefined && typeof rawSource !== "string") {
+    throw badRequest("sourceCode 必须为字符串。");
+  }
+  const scopeKey = optionalString(body, "scopeKey", { maxLen: 240 })?.trim() || undefined;
+  const title = optionalString(body, "title", { maxLen: 160 })?.trim() || undefined;
+  const description = optionalString(body, "description", { maxLen: 500 });
+  const mode = parseOptionalMode(body.mode);
+  const enabled = optionalBoolean(body, "enabled");
+  const note = optionalString(body, "note", { maxLen: 200 })?.trim() || undefined;
+  const source = parseOptionalSource(body.source);
+
+  const extMgr = requireExtensionManager(deps);
+  try {
+    if (templateId && (rawSource === undefined || rawSource.trim() === "")) {
+      const res = await extMgr.scaffoldExtension({
+        name,
+        templateId,
+        ...(scopeKey ? { scopeKey } : {}),
+        ...(title ? { title } : {}),
+        ...(description !== undefined ? { description } : {}),
+        ...(mode ? { mode } : {}),
+        ...(enabled !== undefined ? { enabled } : {}),
+        ...(note ? { note } : {}),
+      });
+      return c.json({ extension: res.extension, revision: res.revision, template: res.template }, 201);
+    }
+    if (typeof rawSource !== "string" || !rawSource.trim()) {
+      throw badRequest("请提供非空 sourceCode，或指定 templateId 从内置模板创建。");
+    }
+    const res = await extMgr.saveExtensionSource({
+      name,
+      sourceCode: rawSource,
+      ...(scopeKey ? { scopeKey } : {}),
+      ...(title ? { title } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(mode ? { mode } : {}),
+      ...(enabled !== undefined ? { enabled } : {}),
+      ...(note ? { note } : {}),
+      ...(source ? { source } : {}),
+    });
+    return c.json({ extension: res.extension, revision: res.revision }, 201);
+  } catch (err) {
+    rethrowExtensionError(err);
+  }
+}
+
+async function handlePutExtensionSource(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+  if (!name) throw badRequest("name 不能为空。");
+  const body = await readJson(c);
+  const rawContent = body.content !== undefined ? body.content : body.sourceCode;
+  if (typeof rawContent !== "string") {
+    throw badRequest("content 必须为字符串。");
+  }
+  const note = optionalString(body, "note", { maxLen: 200 })?.trim() || undefined;
+  const scopeKey = optionalString(body, "scopeKey", { maxLen: 240 })?.trim() || undefined;
+  const mode = parseOptionalMode(body.mode);
+  const enabled = optionalBoolean(body, "enabled");
+  const title = optionalString(body, "title", { maxLen: 160 })?.trim() || undefined;
+  const description = optionalString(body, "description", { maxLen: 500 });
+
+  const extMgr = requireExtensionManager(deps);
+  try {
+    const { extension, revision } = await extMgr.saveExtensionSource({
+      name,
+      sourceCode: rawContent,
+      ...(note ? { note } : {}),
+      ...(scopeKey ? { scopeKey } : {}),
+      ...(mode ? { mode } : {}),
+      ...(enabled !== undefined ? { enabled } : {}),
+      ...(title ? { title } : {}),
+      ...(description !== undefined ? { description } : {}),
+      source: "local",
+    });
+    const source = {
+      name: extension.name,
+      filePath: extension.filePath,
+      content: rawContent,
+      sha256: revision.contentSha256,
+      activeRevision: extension.activeRevision,
+      updatedAt: extension.updatedAt,
+    };
+    return c.json({ extension, revision, source }, 200);
+  } catch (err) {
+    rethrowExtensionError(err);
+  }
+}
+
+async function handlePatchExtension(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+  if (!name) throw badRequest("name 不能为空。");
+  const body = await readJson(c);
+  const enabled = optionalBoolean(body, "enabled");
+  const mode = parseOptionalMode(body.mode);
+  const scopeKey = optionalString(body, "scopeKey", { maxLen: 240 })?.trim();
+  if (enabled === undefined && mode === undefined && scopeKey === undefined) {
+    throw badRequest("请至少提供 enabled、mode 或 scopeKey 之一。");
+  }
+
+  const extMgr = requireExtensionManager(deps);
+  try {
+    let ext = extMgr.findExtension(name);
+    if (!ext) {
+      throw new HttpError(404, "extension_not_found", `未找到名为「${name}」的扩展插件。`);
+    }
+    if (scopeKey !== undefined) {
+      const normalizedScope = scopeKey || "*";
+      ext = deps.worldState.patchExtension(ext.name, { scopeKey: normalizedScope }) ?? ext;
+      const all = deps.worldState.listExtensions();
+      extMgr.getCommandRegistry().syncFromExtensions(all);
+      extMgr.getHost().syncSchedules(all);
+    }
+    if (mode !== undefined) {
+      ext = extMgr.setExtensionMode(ext.name, mode);
+    }
+    if (enabled !== undefined) {
+      ext = await extMgr.toggleExtension(ext.name, enabled);
+    }
+    return c.json({ extension: ext }, 200);
+  } catch (err) {
+    rethrowExtensionError(err);
+  }
+}
+
+/** Registers `/extensions/*` and `/commands` endpoints on the World Hono sub-app. */
+export function registerExtensionRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
+  app.get("/extensions", (c) => {
+    const scopeKey = c.req.query("scopeKey")?.trim() || undefined;
+    const rawEnabled = c.req.query("enabled")?.trim();
+    const enabled = rawEnabled === "true" ? true : rawEnabled === "false" ? false : undefined;
+    const filter = {
+      ...(scopeKey ? { scopeKey } : {}),
+      ...(enabled !== undefined ? { enabled } : {}),
+    };
+    const extensions = deps.controller
+      ? deps.controller.listExtensions(filter)
+      : deps.worldState.listExtensions(filter);
+    const commands = deps.controller
+      ? deps.controller.listRegisteredCommands(scopeKey)
+      : listFallbackCommands(deps, scopeKey);
+    const templates = deps.controller
+      ? deps.controller.getExtensionManager().listTemplates()
+      : listExtensionTemplates();
+    return c.json({ extensions, commands, templates }, 200);
+  });
+
+  app.post("/extensions", (c) => handleCreateExtension(c, deps));
+
+  app.get("/extensions/:name/source", (c) => {
+    const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+    if (!name) throw badRequest("name 不能为空。");
+    const extMgr = requireExtensionManager(deps);
+    try {
+      const { extension, sourceCode, sha256 } = extMgr.readExtensionSource(name);
+      return c.json(
+        {
+          name: extension.name,
+          filePath: extension.filePath,
+          content: sourceCode,
+          sha256,
+          activeRevision: extension.activeRevision,
+          updatedAt: extension.updatedAt,
+        },
+        200,
+      );
+    } catch (err) {
+      rethrowExtensionError(err);
+    }
+  });
+
+  app.put("/extensions/:name/source", (c) => handlePutExtensionSource(c, deps));
+  app.patch("/extensions/:name", (c) => handlePatchExtension(c, deps));
+
+  app.delete("/extensions/:name", async (c) => {
+    const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+    if (!name) throw badRequest("name 不能为空。");
+    const extMgr = requireExtensionManager(deps);
+    try {
+      const deleted = await extMgr.deleteExtension(name);
+      return c.json({ ok: true, deleted }, 200);
+    } catch (err) {
+      rethrowExtensionError(err);
+    }
+  });
+
+  app.post("/extensions/:name/reload", async (c) => {
+    const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+    if (!name) throw badRequest("name 不能为空。");
+    const extMgr = requireExtensionManager(deps);
+    try {
+      const extension = await extMgr.reloadExtension(name);
+      return c.json({ ok: true, extension }, 200);
+    } catch (err) {
+      rethrowExtensionError(err);
+    }
+  });
+
+  app.get("/extensions/:name/revisions", (c) => {
+    const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+    if (!name) throw badRequest("name 不能为空。");
+    const limit = parsePositiveIntQuery(c.req.query("limit"), "limit", 200);
+    const revisions = deps.controller
+      ? deps.controller.getExtensionManager().listRevisions(name, limit)
+      : deps.worldState.listExtensionRevisions(name, limit);
+    return c.json({ revisions }, 200);
+  });
+
+  app.post("/extensions/:name/rollback", async (c) => {
+    const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+    if (!name) throw badRequest("name 不能为空。");
+    const body = await readJson(c);
+    const rawRev = body.revision;
+    if (typeof rawRev !== "number" || !Number.isInteger(rawRev) || rawRev < 1) {
+      throw badRequest("revision 必须为正整数。");
+    }
+    const extMgr = requireExtensionManager(deps);
+    try {
+      const { extension, revision } = await extMgr.rollbackExtension(name, rawRev);
+      return c.json({ extension, revision }, 200);
+    } catch (err) {
+      rethrowExtensionError(err);
+    }
+  });
+
+  app.post("/extensions/:name/dry-run", async (c) => {
+    const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+    if (!name) throw badRequest("name 不能为空。");
+    const input = parseDryRunBody(await readOptionalJson(c));
+    const extMgr = requireExtensionManager(deps);
+    try {
+      const result = await extMgr.dryRunExtension(name, input);
+      return c.json(result, 200);
+    } catch (err) {
+      rethrowExtensionError(err);
+    }
+  });
+
+  app.get("/extensions/:name/kv", (c) => {
+    const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+    if (!name) throw badRequest("name 不能为空。");
+    const scopeKey = c.req.query("scopeKey")?.trim() || undefined;
+    const prefix = c.req.query("prefix")?.trim() || undefined;
+    const limit = parsePositiveIntQuery(c.req.query("limit"), "limit", 500);
+    const opts = {
+      ...(scopeKey ? { scopeKey } : {}),
+      ...(prefix ? { prefix } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    };
+    const entries = deps.controller
+      ? deps.controller.getExtensionManager().listExtensionKv(name, opts)
+      : deps.worldState.listExtensionKv(name, opts);
+    return c.json({ entries }, 200);
+  });
+
+  app.get("/commands", (c) => {
+    const scopeKey = c.req.query("scopeKey")?.trim() || undefined;
+    const commands = deps.controller
+      ? deps.controller.listRegisteredCommands(scopeKey)
+      : listFallbackCommands(deps, scopeKey);
+    return c.json({ commands }, 200);
+  });
+}

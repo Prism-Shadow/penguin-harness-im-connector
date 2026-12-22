@@ -11,6 +11,7 @@ import { Hono } from "hono";
 import type { AppEnv } from "@prismshadow/penguin-server/plugin";
 import { registerApprovalRoutes } from "./approval-routes.js";
 import { registerBindingFilterRoutes } from "./binding-filter-routes.js";
+import { registerExtensionRoutes } from "./extension-routes.js";
 import { registerOverviewRoutes } from "./overview-routes.js";
 import {
   handleGitHubWebhookRequest,
@@ -44,6 +45,7 @@ export function worldRoutes(deps: WorldRouteDeps): Hono<AppEnv> {
   registerOverviewRoutes(app, deps, fallbackState);
   registerRuntimeRoutes(app, deps, fallbackState);
   registerBindingFilterRoutes(app, deps);
+  registerExtensionRoutes(app, deps);
   registerApprovalRoutes(app, deps);
 
   return app;

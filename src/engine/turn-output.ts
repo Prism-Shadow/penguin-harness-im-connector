@@ -117,6 +117,52 @@ async function sendInboundReplyPieces(args: {
 }
 
 /** Delivers an assistant reply generated for an IM inbound turn through outbound filters and `sendChecked`. */
+export async function runExtBeforeSend(
+  port: TurnDispatcherPort,
+  args: {
+    fresh: WorldBindingRecord;
+    sessionId: string;
+    source: "inbound_reply" | "desktop_sync";
+    text: string;
+    markdown: boolean;
+    origin: { scopeKey: string; chatId: string; threadId?: string; replyToMessageId?: string; senderId?: string };
+    dropLabel: string;
+  },
+): Promise<{ dropped: boolean; text: string; markdown: boolean }> {
+  if (!port.dispatchBeforeSend) return { dropped: false, text: args.text, markdown: args.markdown };
+  const extDecision = await port.dispatchBeforeSend({
+    scopeKey: args.fresh.scopeKey,
+    platform: args.fresh.platform,
+    sessionId: args.sessionId,
+    bindingName: args.fresh.name,
+    source: args.source,
+    text: args.text,
+    markdown: args.markdown,
+    origin: args.origin,
+  });
+  if (extDecision.action === "drop") {
+    port.recordActivity({
+      kind: "extension",
+      status: "warning",
+      platform: args.fresh.platform,
+      scopeKey: args.fresh.scopeKey,
+      chatLabel: args.fresh.chatLabel,
+      sessionId: args.sessionId,
+      summary: `「${args.fresh.chatLabel}」${args.dropLabel}已被扩展 onBeforeSend 拦截`,
+      ...(extDecision.reason ? { detail: extDecision.reason } : {}),
+    });
+    return { dropped: true, text: args.text, markdown: args.markdown };
+  }
+  if (extDecision.action === "modify") {
+    return {
+      dropped: false,
+      text: extDecision.textOverride,
+      markdown: extDecision.markdown ?? args.markdown,
+    };
+  }
+  return { dropped: false, text: args.text, markdown: args.markdown };
+}
+
 export async function deliverInboundReply(ctx: {
   port: TurnDispatcherPort;
   binding: WorldBindingRecord;
@@ -208,42 +254,27 @@ export async function deliverInboundReply(ctx: {
   let effectiveBody = outDecision.textOverride !== undefined ? outDecision.textOverride : body;
   let effectiveMarkdown = outDecision.markdown !== undefined ? outDecision.markdown : fresh.markdown;
 
-  if (port.dispatchBeforeSend) {
-    const extDecision = await port.dispatchBeforeSend({
+  const extBefore = await runExtBeforeSend(port, {
+    fresh,
+    sessionId: runSessionId,
+    source: "inbound_reply",
+    text: effectiveBody,
+    markdown: effectiveMarkdown,
+    origin: {
       scopeKey: fresh.scopeKey,
-      platform: fresh.platform,
-      sessionId: runSessionId,
-      bindingName: fresh.name,
-      source: "inbound_reply",
-      text: effectiveBody,
-      markdown: effectiveMarkdown,
-      origin: {
-        scopeKey: fresh.scopeKey,
-        chatId: frame.chatId,
-        ...(frame.threadId ? { threadId: frame.threadId } : {}),
-        ...(replyIdForOrigin ? { replyToMessageId: replyIdForOrigin } : {}),
-        ...(frame.senderId ? { senderId: frame.senderId } : {}),
-      },
-    });
-    if (extDecision.action === "drop") {
-      port.recordActivity({
-        kind: "extension",
-        status: "warning",
-        platform: fresh.platform,
-        scopeKey: fresh.scopeKey,
-        chatLabel: fresh.chatLabel,
-        sessionId: runSessionId,
-        summary: `「${fresh.chatLabel}」被动出站回复已被扩展 onBeforeSend 拦截`,
-        ...(extDecision.reason ? { detail: extDecision.reason } : {}),
-      });
-      await placeholder.finalizeSuppressed("outbound_drop");
-      return;
-    }
-    if (extDecision.action === "modify") {
-      effectiveBody = extDecision.textOverride;
-      if (extDecision.markdown !== undefined) effectiveMarkdown = extDecision.markdown;
-    }
+      chatId: frame.chatId,
+      ...(frame.threadId ? { threadId: frame.threadId } : {}),
+      ...(replyIdForOrigin ? { replyToMessageId: replyIdForOrigin } : {}),
+      ...(frame.senderId ? { senderId: frame.senderId } : {}),
+    },
+    dropLabel: "被动出站回复",
+  });
+  if (extBefore.dropped) {
+    await placeholder.finalizeSuppressed("outbound_drop");
+    return;
   }
+  effectiveBody = extBefore.text;
+  effectiveMarkdown = extBefore.markdown;
 
   if (!effectiveBody.trim() || isNoReplyText(effectiveBody)) {
     await placeholder.finalizeSuppressed("no_reply");
@@ -378,39 +409,22 @@ async function deliverDesktopSyncMessage(
   let effectiveBody = outDecision.textOverride !== undefined ? outDecision.textOverride : body;
   let effectiveMarkdown = outDecision.markdown !== undefined ? outDecision.markdown : fresh.markdown;
 
-  if (port.dispatchBeforeSend) {
-    const extDecision = await port.dispatchBeforeSend({
+  const extBefore = await runExtBeforeSend(port, {
+    fresh,
+    sessionId,
+    source: "desktop_sync",
+    text: effectiveBody,
+    markdown: effectiveMarkdown,
+    origin: {
       scopeKey: fresh.scopeKey,
-      platform: fresh.platform,
-      sessionId,
-      bindingName: fresh.name,
-      source: "desktop_sync",
-      text: effectiveBody,
-      markdown: effectiveMarkdown,
-      origin: {
-        scopeKey: fresh.scopeKey,
-        chatId: parsed.chatId,
-        ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
-      },
-    });
-    if (extDecision.action === "drop") {
-      port.recordActivity({
-        kind: "extension",
-        status: "warning",
-        platform: fresh.platform,
-        scopeKey: fresh.scopeKey,
-        chatLabel: fresh.chatLabel,
-        sessionId,
-        summary: `「${fresh.chatLabel}」桌面自动同步消息已被扩展 onBeforeSend 拦截`,
-        ...(extDecision.reason ? { detail: extDecision.reason } : {}),
-      });
-      return;
-    }
-    if (extDecision.action === "modify") {
-      effectiveBody = extDecision.textOverride;
-      if (extDecision.markdown !== undefined) effectiveMarkdown = extDecision.markdown;
-    }
-  }
+      chatId: parsed.chatId,
+      ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
+    },
+    dropLabel: "桌面自动同步消息",
+  });
+  if (extBefore.dropped) return;
+  effectiveBody = extBefore.text;
+  effectiveMarkdown = extBefore.markdown;
 
   if (!effectiveBody.trim() || isNoReplyText(effectiveBody)) return;
 
