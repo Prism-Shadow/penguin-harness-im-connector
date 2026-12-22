@@ -283,6 +283,7 @@ const WORLD_GOVERNANCE_AND_AUTOMATION_TABLES_SQL = `
     description          TEXT NOT NULL DEFAULT '',
     file_path            TEXT NOT NULL,
     scope_key            TEXT NOT NULL DEFAULT '*',
+    scope_policy_json    TEXT,
     enabled              INTEGER NOT NULL DEFAULT 1,
     mode                 TEXT NOT NULL DEFAULT 'standard',
     status               TEXT NOT NULL DEFAULT 'active',
@@ -331,6 +332,32 @@ const WORLD_GOVERNANCE_AND_AUTOMATION_TABLES_SQL = `
   );
   CREATE INDEX IF NOT EXISTS idx_world_ext_configs_name
     ON world_extension_configs(ext_name);
+
+  CREATE TABLE IF NOT EXISTS world_extension_logs (
+    id           TEXT PRIMARY KEY,
+    ext_name     TEXT NOT NULL,
+    hook         TEXT NOT NULL,
+    scope_key    TEXT NOT NULL,
+    action       TEXT NOT NULL,
+    duration_ms  INTEGER NOT NULL DEFAULT 0,
+    session_runs INTEGER NOT NULL DEFAULT 0,
+    ok           INTEGER NOT NULL DEFAULT 1,
+    logs_json    TEXT,
+    error        TEXT,
+    detail       TEXT,
+    created_at   TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_world_ext_logs_name_created
+    ON world_extension_logs(ext_name, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS world_extension_schedule_runs (
+    ext_name          TEXT NOT NULL,
+    schedule_id       TEXT NOT NULL,
+    window_key        TEXT NOT NULL,
+    last_triggered_at TEXT NOT NULL,
+    updated_at        TEXT NOT NULL,
+    PRIMARY KEY (ext_name, schedule_id)
+  );
 `;
 
 const WORLD_HISTORY_TABLES_SQL = `
@@ -369,6 +396,7 @@ const ADDITIVE_COLUMN_UPGRADES: ReadonlyArray<readonly [string, string, string]>
   ["world_inbound_filters", "direction", "TEXT NOT NULL DEFAULT 'inbound'"],
   ["world_inbound_filters", "binding_name", "TEXT"],
   ["world_inbound_filters", "on_error", "TEXT"],
+  ["world_extensions", "scope_policy_json", "TEXT"],
 ];
 
 /** Safely parses a JSON text column into a plain object, returning `{}` on invalid input. */

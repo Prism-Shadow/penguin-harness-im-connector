@@ -17,9 +17,11 @@ import type {
   WorldChatKind,
   WorldCommandPermission,
   WorldExtensionRecord,
+  WorldExtensionScopePolicy,
   WorldParsedCommandCall,
   WorldRegisteredCommandInfo,
 } from "../shared/vocabulary.js";
+import { matchesExtensionScope } from "./extension-governance.js";
 import { matchesFilterScope } from "./hook-filters.js";
 
 /** Layer 0 reserved control verbs that extensions can NEVER override or alias. */
@@ -253,12 +255,30 @@ function collectSafeAliases(
   return aliases;
 }
 
-function buildExtensionCommandEntries(ext: WorldExtensionRecord): WorldRegisteredCommandInfo[] {
+interface InternalCommandEntry {
+  info: WorldRegisteredCommandInfo;
+  scopePolicy?: WorldExtensionScopePolicy;
+}
+
+function commandScopeSpecificity(entry: InternalCommandEntry, targetScopeKey: string): number {
+  if (entry.scopePolicy?.mode === "only") {
+    let best = 0;
+    for (const s of entry.scopePolicy.scopes) {
+      if (matchesFilterScope(s, targetScopeKey)) {
+        best = Math.max(best, scopeSpecificity(s));
+      }
+    }
+    return best;
+  }
+  return scopeSpecificity(entry.info.scopeKey);
+}
+
+function buildExtensionCommandEntries(ext: WorldExtensionRecord): InternalCommandEntry[] {
   if (!ext.enabled || ext.status === "tripped" || ext.status === "disabled") return [];
   const cmds = ext.manifest?.commands;
   if (!Array.isArray(cmds) || cmds.length === 0) return [];
   const extScope = ext.scopeKey?.trim() || "*";
-  const out: WorldRegisteredCommandInfo[] = [];
+  const out: InternalCommandEntry[] = [];
   for (const cmd of cmds) {
     if (!cmd || typeof cmd.name !== "string") continue;
     const normalizedName = normalizeCommandVerb(cmd.name);
@@ -273,14 +293,17 @@ function buildExtensionCommandEntries(ext: WorldExtensionRecord): WorldRegistere
         ? cmd.description.trim()
         : ext.description || ext.title || ext.name;
     out.push({
-      name: normalizedName,
-      aliases: collectSafeAliases(normalizedName, cmd.aliases),
-      usage,
-      description,
-      permission: normalizePermission(cmd.permission),
-      source: "extension",
-      extensionName: ext.name,
-      scopeKey: extScope,
+      info: {
+        name: normalizedName,
+        aliases: collectSafeAliases(normalizedName, cmd.aliases),
+        usage,
+        description,
+        permission: normalizePermission(cmd.permission),
+        source: "extension",
+        extensionName: ext.name,
+        scopeKey: extScope,
+      },
+      ...(ext.scopePolicy ? { scopePolicy: ext.scopePolicy } : {}),
     });
   }
   return out;
@@ -288,11 +311,11 @@ function buildExtensionCommandEntries(ext: WorldExtensionRecord): WorldRegistere
 
 export class WorldCommandRegistry {
   private readonly builtins: readonly WorldRegisteredCommandInfo[] = BUILTIN_COMMANDS;
-  private extensionCommands: WorldRegisteredCommandInfo[] = [];
+  private extensionCommands: InternalCommandEntry[] = [];
 
   /** Rebuilds active extension command registrations while blocking reserved verb collisions. */
   syncFromExtensions(extensions: readonly WorldExtensionRecord[]): void {
-    const next: WorldRegisteredCommandInfo[] = [];
+    const next: InternalCommandEntry[] = [];
     for (const ext of extensions) {
       next.push(...buildExtensionCommandEntries(ext));
     }
@@ -303,11 +326,16 @@ export class WorldCommandRegistry {
   listCommands(scopeKey?: string): WorldRegisteredCommandInfo[] {
     const trimmedScope = scopeKey?.trim();
     const matchedExts = trimmedScope
-      ? this.extensionCommands.filter((c) => matchesFilterScope(c.scopeKey, trimmedScope))
+      ? this.extensionCommands.filter((c) =>
+          matchesExtensionScope(
+            { scopeKey: c.info.scopeKey, ...(c.scopePolicy ? { scopePolicy: c.scopePolicy } : {}) },
+            trimmedScope,
+          ),
+        )
       : this.extensionCommands;
     return [
       ...this.builtins.map((c) => ({ ...c, aliases: [...c.aliases] })),
-      ...matchedExts.map((c) => ({ ...c, aliases: [...c.aliases] })),
+      ...matchedExts.map((c) => ({ ...c.info, aliases: [...c.info.aliases] })),
     ];
   }
 
@@ -323,14 +351,19 @@ export class WorldCommandRegistry {
     }
 
     const candidates = this.extensionCommands.filter(
-      (spec) =>
-        matchesFilterScope(spec.scopeKey, scopeKey) &&
-        (spec.name === call.name || spec.aliases.includes(call.name)),
+      (entry) =>
+        matchesExtensionScope(
+          { scopeKey: entry.info.scopeKey, ...(entry.scopePolicy ? { scopePolicy: entry.scopePolicy } : {}) },
+          scopeKey,
+        ) &&
+        (entry.info.name === call.name || entry.info.aliases.includes(call.name)),
     );
     if (candidates.length === 0) return null;
 
-    candidates.sort((a, b) => scopeSpecificity(b.scopeKey) - scopeSpecificity(a.scopeKey));
-    const best = candidates[0]!;
+    candidates.sort(
+      (a, b) => commandScopeSpecificity(b, scopeKey) - commandScopeSpecificity(a, scopeKey),
+    );
+    const best = candidates[0]!.info;
     return {
       kind: "extension",
       spec: { ...best, aliases: [...best.aliases] },
@@ -371,7 +404,14 @@ export class WorldCommandRegistry {
     const builtinLines = this.builtins.map(
       (c) => `• ${c.usage}${formatPermissionBadge(c.permission)} — ${c.description}`,
     );
-    const extCommands = this.extensionCommands.filter((c) => matchesFilterScope(c.scopeKey, scopeKey));
+    const extCommands = this.extensionCommands
+      .filter((c) =>
+        matchesExtensionScope(
+          { scopeKey: c.info.scopeKey, ...(c.scopePolicy ? { scopePolicy: c.scopePolicy } : {}) },
+          scopeKey,
+        ),
+      )
+      .map((c) => c.info);
 
     const sections: string[] = [
       "📖 可用指令列表",

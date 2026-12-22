@@ -7,7 +7,6 @@
  * `./extension-host.js`, `./extension-storage.js`, `./extension-templates.js`,
  * and `./runtime-bridge.js`.
  */
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -30,16 +29,23 @@ import type {
   WorldExtensionRevisionRecord,
   WorldExtensionRevisionSource,
   WorldExtensionRuntimeLogEntry,
+  WorldExtensionRuntimeLogStats,
   WorldExtensionScopeInfo,
+  WorldExtensionScopePolicy,
   WorldExtensionSessionRunResult,
   WorldExtensionTemplateInfo,
   WorldOutboxReceipt,
   WorldPlatform,
   WorldRegisteredCommandInfo,
 } from "../shared/vocabulary.js";
-import { matchesFilterScope } from "./hook-filters.js";
-import { atomicWriteScriptFile, sha256Text } from "./filter-source.js";
+import { sha256Text } from "./filter-source.js";
 import { WorldCommandRegistry } from "./command-registry.js";
+import {
+  buildRuntimeLogEntry,
+  matchesExtensionScope,
+  normalizeScopePolicy,
+  runMissedScheduleCatchUp,
+} from "./extension-governance.js";
 import {
   DEFAULT_EXTENSION_CIRCUIT_BREAKER_THRESHOLD,
   ExtensionCircuitBreaker,
@@ -65,10 +71,12 @@ import {
   type DataFileDownloadInfo,
 } from "./extension-packages.js";
 import {
-  appendExtensionRuntimeLog,
   applyExtensionWriteApproval,
+  commitLoadedExtensionRecord,
   executeDryRunExtension,
+  executeReloadExtension,
   executeRollbackExtension,
+  executeSaveExtensionSource,
   handleExtensionCircuitBreakerFailure,
   MAX_RUNTIME_LOGS_PER_EXT,
   resolveSafeExtensionPath,
@@ -195,7 +203,6 @@ export class WorldExtensionManager {
   private readonly host: WorldExtensionHost;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
-  private readonly runtimeLogs = new Map<string, WorldExtensionRuntimeLogEntry[]>();
 
   private resolvedExtensionsDir: string | null = null;
   private ownedTempRoot: string | null = null;
@@ -223,10 +230,8 @@ export class WorldExtensionManager {
         ...(deps.callAction ? { callAction: deps.callAction } : {}),
         ...(deps.askUser ? { askUser: deps.askUser } : {}),
         ...(deps.runSessionTask ? { runSessionTask: deps.runSessionTask } : {}),
-        onScheduleTick: async (extName, scheduleId, scopeKey) => {
-          await this.triggerScheduleNow(extName, scheduleId, scopeKey).catch((err) => {
-            this.log(`[world:ext] scheduled run failed for ${extName}/${scheduleId}: ${err instanceof Error ? err.message : String(err)}`);
-          });
+        onScheduleTick: async (extName, scheduleId, scopeKey, meta) => {
+          await this.handleScheduleTick(extName, scheduleId, scopeKey, meta);
         },
       }),
     });
@@ -249,11 +254,13 @@ export class WorldExtensionManager {
     return this.deps.worldState.listExtensionKv(name, opts);
   }
   listExtensionLogs(name: string, limit = MAX_RUNTIME_LOGS_PER_EXT): WorldExtensionRuntimeLogEntry[] {
-    const safeLimit = Math.max(1, Math.min(MAX_RUNTIME_LOGS_PER_EXT, Math.floor(limit)));
-    return (this.runtimeLogs.get(name.trim()) ?? []).slice(0, safeLimit);
+    return this.deps.worldState.listExtensionLogs(name, limit);
+  }
+  getExtensionLogStats(name: string): WorldExtensionRuntimeLogStats {
+    return this.deps.worldState.getExtensionLogStats(name);
   }
   clearExtensionLogs(name: string): void {
-    this.runtimeLogs.delete(name.trim());
+    this.deps.worldState.clearExtensionLogs(name);
   }
   listKnownScopes(filter?: { platform?: WorldPlatform; enabledOnly?: boolean }): WorldExtensionScopeInfo[] {
     return this.deps.listScopes ? this.deps.listScopes(filter) : collectExtensionScopes(this.deps.worldState, filter);
@@ -307,6 +314,19 @@ export class WorldExtensionManager {
       }
     }
     this.syncRuntimeRegistries();
+    await runMissedScheduleCatchUp({
+      extensions: this.deps.worldState.listExtensions({ enabled: true }),
+      nowMs: this.now(),
+      getLastRun: (extName, scheduleId) => this.deps.worldState.getExtensionScheduleRun(extName, scheduleId),
+      onMissedWindow: async (ext, schedule, windowKey) => {
+        await this.handleScheduleTick(ext.name, schedule.id, ext.scopeKey, {
+          windowKey,
+          ...(schedule.timezone ? { timezone: schedule.timezone } : {}),
+          catchUp: true,
+        });
+      },
+      log: this.log,
+    });
   }
 
   private syncRuntimeRegistries(): void {
@@ -315,110 +335,19 @@ export class WorldExtensionManager {
     this.host.syncSchedules(all);
   }
 
-  private async commitLoadedExtension(args: {
-    safeName: string;
-    filePath: string;
-    sourceCode: string;
-    manifest: WorldExtensionRecord["manifest"];
-    packageKind: WorldExtensionPackageKind;
-    existing: WorldExtensionRecord | null;
-    scopeKey?: string;
-    title?: string;
-    description?: string;
-    mode?: WorldExtensionMode;
-    enabled?: boolean;
-    note?: string;
-    source?: WorldExtensionRevisionSource;
-  }): Promise<{ extension: WorldExtensionRecord; revision: WorldExtensionRevisionRecord }> {
-    const { safeName, filePath, sourceCode, manifest, packageKind, existing } = args;
-    const enabled = args.enabled ?? existing?.enabled ?? true;
-    const mode: WorldExtensionMode = args.mode ?? existing?.mode ?? "standard";
-    const scopeKey = (args.scopeKey ?? existing?.scopeKey ?? "*").trim() || "*";
-    const title = (args.title?.trim() || manifest.title || existing?.title || safeName).trim();
-    const description =
-      args.description !== undefined ? args.description : manifest.description || existing?.description || "";
-    const revision = this.deps.worldState.recordExtensionRevision({
-      extName: safeName,
-      contentSha256: sha256Text(sourceCode),
-      sourceCode,
-      note: args.note?.trim() || (existing ? "update" : "create"),
-      source: args.source ?? "local",
-      status: "active",
-    });
-    const extension = this.deps.worldState.upsertExtension({
-      name: safeName,
-      title,
-      description,
-      filePath,
-      scopeKey,
-      enabled,
-      mode,
-      status: enabled ? "active" : "disabled",
-      consecutiveFailures: 0,
-      activeRevision: revision.revision,
-      manifest: { ...manifest, packageKind },
-      packageKind,
-      lastError: null,
-    });
-    this.circuitBreaker.reset(safeName);
-    if (!enabled) await this.host.unloadExtension(safeName);
-    this.syncRuntimeRegistries();
-    return { extension, revision };
-  }
-
   /** Syntax-checks, saves atomically, hot-loads in worker, records revision, and syncs registries. */
   async saveExtensionSource(
     input: SaveExtensionSourceInput,
   ): Promise<{ extension: WorldExtensionRecord; revision: WorldExtensionRevisionRecord }> {
-    const { safeName, filePath } = this.resolveSafeExtensionPath(input.name);
-    this.validateExtensionSyntax(input.sourceCode, `${safeName}.mjs`);
-
-    const existing = this.deps.worldState.findExtension(safeName);
-    const prevDiskContent = fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : null;
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    atomicWriteScriptFile(filePath, input.sourceCode);
-
-    let loadedManifest: WorldExtensionRecord["manifest"];
-    try {
-      loadedManifest = (await this.host.loadExtension(safeName, filePath)).manifest;
-    } catch (err) {
-      try {
-        if (prevDiskContent !== null) atomicWriteScriptFile(filePath, prevDiskContent);
-        else if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-      } catch {
-        // best-effort disk restore
-      }
-      throw new WorldControllerError(
-        400,
-        "extension_load_failed",
-        `扩展「${safeName}」加载校验失败，已放弃保存：${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-
-    const { extension, revision } = await this.commitLoadedExtension({
-      safeName,
-      filePath,
-      sourceCode: input.sourceCode,
-      manifest: loadedManifest,
-      packageKind: "single_file",
-      existing,
-      ...(input.scopeKey !== undefined ? { scopeKey: input.scopeKey } : {}),
-      ...(input.title !== undefined ? { title: input.title } : {}),
-      ...(input.description !== undefined ? { description: input.description } : {}),
-      ...(input.mode !== undefined ? { mode: input.mode } : {}),
-      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
-      ...(input.note !== undefined ? { note: input.note } : {}),
-      ...(input.source !== undefined ? { source: input.source } : {}),
+    return await executeSaveExtensionSource({
+      worldState: this.deps.worldState,
+      host: this.host,
+      circuitBreaker: this.circuitBreaker,
+      extensionsDir: this.getExtensionsDir(),
+      syncRegistries: () => this.syncRuntimeRegistries(),
+      ...(this.deps.recordActivity ? { recordActivity: this.deps.recordActivity } : {}),
+      input,
     });
-
-    this.deps.recordActivity?.({
-      kind: "extension",
-      status: "ok",
-      ...(extension.scopeKey !== "*" ? { scopeKey: extension.scopeKey } : {}),
-      summary: `已保存并热加载扩展「${extension.title}」（${safeName} rev #${revision.revision}）`,
-      detail: `hooks=${loadedManifest.hooks.join(",") || "none"}; commands=${(loadedManifest.commands ?? []).map((c) => "/" + c.name).join(",") || "none"}`,
-    });
-    return { extension, revision };
   }
 
   /** Scaffolds a new extension from one of the 4 built-in ESM templates and activates it. */
@@ -490,7 +419,11 @@ export class WorldExtensionManager {
     const existing = this.deps.worldState.findExtension(safeName);
     if (existing && this.host.getWorkerPid() !== null) await this.host.restartWorker();
     const loaded = await this.host.loadExtension(safeName, entryPath);
-    return await this.commitLoadedExtension({
+    return await commitLoadedExtensionRecord({
+      worldState: this.deps.worldState,
+      host: this.host,
+      circuitBreaker: this.circuitBreaker,
+      syncRegistries: () => this.syncRuntimeRegistries(),
       safeName,
       filePath: entryPath,
       sourceCode: input.entrySource,
@@ -583,40 +516,16 @@ export class WorldExtensionManager {
 
   async reloadExtension(name: string): Promise<WorldExtensionRecord> {
     const { extension, sourceCode, sha256 } = this.readExtensionSource(name);
-    const isDir = extension.packageKind === "directory" && Boolean(extension.packageDir);
-    const filePath = isDir ? extension.filePath : this.resolveSafeExtensionPath(extension.name).filePath;
-    this.validateExtensionSyntax(sourceCode, path.basename(filePath));
-    if (isDir) await this.host.restartWorker();
-    const loaded = await this.host.loadExtension(extension.name, filePath);
-
-    const activeRev = this.deps.worldState.getActiveExtensionRevision(extension.name);
-    let revNum = extension.activeRevision;
-    if (!activeRev || activeRev.contentSha256 !== sha256) {
-      revNum = this.deps.worldState.recordExtensionRevision({
-        extName: extension.name,
-        contentSha256: sha256,
-        sourceCode,
-        note: "reload",
-        source: "local",
-        status: "active",
-      }).revision;
-    }
-
-    const updated = this.deps.worldState.patchExtension(extension.name, {
-      filePath,
-      title: loaded.manifest.title || extension.title,
-      description: loaded.manifest.description || extension.description,
-      activeRevision: revNum,
-      status: extension.enabled ? "active" : "disabled",
-      consecutiveFailures: 0,
-      manifest: loaded.manifest,
-      packageKind: isDir ? "directory" : "single_file",
-      lastError: null,
-    })!;
-    this.circuitBreaker.reset(extension.name);
-    if (!updated.enabled) await this.host.unloadExtension(extension.name);
-    this.syncRuntimeRegistries();
-    return updated;
+    return await executeReloadExtension({
+      worldState: this.deps.worldState,
+      host: this.host,
+      circuitBreaker: this.circuitBreaker,
+      extensionsDir: this.getExtensionsDir(),
+      extension,
+      sourceCode,
+      sha256,
+      syncRegistries: () => this.syncRuntimeRegistries(),
+    });
   }
 
   async toggleExtension(name: string, enabled: boolean): Promise<WorldExtensionRecord> {
@@ -649,13 +558,29 @@ export class WorldExtensionManager {
     return updated;
   }
 
+  setExtensionScopePolicy(name: string, scopePolicy: WorldExtensionScopePolicy | null): WorldExtensionRecord {
+    const ext = this.requireExtension(name);
+    const normalized = scopePolicy === null ? null : normalizeScopePolicy(scopePolicy);
+    if (scopePolicy !== null && !normalized) {
+      throw new WorldControllerError(400, "invalid_scope_policy", "无效的作用域策略：mode 必须为 all / only / except。");
+    }
+    const updated = this.deps.worldState.patchExtension(ext.name, { scopePolicy: normalized })!;
+    this.syncRuntimeRegistries();
+    this.deps.recordActivity?.({
+      kind: "extension",
+      status: "ok",
+      summary: `扩展「${updated.title}」作用域策略已更新为 ${normalized ? `${normalized.mode}(${normalized.scopes.length})` : "默认"}`,
+    });
+    return updated;
+  }
+
   async deleteExtension(name: string): Promise<boolean> {
     const ext = this.deps.worldState.findExtension(name.trim());
     if (!ext) return false;
     await this.host.unloadExtension(ext.name);
     this.circuitBreaker.reset(ext.name);
-    this.runtimeLogs.delete(ext.name);
     const deleted = this.deps.worldState.deleteExtension(ext.name);
+    this.deps.worldState.deleteExtensionGovernanceData(ext.name);
     removeExtensionFromDisk(this.getExtensionsDir(), ext);
     this.syncRuntimeRegistries();
     if (deleted) {
@@ -675,7 +600,37 @@ export class WorldExtensionManager {
     });
   }
 
-  async triggerScheduleNow(extName: string, scheduleId: string, scopeKey?: string): Promise<ExtensionInvokeResult> {
+  async handleScheduleTick(
+    extName: string,
+    scheduleId: string,
+    scopeKey: string,
+    meta?: { windowKey?: string; timezone?: string; catchUp?: boolean },
+  ): Promise<void> {
+    if (meta?.windowKey) {
+      const prev = this.deps.worldState.getExtensionScheduleRun(extName, scheduleId);
+      if (prev?.windowKey === meta.windowKey) return;
+    }
+    try {
+      await this.triggerScheduleNow(extName, scheduleId, scopeKey, meta);
+      if (meta?.windowKey) {
+        this.deps.worldState.recordExtensionScheduleRun(
+          extName,
+          scheduleId,
+          meta.windowKey,
+          new Date(this.now()).toISOString(),
+        );
+      }
+    } catch (err) {
+      this.log(`[world:ext] scheduled run failed for ${extName}/${scheduleId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async triggerScheduleNow(
+    extName: string,
+    scheduleId: string,
+    scopeKey?: string,
+    meta?: { windowKey?: string; timezone?: string; catchUp?: boolean },
+  ): Promise<ExtensionInvokeResult> {
     const ext = this.requireExtension(extName);
     const targetScope = scopeKey?.trim() || ext.scopeKey || "*";
     return await this.invokeWithCircuitBreaker(ext, "onSchedule", targetScope, {
@@ -683,6 +638,8 @@ export class WorldExtensionManager {
       scheduleId,
       scopeKey: targetScope,
       triggeredAt: new Date(this.now()).toISOString(),
+      ...(meta?.windowKey ? { windowKey: meta.windowKey } : {}),
+      ...(meta?.catchUp ? { catchUp: true } : {}),
     });
   }
 
@@ -701,7 +658,13 @@ export class WorldExtensionManager {
 
     if (resolved?.kind === "extension" && resolved.spec.extensionName) {
       const ext = this.deps.worldState.findExtension(resolved.spec.extensionName);
-      if (ext && ext.enabled && ext.status !== "tripped" && ext.status !== "disabled") {
+      if (
+        ext &&
+        ext.enabled &&
+        ext.status !== "tripped" &&
+        ext.status !== "disabled" &&
+        matchesExtensionScope(ext, event.scopeKey)
+      ) {
         const isTrustedOwner =
           event.senderTrustTier === "trusted_controller" || event.senderTrustTier === "local_desktop";
         const perm = this.commandRegistry.checkPermission(resolved.spec, event.chatKind, isTrustedOwner);
@@ -780,7 +743,7 @@ export class WorldExtensionManager {
           ext.status !== "tripped" &&
           ext.status !== "disabled" &&
           ext.manifest.hooks.includes(hook) &&
-          matchesFilterScope(ext.scopeKey, scopeKey),
+          matchesExtensionScope(ext, scopeKey),
       );
     return sortExtensionsByPriority(active);
   }
@@ -815,22 +778,20 @@ export class WorldExtensionManager {
         filePath: ext.filePath,
       });
       this.circuitBreaker.recordSuccess(ext.name);
-      const detail =
-        res.repliedText?.slice(0, 140) ||
-        res.handoffPrompt?.slice(0, 140) ||
-        ("reason" in res.decision && typeof res.decision.reason === "string" ? res.decision.reason.slice(0, 140) : undefined);
-      appendExtensionRuntimeLog(this.runtimeLogs, {
-        id: `extlog_${this.now().toString(36)}_${randomUUID().slice(0, 6)}`,
-        extName: ext.name,
-        hook,
-        scopeKey,
-        action: res.decision.action,
-        durationMs: res.durationMs,
-        ok: true,
-        timestamp: new Date(this.now()).toISOString(),
-        ...(res.logs.length > 0 ? { logs: [...res.logs] } : {}),
-        ...(detail ? { detail } : {}),
-      });
+      this.deps.worldState.appendExtensionLog(
+        buildRuntimeLogEntry({
+          extName: ext.name,
+          hook,
+          scopeKey,
+          nowMs: this.now(),
+          durationMs: res.durationMs,
+          sessionRuns: res.sessionRuns ?? 0,
+          decision: res.decision,
+          ...(res.repliedText !== undefined ? { repliedText: res.repliedText } : {}),
+          ...(res.handoffPrompt !== undefined ? { handoffPrompt: res.handoffPrompt } : {}),
+          logs: res.logs,
+        }),
+      );
       if (ext.consecutiveFailures > 0 || ext.lastError) {
         this.deps.worldState.patchExtension(ext.name, {
           consecutiveFailures: 0,
@@ -841,17 +802,18 @@ export class WorldExtensionManager {
       return res;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      appendExtensionRuntimeLog(this.runtimeLogs, {
-        id: `extlog_${this.now().toString(36)}_${randomUUID().slice(0, 6)}`,
-        extName: ext.name,
-        hook,
-        scopeKey,
-        action: "error",
-        durationMs: Math.max(0, Date.now() - startedAt),
-        ok: false,
-        timestamp: new Date(this.now()).toISOString(),
-        error: errMsg.slice(0, 500),
-      });
+      const errSessions = (err as { sessionRuns?: number } | null)?.sessionRuns ?? 0;
+      this.deps.worldState.appendExtensionLog(
+        buildRuntimeLogEntry({
+          extName: ext.name,
+          hook,
+          scopeKey,
+          nowMs: this.now(),
+          durationMs: Math.max(0, Date.now() - startedAt),
+          sessionRuns: errSessions,
+          error: errMsg,
+        }),
+      );
       await handleExtensionCircuitBreakerFailure({
         worldState: this.deps.worldState,
         host: this.host,

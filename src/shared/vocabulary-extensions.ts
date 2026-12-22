@@ -74,7 +74,16 @@ export interface WorldExtensionScheduleSpec {
   id: string;
   intervalMs?: number;
   cron?: string;
+  timezone?: string;
+  catchUpWindowMs?: number;
   description?: string;
+}
+
+export type WorldExtensionScopePolicyMode = "all" | "only" | "except";
+
+export interface WorldExtensionScopePolicy {
+  mode: WorldExtensionScopePolicyMode;
+  scopes: string[];
 }
 
 export type WorldExtensionPackageKind = "single_file" | "directory";
@@ -192,9 +201,20 @@ export interface WorldExtensionDataFileInfo {
 export interface WorldExtensionSessionRunResult {
   ok: boolean;
   text: string;
+  data?: unknown;
   sessionId?: string;
   error?: string;
   durationMs?: number;
+}
+
+export interface WorldExtensionAttachmentDownloadResult {
+  ok: boolean;
+  localPath?: string;
+  mimeType?: string;
+  size?: number;
+  fileName?: string;
+  error?: string;
+  dryRun?: boolean;
 }
 
 export interface WorldExtensionReplyFile {
@@ -238,6 +258,7 @@ export interface WorldExtensionRecord {
   description: string;
   filePath: string;
   scopeKey: string;
+  scopePolicy?: WorldExtensionScopePolicy;
   enabled: boolean;
   mode: WorldExtensionMode;
   status: WorldExtensionStatus;
@@ -295,6 +316,7 @@ export type WorldExtensionDecision =
       text: string;
       markdown?: boolean;
       replyToOrigin?: boolean;
+      updateOrigin?: boolean;
       reason?: string;
       files?: WorldExtensionReplyFile[];
       buttons?: WorldExtensionReplyButton[];
@@ -329,6 +351,12 @@ export interface WorldExtensionDryRunInput {
   buttonId?: string;
   targetMessageId?: string;
   rawMeta?: Record<string, unknown>;
+  mockAttachment?: {
+    fileName?: string;
+    mimeType?: string;
+    content?: string;
+    localPath?: string;
+  };
   steps?: WorldExtensionDryRunInput[];
 }
 
@@ -377,11 +405,20 @@ export interface WorldExtensionRuntimeLogEntry {
   scopeKey: string;
   action: WorldExtensionDecision["action"] | "error";
   durationMs: number;
+  sessionRuns?: number;
   ok: boolean;
   timestamp: string;
   logs?: string[];
   error?: string;
   detail?: string;
+}
+
+export interface WorldExtensionRuntimeLogStats {
+  totalRuns: number;
+  totalSessionRuns: number;
+  errorRuns: number;
+  avgDurationMs: number;
+  lastRunAt?: string;
 }
 
 export interface WorldExtensionPackInfo {
@@ -421,6 +458,7 @@ export interface WorldExtensionCapabilitiesReport {
     enabled: boolean;
     status: WorldExtensionStatus;
     scopeKey: string;
+    scopePolicy?: WorldExtensionScopePolicy;
     priority: number;
     observe: boolean;
     commands: string[];

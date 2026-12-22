@@ -46,18 +46,37 @@ function matchesCronField(field: string, value: number, min: number, max: number
   return false;
 }
 
-/** Evaluates a standard 5-field cron expression (`min hour dom month dow`) against `date`. */
-export function matchesCronExpression(expr: string, date: Date): boolean {
+export interface CronDateParts {
+  minute: number;
+  hour: number;
+  day: number;
+  month: number;
+  dow: number;
+}
+
+/** Evaluates a standard 5-field cron expression (`min hour dom month dow`) against broken-down date parts. */
+export function matchesCronParts(expr: string, parts: CronDateParts): boolean {
   const fields = expr.trim().split(/\s+/);
   if (fields.length !== 5) return false;
   const [minF, hourF, domF, monthF, dowF] = fields as [string, string, string, string, string];
   return (
-    matchesCronField(minF, date.getMinutes(), 0, 59) &&
-    matchesCronField(hourF, date.getHours(), 0, 23) &&
-    matchesCronField(domF, date.getDate(), 1, 31) &&
-    matchesCronField(monthF, date.getMonth() + 1, 1, 12) &&
-    matchesCronField(dowF, date.getDay(), 0, 6)
+    matchesCronField(minF, parts.minute, 0, 59) &&
+    matchesCronField(hourF, parts.hour, 0, 23) &&
+    matchesCronField(domF, parts.day, 1, 31) &&
+    matchesCronField(monthF, parts.month, 1, 12) &&
+    matchesCronField(dowF, parts.dow, 0, 6)
   );
+}
+
+/** Evaluates a standard 5-field cron expression (`min hour dom month dow`) against `date`. */
+export function matchesCronExpression(expr: string, date: Date): boolean {
+  return matchesCronParts(expr, {
+    minute: date.getMinutes(),
+    hour: date.getHours(),
+    day: date.getDate(),
+    month: date.getMonth() + 1,
+    dow: date.getDay(),
+  });
 }
 
 /** Tracks consecutive runtime failures per extension and signals 3-strike circuit breaker trips. */

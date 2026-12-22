@@ -45,6 +45,10 @@ import {
   type UpsertWorldExtensionInput,
   type WorldExtensionConfigRecord,
 } from "./extensions-store.js";
+import {
+  ExtensionsGovernanceStore,
+  type WorldExtensionScheduleRunRecord,
+} from "./extensions-governance-store.js";
 import type {
   WorldAccountRecord,
   WorldApprovalEffect,
@@ -57,6 +61,8 @@ import type {
   WorldExtensionRecord,
   WorldExtensionRevisionRecord,
   WorldExtensionRevisionStatus,
+  WorldExtensionRuntimeLogEntry,
+  WorldExtensionRuntimeLogStats,
   WorldFilterRevisionRecord,
   WorldFilterRevisionStatus,
   WorldHookFilterDirection,
@@ -91,6 +97,7 @@ export type {
   PatchWorldExtensionInput,
   RecordExtensionRevisionInput,
   WorldExtensionConfigRecord,
+  WorldExtensionScheduleRunRecord,
 };
 
 export type WorldState = WorldStateRepo;
@@ -106,6 +113,7 @@ export class WorldStateRepo {
   private readonly automation: AutomationStore;
   private readonly revisionsWatermarks: RevisionsWatermarksStore;
   private readonly extensions: ExtensionsStore;
+  private readonly extGovernance: ExtensionsGovernanceStore;
 
   constructor(private readonly db: DatabaseSync) {
     const ensure = () => this.ensureSchema();
@@ -114,6 +122,7 @@ export class WorldStateRepo {
     this.automation = new AutomationStore(db, ensure);
     this.revisionsWatermarks = new RevisionsWatermarksStore(db, ensure);
     this.extensions = new ExtensionsStore(db, ensure);
+    this.extGovernance = new ExtensionsGovernanceStore(db, ensure);
   }
 
   private ensureSchema(): void {
@@ -471,5 +480,43 @@ export class WorldStateRepo {
 
   listExtensionConfigs(extName: string): WorldExtensionConfigRecord[] {
     return this.extensions.listExtensionConfigs(extName);
+  }
+
+  // ---- Extension Governance: Persistent Runtime Logs & Cron Windows ----
+
+  appendExtensionLog(entry: WorldExtensionRuntimeLogEntry): void {
+    this.extGovernance.appendExtensionLog(entry);
+  }
+
+  listExtensionLogs(extName: string, limit?: number): WorldExtensionRuntimeLogEntry[] {
+    return this.extGovernance.listExtensionLogs(extName, limit);
+  }
+
+  getExtensionLogStats(extName: string): WorldExtensionRuntimeLogStats {
+    return this.extGovernance.getExtensionLogStats(extName);
+  }
+
+  clearExtensionLogs(extName: string): void {
+    this.extGovernance.clearExtensionLogs(extName);
+  }
+
+  getExtensionScheduleRun(
+    extName: string,
+    scheduleId: string,
+  ): WorldExtensionScheduleRunRecord | null {
+    return this.extGovernance.getExtensionScheduleRun(extName, scheduleId);
+  }
+
+  recordExtensionScheduleRun(
+    extName: string,
+    scheduleId: string,
+    windowKey: string,
+    triggeredAt?: string,
+  ): void {
+    this.extGovernance.recordExtensionScheduleRun(extName, scheduleId, windowKey, triggeredAt);
+  }
+
+  deleteExtensionGovernanceData(extName: string): void {
+    this.extGovernance.deleteExtensionGovernanceData(extName);
   }
 }

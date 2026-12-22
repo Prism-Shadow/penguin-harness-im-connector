@@ -24,8 +24,8 @@ import type {
   WorldPlatform,
 } from "../shared/vocabulary.js";
 import type { WorldExtensionManager } from "./extension-manager.js";
+import { matchesExtensionScope } from "./extension-governance.js";
 import { mapReplyButtons } from "./extension-pipeline.js";
-import { matchesFilterScope } from "./hook-filters.js";
 import {
   asNonEmptyString,
   asRecord,
@@ -444,7 +444,7 @@ function resolveTargetButtonExtension(
     };
   }
 
-  if (!matchesFilterScope(ext.scopeKey, scopeKey)) {
+  if (!matchesExtensionScope(ext, scopeKey)) {
     host.recordActivity({
       kind: "extension",
       status: "warning",

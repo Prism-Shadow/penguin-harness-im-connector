@@ -9,6 +9,7 @@ export * from "./governance-store.js";
 export * from "./automation-store.js";
 export * from "./revisions-watermarks-store.js";
 export * from "./extensions-store.js";
+export * from "./extensions-governance-store.js";
 export * from "./world-state-repo.js";
 export * from "./history-repo.js";
 export * from "./auth-vault.js";

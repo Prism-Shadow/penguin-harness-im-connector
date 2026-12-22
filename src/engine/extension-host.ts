@@ -34,6 +34,10 @@ import {
   ExtensionCircuitBreaker,
   matchesCronExpression,
 } from "./extension-runtime-utils.js";
+import {
+  formatCronWindowKey,
+  matchesCronExpressionInTimezone,
+} from "./extension-governance.js";
 
 export {
   DEFAULT_EXTENSION_CIRCUIT_BREAKER_THRESHOLD,
@@ -51,6 +55,7 @@ export interface ExtensionInvokeResult {
   repliedText?: string;
   handoffPrompt?: string;
   durationMs: number;
+  sessionRuns?: number;
 }
 
 export interface ExtensionLoadResult {
@@ -87,7 +92,12 @@ export interface ExtensionHostCallbacks {
   ask?: (extName: string, scopeKey: string, question: string, options: unknown[]) => Promise<unknown> | unknown;
   sessionRun?: (extName: string, scopeKey: string, opts: Record<string, unknown>) => Promise<unknown> | unknown;
   onLog?: (extName: string | undefined, level: string, message: string) => void;
-  onScheduleTick?: (extName: string, scheduleId: string, scopeKey: string) => Promise<void> | void;
+  onScheduleTick?: (
+    extName: string,
+    scheduleId: string,
+    scopeKey: string,
+    meta?: { windowKey?: string; timezone?: string; catchUp?: boolean },
+  ) => Promise<void> | void;
 }
 
 export interface WorldExtensionHostOptions {
@@ -105,6 +115,7 @@ interface PendingRpcCall {
   timeoutMs: number;
   paused: boolean;
   method: string;
+  sessionRuns: number;
 }
 
 interface PendingWaiter {
@@ -120,6 +131,7 @@ interface CronScheduleEntry {
   scheduleId: string;
   scopeKey: string;
   cron: string;
+  timezone?: string;
   lastMinuteKey: string;
 }
 
@@ -325,11 +337,19 @@ export class WorldExtensionHost {
       this.pendingCalls.delete(msg.id);
       if (pending.timer) clearTimeout(pending.timer);
       if (msg.ok) {
-        pending.resolve(msg.result);
+        const resVal =
+          pending.method === "invoke" && msg.result && typeof msg.result === "object" && !Array.isArray(msg.result)
+            ? { ...(msg.result as Record<string, unknown>), sessionRuns: pending.sessionRuns }
+            : msg.result;
+        pending.resolve(resVal);
       } else {
         const errObj = (msg.error ?? {}) as { message?: string; code?: string };
-        const err = new Error(errObj.message || "Extension RPC error") as Error & { code?: string };
+        const err = new Error(errObj.message || "Extension RPC error") as Error & {
+          code?: string;
+          sessionRuns?: number;
+        };
         if (errObj.code) err.code = errObj.code;
+        if (pending.sessionRuns > 0) err.sessionRuns = pending.sessionRuns;
         pending.reject(err);
       }
       return;
@@ -397,6 +417,7 @@ export class WorldExtensionHost {
         timeoutMs,
         paused: false,
         method,
+        sessionRuns: 0,
       };
       this.pendingCalls.set(id, pending);
       this.startCallTimer(id, pending);
@@ -508,6 +529,10 @@ export class WorldExtensionHost {
       }
       if (method === "sessionRun") {
         if (!cb.sessionRun) return reply(true, { ok: false, text: "", error: "session_runner_unavailable" });
+        if (params.dryRun !== true && callId) {
+          const pending = this.pendingCalls.get(callId);
+          if (pending) pending.sessionRuns += 1;
+        }
         return reply(true, await this.runPausedRpc(callId, () => cb.sessionRun!(extName, scopeKey, params)));
       }
       if (method === "waitNextMessage") {
@@ -649,6 +674,7 @@ export class WorldExtensionHost {
       logs: string[];
       repliedText?: string;
       handoffPrompt?: string;
+      sessionRuns?: number;
     }>(
       method,
       {
@@ -762,6 +788,7 @@ export class WorldExtensionHost {
             scheduleId,
             scopeKey: ext.scopeKey,
             cron: spec.cron.trim(),
+            ...(spec.timezone?.trim() ? { timezone: spec.timezone.trim() } : {}),
             lastMinuteKey: "",
           });
         } else {
@@ -778,13 +805,16 @@ export class WorldExtensionHost {
     this.cronEntries = nextCrons;
     if (this.cronEntries.length > 0) {
       this.cronTicker = setInterval(() => {
-        const now = new Date();
-        const minuteKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${now.getHours()}-${now.getMinutes()}`;
+        const nowMs = Date.now();
         for (const entry of this.cronEntries) {
-          if (entry.lastMinuteKey === minuteKey) continue;
-          if (matchesCronExpression(entry.cron, now)) {
-            entry.lastMinuteKey = minuteKey;
-            void this.opts.callbacks.onScheduleTick?.(entry.extName, entry.scheduleId, entry.scopeKey);
+          const windowKey = formatCronWindowKey(nowMs, entry.timezone);
+          if (entry.lastMinuteKey === windowKey) continue;
+          if (matchesCronExpressionInTimezone(entry.cron, nowMs, entry.timezone)) {
+            entry.lastMinuteKey = windowKey;
+            void this.opts.callbacks.onScheduleTick?.(entry.extName, entry.scheduleId, entry.scopeKey, {
+              windowKey,
+              ...(entry.timezone ? { timezone: entry.timezone } : {}),
+            });
           }
         }
       }, 15_000);

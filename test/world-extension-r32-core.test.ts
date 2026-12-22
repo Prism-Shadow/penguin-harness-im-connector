@@ -5,7 +5,7 @@
  * - `manifest.priority` ordering & `manifest.observe: true` non-short-circuiting observer mode
  * - `ctx.history` default platform system-noise filtering & `includeSystemNoise: true` opt-in
  * - Stateful multi-step `dryRunExtension({ steps: [...] })`, `mockSessionText`, and button interaction dry-run
- * - 30-entry per-extension runtime log ring buffer (`listExtensionLogs`, `clearExtensionLogs`)
+ * - 50-entry per-extension persistent runtime log ring buffer (`listExtensionLogs`, `clearExtensionLogs`)
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -456,7 +456,7 @@ describe("Round 32 C13 — Extension Runtime Core Foundation", () => {
     expect(mgr.readDataFile("stateful-ext", "notes/run.txt")).toBeNull();
   });
 
-  it("records up to 30 runtime log entries per extension including ctx.log, duration, and errors", async () => {
+  it("records up to 50 runtime log entries per extension including ctx.log, duration, and errors", async () => {
     const h = await createHarness();
     const mgr = h.controller.getExtensionManager();
     const scope = "telegram/bot-log/group/-400";
@@ -477,8 +477,8 @@ describe("Round 32 C13 — Extension Runtime Core Foundation", () => {
       };`,
     });
 
-    // Trigger 32 successful invocations + 1 error -> ring buffer caps at 30
-    for (let i = 1; i <= 32; i += 1) {
+    // Trigger 52 successful invocations + 1 error -> rolling cap is 50
+    for (let i = 1; i <= 52; i += 1) {
       await mgr.dispatchPreGateEvent({
         kind: "message",
         subType: "text",
@@ -511,17 +511,17 @@ describe("Round 32 C13 — Extension Runtime Core Foundation", () => {
     expect(errRes.error).toContain("intentional_boom");
 
     const logs = mgr.listExtensionLogs("logger-ext");
-    expect(logs).toHaveLength(30);
+    expect(logs).toHaveLength(50);
     // Newest entry is the error
     expect(logs[0]?.ok).toBe(false);
     expect(logs[0]?.action).toBe("error");
     expect(logs[0]?.error).toContain("intentional_boom");
     expect(typeof logs[0]?.durationMs).toBe("number");
-    // Next entry is #32 with ctx.log captured
+    // Next entry is #52 with ctx.log captured
     expect(logs[1]?.ok).toBe(true);
     expect(logs[1]?.action).toBe("reply");
-    expect(logs[1]?.logs).toContain("ping:#32");
-    expect(logs[1]?.detail).toContain("pong:#32");
+    expect(logs[1]?.logs).toContain("ping:#52");
+    expect(logs[1]?.detail).toContain("pong:#52");
 
     // Limit parameter & clearExtensionLogs
     expect(mgr.listExtensionLogs("logger-ext", 5)).toHaveLength(5);

@@ -485,6 +485,7 @@ export function buildExtensionCapabilitiesReport(
     enabled: ext.enabled,
     status: ext.status,
     scopeKey: ext.scopeKey,
+    ...(ext.scopePolicy ? { scopePolicy: ext.scopePolicy } : {}),
     priority:
       typeof ext.manifest.priority === "number" && Number.isFinite(ext.manifest.priority)
         ? ext.manifest.priority

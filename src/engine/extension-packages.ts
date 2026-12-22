@@ -20,6 +20,7 @@ import {
   type WorldPlatform,
 } from "../shared/vocabulary.js";
 import type { ExtensionHostCallbacks } from "./extension-host.js";
+import { enforceExtensionDataDirQuota } from "./extension-governance.js";
 import { atomicWriteScriptFile } from "./filter-source.js";
 import { resolveSafeExtensionPath, validateExtensionSyntax } from "./extension-storage.js";
 import { sanitizePlatformHistoryNoise } from "./proactive-ops.js";
@@ -410,6 +411,7 @@ export function writeExtensionDataFile(
   extName: string,
   relPath: string,
   data: string | Buffer,
+  quotaOpts?: { maxTotalBytes?: number; maxFiles?: number },
 ): WorldExtensionDataFileInfo {
   const { relPath: norm, fullPath } = resolveSafeDataFilePath(dataDir, relPath);
   const buf = typeof data === "string" ? Buffer.from(data, "utf8") : data;
@@ -420,6 +422,7 @@ export function writeExtensionDataFile(
       `扩展数据文件体积超过 ${Math.floor(MAX_DATA_FILE_BYTES / 1024 / 1024)} MB 上限。`,
     );
   }
+  enforceExtensionDataDirQuota(dataDir, norm, buf.byteLength, quotaOpts);
   fs.mkdirSync(path.dirname(fullPath), { recursive: true });
   fs.writeFileSync(fullPath, buf);
   const stat = fs.statSync(fullPath);
@@ -678,7 +681,12 @@ export interface HostCallbackWiringInput {
     isolate?: boolean;
     timeoutMs?: number;
   }) => Promise<WorldExtensionSessionRunResult>;
-  onScheduleTick: (extName: string, scheduleId: string, scopeKey: string) => Promise<void>;
+  onScheduleTick: (
+    extName: string,
+    scheduleId: string,
+    scopeKey: string,
+    meta?: { windowKey?: string; timezone?: string; catchUp?: boolean },
+  ) => Promise<void>;
 }
 
 /** Builds the full `ExtensionHostCallbacks` table bridging worker reverse-RPC calls to host services. */

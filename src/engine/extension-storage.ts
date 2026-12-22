@@ -18,20 +18,23 @@ import type {
   WorldExtensionDryRunInput,
   WorldExtensionDryRunResult,
   WorldExtensionHookName,
+  WorldExtensionMode,
+  WorldExtensionPackageKind,
   WorldExtensionRecord,
   WorldExtensionRevisionRecord,
+  WorldExtensionRevisionSource,
   WorldExtensionRuntimeLogEntry,
   WorldPlatform,
 } from "../shared/vocabulary.js";
 import { sanitizeFilterChildEnv } from "./hook-filters.js";
-import { atomicWriteScriptFile } from "./filter-source.js";
+import { atomicWriteScriptFile, sha256Text } from "./filter-source.js";
 import type { WorldCommandRegistry } from "./command-registry.js";
 import type { ExtensionCircuitBreaker, ExtensionInvokeResult, WorldExtensionHost } from "./extension-host.js";
 import { WorldControllerError, type ActivityRecordInput } from "./runtime-bridge.js";
 
 export const WORLD_EXTENSIONS_DIRNAME = "world-extensions";
 export const MAX_EXTENSION_SOURCE_BYTES = 256 * 1024;
-export const MAX_RUNTIME_LOGS_PER_EXT = 30;
+export const MAX_RUNTIME_LOGS_PER_EXT = 50;
 const VALID_EXT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 
 /** Sorts extensions by manifest `priority` ascending (default 100), tie-breaking by createdAt & name. */
@@ -394,6 +397,186 @@ export async function applyExtensionWriteApproval(
       summary: `扩展写入失败：${err instanceof Error ? err.message : String(err)}`,
     };
   }
+}
+
+/** Commits a loaded extension + revision snapshot to SQLite and syncs runtime registries. */
+export async function commitLoadedExtensionRecord(args: {
+  worldState: WorldState;
+  host: WorldExtensionHost;
+  circuitBreaker: ExtensionCircuitBreaker;
+  syncRegistries: () => void;
+  safeName: string;
+  filePath: string;
+  sourceCode: string;
+  manifest: WorldExtensionRecord["manifest"];
+  packageKind: WorldExtensionPackageKind;
+  existing: WorldExtensionRecord | null;
+  scopeKey?: string;
+  title?: string;
+  description?: string;
+  mode?: WorldExtensionMode;
+  enabled?: boolean;
+  note?: string;
+  source?: WorldExtensionRevisionSource;
+}): Promise<{ extension: WorldExtensionRecord; revision: WorldExtensionRevisionRecord }> {
+  const { safeName, filePath, sourceCode, manifest, packageKind, existing } = args;
+  const enabled = args.enabled ?? existing?.enabled ?? true;
+  const mode: WorldExtensionMode = args.mode ?? existing?.mode ?? "standard";
+  const scopeKey = (args.scopeKey ?? existing?.scopeKey ?? "*").trim() || "*";
+  const title = (args.title?.trim() || manifest.title || existing?.title || safeName).trim();
+  const description =
+    args.description !== undefined ? args.description : manifest.description || existing?.description || "";
+  const revision = args.worldState.recordExtensionRevision({
+    extName: safeName,
+    contentSha256: sha256Text(sourceCode),
+    sourceCode,
+    note: args.note?.trim() || (existing ? "update" : "create"),
+    source: args.source ?? "local",
+    status: "active",
+  });
+  const extension = args.worldState.upsertExtension({
+    name: safeName,
+    title,
+    description,
+    filePath,
+    scopeKey,
+    enabled,
+    mode,
+    status: enabled ? "active" : "disabled",
+    consecutiveFailures: 0,
+    activeRevision: revision.revision,
+    manifest: { ...manifest, packageKind },
+    packageKind,
+    lastError: null,
+  });
+  args.circuitBreaker.reset(safeName);
+  if (!enabled) await args.host.unloadExtension(safeName);
+  args.syncRegistries();
+  return { extension, revision };
+}
+
+/** Syntax-checks, atomically writes, hot-loads, and commits a single-file `.mjs` extension. */
+export async function executeSaveExtensionSource(args: {
+  worldState: WorldState;
+  host: WorldExtensionHost;
+  circuitBreaker: ExtensionCircuitBreaker;
+  extensionsDir: string;
+  syncRegistries: () => void;
+  recordActivity?: (input: ActivityRecordInput) => void;
+  input: {
+    name: string;
+    sourceCode: string;
+    scopeKey?: string;
+    title?: string;
+    description?: string;
+    mode?: WorldExtensionMode;
+    enabled?: boolean;
+    note?: string;
+    source?: WorldExtensionRevisionSource;
+  };
+}): Promise<{ extension: WorldExtensionRecord; revision: WorldExtensionRevisionRecord }> {
+  const { input } = args;
+  const { safeName, filePath } = resolveSafeExtensionPath(args.extensionsDir, input.name);
+  validateExtensionSyntax(args.extensionsDir, input.sourceCode, `${safeName}.mjs`);
+
+  const existing = args.worldState.findExtension(safeName);
+  const prevDiskContent = fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : null;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  atomicWriteScriptFile(filePath, input.sourceCode);
+
+  let loadedManifest: WorldExtensionRecord["manifest"];
+  try {
+    loadedManifest = (await args.host.loadExtension(safeName, filePath)).manifest;
+  } catch (err) {
+    try {
+      if (prevDiskContent !== null) atomicWriteScriptFile(filePath, prevDiskContent);
+      else if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch {
+      // best-effort disk restore
+    }
+    throw new WorldControllerError(
+      400,
+      "extension_load_failed",
+      `扩展「${safeName}」加载校验失败，已放弃保存：${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  const saved = await commitLoadedExtensionRecord({
+    worldState: args.worldState,
+    host: args.host,
+    circuitBreaker: args.circuitBreaker,
+    syncRegistries: args.syncRegistries,
+    safeName,
+    filePath,
+    sourceCode: input.sourceCode,
+    manifest: loadedManifest,
+    packageKind: "single_file",
+    existing,
+    ...(input.scopeKey !== undefined ? { scopeKey: input.scopeKey } : {}),
+    ...(input.title !== undefined ? { title: input.title } : {}),
+    ...(input.description !== undefined ? { description: input.description } : {}),
+    ...(input.mode !== undefined ? { mode: input.mode } : {}),
+    ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+    ...(input.note !== undefined ? { note: input.note } : {}),
+    ...(input.source !== undefined ? { source: input.source } : {}),
+  });
+
+  args.recordActivity?.({
+    kind: "extension",
+    status: "ok",
+    ...(saved.extension.scopeKey !== "*" ? { scopeKey: saved.extension.scopeKey } : {}),
+    summary: `已保存并热加载扩展「${saved.extension.title}」（${safeName} rev #${saved.revision.revision}）`,
+    detail: `hooks=${loadedManifest.hooks.join(",") || "none"}; commands=${(loadedManifest.commands ?? []).map((c) => "/" + c.name).join(",") || "none"}`,
+  });
+  return saved;
+}
+
+/** Reloads an extension from disk, records a new revision if changed, and syncs registries. */
+export async function executeReloadExtension(args: {
+  worldState: WorldState;
+  host: WorldExtensionHost;
+  circuitBreaker: ExtensionCircuitBreaker;
+  extensionsDir: string;
+  extension: WorldExtensionRecord;
+  sourceCode: string;
+  sha256: string;
+  syncRegistries: () => void;
+}): Promise<WorldExtensionRecord> {
+  const { worldState, host, circuitBreaker, extensionsDir, extension, sourceCode, sha256, syncRegistries } = args;
+  const isDir = extension.packageKind === "directory" && Boolean(extension.packageDir);
+  const filePath = isDir ? extension.filePath : resolveSafeExtensionPath(extensionsDir, extension.name).filePath;
+  validateExtensionSyntax(extensionsDir, sourceCode, path.basename(filePath));
+  if (isDir) await host.restartWorker();
+  const loaded = await host.loadExtension(extension.name, filePath);
+
+  const activeRev = worldState.getActiveExtensionRevision(extension.name);
+  let revNum = extension.activeRevision;
+  if (!activeRev || activeRev.contentSha256 !== sha256) {
+    revNum = worldState.recordExtensionRevision({
+      extName: extension.name,
+      contentSha256: sha256,
+      sourceCode,
+      note: "reload",
+      source: "local",
+      status: "active",
+    }).revision;
+  }
+
+  const updated = worldState.patchExtension(extension.name, {
+    filePath,
+    title: loaded.manifest.title || extension.title,
+    description: loaded.manifest.description || extension.description,
+    activeRevision: revNum,
+    status: extension.enabled ? "active" : "disabled",
+    consecutiveFailures: 0,
+    manifest: loaded.manifest,
+    packageKind: isDir ? "directory" : "single_file",
+    lastError: null,
+  })!;
+  circuitBreaker.reset(extension.name);
+  if (!updated.enabled) await host.unloadExtension(extension.name);
+  syncRegistries();
+  return updated;
 }
 
 /** Rolls an extension back to a recorded healthy revision, reloads it, and syncs registries. */

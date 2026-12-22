@@ -6,6 +6,7 @@ export * from "./command-registry.js";
 export * from "./extension-templates.js";
 export * from "./extension-packs.js";
 export * from "./extension-host.js";
+export * from "./extension-governance.js";
 export * from "./extension-packages.js";
 export * from "./extension-manager.js";
 export * from "./extension-pipeline.js";

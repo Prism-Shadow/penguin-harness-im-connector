@@ -135,6 +135,12 @@ function sanitizeSchedules(raw) {
     if (typeof item.cron === "string" && item.cron.trim() !== "") {
       spec.cron = item.cron.trim();
     }
+    if (typeof item.timezone === "string" && item.timezone.trim() !== "") {
+      spec.timezone = item.timezone.trim();
+    }
+    if (typeof item.catchUpWindowMs === "number" && Number.isFinite(item.catchUpWindowMs) && item.catchUpWindowMs >= 0) {
+      spec.catchUpWindowMs = Math.floor(item.catchUpWindowMs);
+    }
     if (typeof item.description === "string" && item.description.trim() !== "") {
       spec.description = item.description.trim();
     }

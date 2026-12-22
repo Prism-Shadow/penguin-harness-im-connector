@@ -19,6 +19,8 @@ import {
   type WorldExtensionRevisionRecord,
   type WorldExtensionRevisionSource,
   type WorldExtensionRevisionStatus,
+  type WorldExtensionScheduleSpec,
+  type WorldExtensionScopePolicy,
   type WorldExtensionStatus,
 } from "../shared/vocabulary.js";
 
@@ -37,6 +39,7 @@ export interface UpsertWorldExtensionInput {
   description?: string;
   filePath: string;
   scopeKey?: string;
+  scopePolicy?: WorldExtensionScopePolicy | null;
   enabled?: boolean;
   mode?: WorldExtensionMode;
   status?: WorldExtensionStatus;
@@ -52,6 +55,7 @@ export interface PatchWorldExtensionInput {
   description?: string;
   filePath?: string;
   scopeKey?: string;
+  scopePolicy?: WorldExtensionScopePolicy | null;
   enabled?: boolean;
   mode?: WorldExtensionMode;
   status?: WorldExtensionStatus;
@@ -90,13 +94,60 @@ function normalizeRevisionStatus(raw: unknown): WorldExtensionRevisionStatus {
   return "history";
 }
 
+function parseScopePolicyJson(raw: unknown): WorldExtensionScopePolicy | undefined {
+  const obj = typeof raw === "string" ? parseJsonObject(raw) : raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+  if (!obj) return undefined;
+  const mode = obj.mode;
+  if (mode !== "all" && mode !== "only" && mode !== "except") return undefined;
+  const rawScopes = Array.isArray(obj.scopes) ? obj.scopes : [];
+  const scopes: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawScopes) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    scopes.push(trimmed);
+  }
+  return { mode, scopes };
+}
+
+function parseManifestSchedules(raw: unknown): WorldExtensionScheduleSpec[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: WorldExtensionScheduleSpec[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    if (!id) continue;
+    const spec: WorldExtensionScheduleSpec = { id };
+    if (typeof rec.intervalMs === "number" && Number.isFinite(rec.intervalMs) && rec.intervalMs > 0) {
+      spec.intervalMs = Math.floor(rec.intervalMs);
+    }
+    if (typeof rec.cron === "string" && rec.cron.trim()) {
+      spec.cron = rec.cron.trim();
+    }
+    if (typeof rec.timezone === "string" && rec.timezone.trim()) {
+      spec.timezone = rec.timezone.trim();
+    }
+    if (typeof rec.catchUpWindowMs === "number" && Number.isFinite(rec.catchUpWindowMs) && rec.catchUpWindowMs >= 0) {
+      spec.catchUpWindowMs = Math.floor(rec.catchUpWindowMs);
+    }
+    if (typeof rec.description === "string" && rec.description.trim()) {
+      spec.description = rec.description.trim();
+    }
+    out.push(spec);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function parseManifest(raw: unknown, fallbackName: string, fallbackTitle: string): WorldExtensionManifest {
   const obj = parseJsonObject(raw);
   const hooks = Array.isArray(obj.hooks)
     ? obj.hooks.filter((h): h is WorldExtensionManifest["hooks"][number] => typeof h === "string")
     : [];
   const commands = Array.isArray(obj.commands) ? obj.commands : undefined;
-  const schedules = Array.isArray(obj.schedules) ? obj.schedules : undefined;
+  const schedules = parseManifestSchedules(obj.schedules);
   const entry = typeof obj.entry === "string" && obj.entry.trim() ? obj.entry.trim() : undefined;
   const packageKind: WorldExtensionPackageKind | undefined =
     obj.packageKind === "directory" || obj.packageKind === "single_file" ? obj.packageKind : undefined;
@@ -131,12 +182,14 @@ function mapExtensionRow(row: Record<string, unknown>): WorldExtensionRecord {
     typeof row.last_error === "string" && row.last_error.trim() !== ""
       ? row.last_error.trim()
       : undefined;
+  const scopePolicy = parseScopePolicyJson(row.scope_policy_json);
   return {
     name,
     title,
     description: String(row.description ?? ""),
     filePath,
     scopeKey: String(row.scope_key ?? "*"),
+    ...(scopePolicy ? { scopePolicy } : {}),
     enabled: Number(row.enabled ?? 1) !== 0,
     mode: normalizeMode(row.mode),
     status: normalizeStatus(row.status),
@@ -237,19 +290,27 @@ export class ExtensionsStore {
       ? { ...baseManifest, packageKind: effectivePkgKind }
       : baseManifest;
     const lastError = input.lastError === undefined ? (existing?.lastError ?? null) : input.lastError;
+    const resolvedScopePolicy =
+      input.scopePolicy === null
+        ? null
+        : input.scopePolicy !== undefined
+          ? (parseScopePolicyJson(input.scopePolicy) ?? null)
+          : (existing?.scopePolicy ?? null);
+    const scopePolicyJson = resolvedScopePolicy ? JSON.stringify(resolvedScopePolicy) : null;
     const createdAt = existing?.createdAt || now;
 
     this.db
       .prepare(
         `INSERT INTO world_extensions (
-           name, title, description, file_path, scope_key, enabled, mode, status,
+           name, title, description, file_path, scope_key, scope_policy_json, enabled, mode, status,
            consecutive_failures, active_revision, manifest_json, last_error, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(name) DO UPDATE SET
            title = excluded.title,
            description = excluded.description,
            file_path = excluded.file_path,
            scope_key = excluded.scope_key,
+           scope_policy_json = excluded.scope_policy_json,
            enabled = excluded.enabled,
            mode = excluded.mode,
            status = excluded.status,
@@ -265,6 +326,7 @@ export class ExtensionsStore {
         description,
         input.filePath.trim(),
         scopeKey,
+        scopePolicyJson,
         enabled ? 1 : 0,
         mode,
         status,
@@ -287,6 +349,11 @@ export class ExtensionsStore {
       description: patch.description ?? existing.description,
       filePath: patch.filePath ?? existing.filePath,
       scopeKey: patch.scopeKey ?? existing.scopeKey,
+      ...(patch.scopePolicy !== undefined
+        ? { scopePolicy: patch.scopePolicy }
+        : existing.scopePolicy
+          ? { scopePolicy: existing.scopePolicy }
+          : {}),
       enabled: patch.enabled ?? existing.enabled,
       mode: patch.mode ?? existing.mode,
       status: patch.status ?? existing.status,
@@ -307,6 +374,8 @@ export class ExtensionsStore {
     this.db.prepare("DELETE FROM world_extension_revisions WHERE ext_name = ?").run(trimmed);
     this.db.prepare("DELETE FROM world_extension_kv WHERE ext_name = ?").run(trimmed);
     this.db.prepare("DELETE FROM world_extension_configs WHERE ext_name = ?").run(trimmed);
+    this.db.prepare("DELETE FROM world_extension_logs WHERE ext_name = ?").run(trimmed);
+    this.db.prepare("DELETE FROM world_extension_schedule_runs WHERE ext_name = ?").run(trimmed);
     return Number(res.changes ?? 0) > 0;
   }
 
