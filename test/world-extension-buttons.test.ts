@@ -725,7 +725,7 @@ describe("C14 group-digest Interactive Button E2E (Telegram / Feishu / Discord v
         },
       },
     });
-    expect(clickRes).toMatchObject({ outcome: "observed", reason: "extension_button_reply" });
+    expect(clickRes).toMatchObject({ outcome: "observed", reason: "extension_button_updated" });
     expect(h.dispatchedInputs.length).toBe(llmCallsBeforeClick);
     expect(clickRes.receipts?.[0]?.text).toContain("已零 Token 重新渲染 HTML 视图");
 

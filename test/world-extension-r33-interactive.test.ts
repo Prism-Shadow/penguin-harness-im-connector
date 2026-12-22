@@ -364,6 +364,47 @@ describe("C19.1 wext: Automatic Platform ACK, updateOrigin: true In-Place Edit &
     expect(h.sentOutbound.at(-1)?.req.text).toBe("UPDATED:edit_failed");
   }, 20_000);
 
+  it("updates original card in-place AND sends companion attachment when updateOrigin: true is combined with files", async () => {
+    const h = await createInteractiveHarness();
+    const mgr = h.controller.getExtensionManager();
+
+    await mgr.saveExtensionSource({
+      name: "board-ext",
+      title: "看板带附件原地更新测试",
+      sourceCode: `export default {
+  async onEvent(event, ctx) {
+    if (event.kind !== "interaction" || event.subType !== "button") return { action: "next" };
+    await ctx.files.write("board.html", "<html><body>Board OK</body></html>");
+    return ctx.reply("✅ 看板已原地更新", {
+      updateOrigin: true,
+      files: [{ dataFile: "board.html", name: "board.html", mimeType: "text/html" }],
+      buttons: [{ id: "refresh", label: "🔄 刷新" }],
+    });
+  },
+};`,
+    });
+
+    const fsRes = await h.controller.ingestFrame({
+      platform: "feishu",
+      botId: "fs1",
+      frame: {
+        header: { event_id: "fs_evt_board_1", event_type: "card.action.trigger" },
+        event: {
+          operator: { open_id: "ou_1", name: "Carol" },
+          context: { open_chat_id: "oc_88", open_message_id: "om_board_1" },
+          action: { value: { callbackData: "wext:board-ext:render" } },
+        },
+      },
+    });
+    expect(fsRes).toMatchObject({ outcome: "observed", reason: "extension_button_updated" });
+    expect(fsRes.receipts).toHaveLength(2);
+    expect(h.calledActions.some((a) => a.platform === "feishu" && a.action === "feishu.card.update" && a.args?.messageId === "om_board_1" && a.args?.text === "✅ 看板已原地更新")).toBe(true);
+    expect(h.sentOutbound).toHaveLength(1);
+    expect(h.sentOutbound[0]?.req.text).toContain("board.html");
+    expect(h.sentOutbound[0]?.req.attachments?.length).toBe(1);
+    expect(h.sentOutbound[0]?.req.buttons).toBeUndefined();
+  }, 20_000);
+
   it("keeps built-in wstop:, wapp:, and wask: prefixes 100% untouched", async () => {
     const h = await createInteractiveHarness();
     const tgScope = "telegram/tg1/group/-1002";

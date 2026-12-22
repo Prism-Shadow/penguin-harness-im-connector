@@ -487,7 +487,7 @@ async function deliverExtensionButtonDecision(
     const buttons = mapReplyButtons(extName, decision.buttons);
     const markdown = decision.markdown ?? deliveryBinding.markdown;
 
-    if (decision.updateOrigin === true && parsed.targetMessageId && (!attachments || attachments.length === 0)) {
+    if (decision.updateOrigin === true && parsed.targetMessageId) {
       const updated = await tryUpdateOriginButtonMessage({
         ...(host.transportSupervisor ? { transportSupervisor: host.transportSupervisor } : {}),
         ...(host.updateOriginMessage ? { updateOriginMessage: host.updateOriginMessage } : {}),
@@ -512,6 +512,21 @@ async function deliverExtensionButtonDecision(
           remoteMessageId: updated.messageId ?? parsed.targetMessageId,
           transportDelivered: true,
         };
+        const receipts: WorldOutboxReceipt[] = [editReceipt];
+        if (attachments && attachments.length > 0) {
+          const names = attachments.map((a) => a.fileName || "附件").join("、");
+          const attReceipt = await host.deliverOutbound({
+            binding: deliveryBinding,
+            chatId: parsed.chatId,
+            ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
+            replyToMessageId: parsed.targetMessageId,
+            text: `📎 ${names}`,
+            markdown: false,
+            attachments,
+            activitySummary: `扩展「${extName}」附带发送按钮产物附件（零 Token）`,
+          });
+          receipts.push(attReceipt);
+        }
         host.recordActivity({
           kind: "extension",
           status: "ok",
@@ -528,7 +543,7 @@ async function deliverExtensionButtonDecision(
           scopeKey,
           eventId: parsed.interactionId,
           ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
-          receipts: [editReceipt],
+          receipts,
         };
       }
     }
