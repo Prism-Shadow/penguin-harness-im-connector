@@ -754,7 +754,7 @@ vi.mock("@prismshadow/penguin-ui", () => ({
       "div",
       { "data-ui": "choice-group" },
       options.map((o) => {
-        const label = String(o.label ?? "");
+        const label = typeof o.label === "string" ? o.label : o.value;
         mocks.renderedButtons.push({ label, onClick: onChange ? () => onChange(o.value) : undefined });
         return h("button", { key: o.value, type: "button", "aria-pressed": o.value === value }, o.label as never);
       }),
@@ -3722,5 +3722,173 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
       .readFileSync(path.join(WEB_ROOT, "components/extensions/ExtensionImportSection.tsx"), "utf8")
       .split(/\r?\n/).length;
     expect(importSectionLines).toBeLessThanOrEqual(260);
+  });
+
+  it("renders C30 upgrade diff preview collapsed by default and expands file list with DiffViewer", async () => {
+    const overview = makeSampleOverview();
+    const { ImportInspectionCard } = await importWeb<{
+      ImportInspectionCard: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionImportInspectionCard.tsx");
+    const { ExtensionImportDiffPreview } = await importWeb<{
+      ExtensionImportDiffPreview: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionImportDiffPreview.tsx");
+
+    const upgradeDiff = [
+      {
+        path: "index.mjs",
+        status: "modified" as const,
+        oldText: 'export default { onCommand(_c, ctx) { return ctx.reply("v1"); } };\n',
+        newText: 'export default { onCommand(_c, ctx) { return ctx.reply("v2-upgraded"); } };\n',
+      },
+      {
+        path: "lib/new.mjs",
+        status: "added" as const,
+        oldText: "",
+        newText: 'export const ADDED_HELPER = "ok";\n',
+      },
+      {
+        path: "templates/old.txt",
+        status: "removed" as const,
+        oldText: "legacy template line\n",
+        newText: "",
+      },
+    ];
+
+    const baseInspection = {
+      ok: true,
+      blocked: false,
+      name: "community-poll",
+      title: "群内投票助手",
+      version: "2.0.0",
+      description: "升级版本测试",
+      packageKind: "directory" as const,
+      sha256: "aabbccddeeff00112233",
+      hooks: ["onCommand" as const],
+      commands: ["投票"],
+      schedules: [],
+      conflictingExtension: true,
+      conflictingCommands: [],
+      capabilities: {
+        usesFetch: false,
+        usesAction: false,
+        usesSessionRun: false,
+        usesFs: false,
+        usesNetworkModules: false,
+        usesProcessModules: false,
+      },
+      findings: [],
+      files: [{ relPath: "index.mjs", size: 64, content: upgradeDiff[0]!.newText }],
+      bundle: {
+        format: "world-ext-bundle@1" as const,
+        exportedAt: "2026-12-22T09:00:00Z",
+        name: "community-poll",
+        packageKind: "directory" as const,
+        manifest: {
+          name: "community-poll",
+          title: "群内投票助手",
+          version: "2.0.0",
+          description: "升级版本测试",
+          hooks: ["onCommand" as const],
+        },
+        files: { "index.mjs": upgradeDiff[0]!.newText },
+        sha256: "aabbccddeeff00112233",
+      },
+      upgradeDiff,
+    };
+
+    const cardBaseProps = {
+      scopes: overview.scopes,
+      selectedScopes: [],
+      overwrite: false,
+      disabled: false,
+      importing: false,
+      onToggleScope: vi.fn(),
+      onToggleOverwrite: vi.fn(),
+      onClear: vi.fn(),
+      onConfirm: vi.fn(),
+    };
+
+    // 1. Default collapsed state shows trigger + file count without mounting DiffViewer yet
+    mocks.renderedButtons.length = 0;
+    const collapsedHtml = renderToStaticMarkup(
+      h(ImportInspectionCard as never, { ...cardBaseProps, inspection: baseInspection }),
+    );
+    expect(collapsedHtml).toContain("查看与当前版本的改动");
+    expect(collapsedHtml).toContain('data-ui="count">3<');
+    expect(collapsedHtml).toContain("个文件");
+    expect(collapsedHtml).not.toContain('data-ui="diff-viewer"');
+
+    // 2. Clicking the disclosure trigger toggles expansion and renders file pills + DiffViewer
+    let isOpen = false;
+    let selectedPath = "index.mjs";
+    mocks.renderedButtons.length = 0;
+    renderToStaticMarkup(
+      h(ExtensionImportDiffPreview as never, {
+        upgradeDiff,
+        open: isOpen,
+        onOpenChange: (next: boolean) => {
+          isOpen = next;
+        },
+        selectedPath,
+        onSelectPath: (nextPath: string) => {
+          selectedPath = nextPath;
+        },
+      }),
+    );
+    const toggleBtn = mocks.renderedButtons.find((b) => b.label === "查看与当前版本的改动");
+    expect(toggleBtn).toBeDefined();
+    toggleBtn!.onClick?.();
+    expect(isOpen).toBe(true);
+
+    mocks.renderedButtons.length = 0;
+    const expandedCardHtml = renderToStaticMarkup(
+      h(ImportInspectionCard as never, {
+        ...cardBaseProps,
+        inspection: baseInspection,
+        defaultDiffOpen: true,
+      }),
+    );
+    expect(expandedCardHtml).toContain('data-ui="diff-viewer"');
+    expect(expandedCardHtml).toContain("index.mjs");
+    expect(expandedCardHtml).toContain("lib/new.mjs");
+    expect(expandedCardHtml).toContain("templates/old.txt");
+    expect(expandedCardHtml).toContain("修改");
+    expect(expandedCardHtml).toContain("新增");
+    expect(expandedCardHtml).toContain("删除");
+    expect(expandedCardHtml).toContain("v1");
+    expect(expandedCardHtml).toContain("v2-upgraded");
+
+    // 3. Clicking another file chip switches the active DiffViewer content
+    mocks.renderedButtons.length = 0;
+    renderToStaticMarkup(
+      h(ExtensionImportDiffPreview as never, {
+        upgradeDiff,
+        open: true,
+        selectedPath,
+        onSelectPath: (nextPath: string) => {
+          selectedPath = nextPath;
+        },
+      }),
+    );
+    mocks.renderedButtons.find((b) => b.label === "lib/new.mjs")?.onClick?.();
+    expect(selectedPath).toBe("lib/new.mjs");
+    const addedDiffHtml = renderToStaticMarkup(
+      h(ExtensionImportDiffPreview as never, {
+        upgradeDiff,
+        open: true,
+        selectedPath,
+      }),
+    );
+    expect(addedDiffHtml).toContain("ADDED_HELPER");
+
+    // 4. Identical re-import renders quiet message without DiffViewer
+    const identicalHtml = renderToStaticMarkup(
+      h(ImportInspectionCard as never, {
+        ...cardBaseProps,
+        inspection: { ...baseInspection, upgradeDiff: [] },
+      }),
+    );
+    expect(identicalHtml).toContain("源码与本机已安装版本完全一致");
+    expect(identicalHtml).not.toContain('data-ui="diff-viewer"');
   });
 });

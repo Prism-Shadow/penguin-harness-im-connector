@@ -19,6 +19,7 @@ import {
   type WorldExtensionPackageKind,
   type WorldExtensionRecord,
   type WorldExtensionScheduleSpec,
+  type WorldExtensionUpgradeDiffEntry,
 } from "../shared/vocabulary.js";
 import type { WorldExtensionManager } from "./extension-manager.js";
 import {
@@ -27,11 +28,9 @@ import {
   readPackageSourceFile,
   validateExtPackageName,
 } from "./extension-packages.js";
-import { inspectExtensionBundle } from "./extension-security.js";
+import { inspectExtensionBundle as inspectExtensionBundleSecurity } from "./extension-security.js";
 import { decodeZipEntries, encodeZipEntries } from "./extension-zip.js";
 import { WorldControllerError } from "./runtime-bridge.js";
-
-export { inspectExtensionBundle };
 
 export const WORLD_EXT_BUNDLE_FORMAT: WorldExtensionBundleFormat = "world-ext-bundle@1";
 export const MAX_BUNDLE_TOTAL_BYTES = 2 * 1024 * 1024;
@@ -500,6 +499,84 @@ export async function parseExtensionBundleInput(input: ParseExtensionBundleInput
     return await fetchRemoteBundle(input.url, input.fetchImpl ?? globalThis.fetch);
   }
   throw new WorldControllerError(400, "missing_bundle_input", "请提供扩展包文件（.wext.json / .zip）或远程链接。");
+}
+
+function readDirectorySourceFilesDefensively(packageDir: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (const info of listPackageSourceFiles(packageDir)) {
+    if (!isAllowedPackageRelPath(info.relPath) || shouldSkipArchivePath(info.relPath)) continue;
+    try {
+      const read = readPackageSourceFile(packageDir, info.relPath);
+      files[read.relPath] = read.content;
+    } catch {
+      // Skip unreadable legacy file defensively
+    }
+  }
+  return files;
+}
+
+function readInstalledSourceFiles(
+  extMgr: WorldExtensionManager,
+  name: string,
+): Record<string, string> {
+  try {
+    return exportExtensionBundle(extMgr, name).files;
+  } catch {
+    const ext = extMgr.findExtension(name.trim());
+    if (!ext) return {};
+    if (ext.packageKind === "directory" && ext.packageDir) {
+      return readDirectorySourceFilesDefensively(ext.packageDir);
+    }
+    try {
+      return { "index.mjs": extMgr.readExtensionSource(ext.name).sourceCode };
+    } catch {
+      return {};
+    }
+  }
+}
+
+function computeUpgradeDiff(
+  extMgr: WorldExtensionManager,
+  bundle: WorldExtensionBundle,
+): WorldExtensionUpgradeDiffEntry[] {
+  try {
+    const currentFiles = readInstalledSourceFiles(extMgr, bundle.name);
+    const allPaths = [...new Set([...Object.keys(currentFiles), ...Object.keys(bundle.files)])].sort();
+    const entries: WorldExtensionUpgradeDiffEntry[] = [];
+    for (const relPath of allPaths) {
+      const hasOld = Object.prototype.hasOwnProperty.call(currentFiles, relPath);
+      const hasNew = Object.prototype.hasOwnProperty.call(bundle.files, relPath);
+      const oldText = hasOld ? (currentFiles[relPath] ?? "") : "";
+      const newText = hasNew ? (bundle.files[relPath] ?? "") : "";
+      if (!hasOld && hasNew) {
+        entries.push({ path: relPath, status: "added", oldText: "", newText });
+      } else if (hasOld && !hasNew) {
+        entries.push({ path: relPath, status: "removed", oldText, newText: "" });
+      } else if (oldText !== newText) {
+        entries.push({ path: relPath, status: "modified", oldText, newText });
+      }
+    }
+    return entries;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Performs ZERO-execution syntax validation, static security scanning,
+ * capability extraction, conflict checks, and (when upgrading an existing
+ * extension) source-only file diff calculation for a bundle.
+ */
+export function inspectExtensionBundle(
+  extMgr: WorldExtensionManager,
+  bundle: WorldExtensionBundle,
+): WorldExtensionImportInspection {
+  const inspection = inspectExtensionBundleSecurity(extMgr, bundle);
+  if (!inspection.conflictingExtension) return inspection;
+  return {
+    ...inspection,
+    upgradeDiff: computeUpgradeDiff(extMgr, bundle),
+  };
 }
 
 /**

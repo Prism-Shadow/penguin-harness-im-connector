@@ -544,3 +544,109 @@ describe("C23 Live Worker ctx.template(relPath) Primitive", () => {
     expect(escapeRun.error).toMatch(/路径穿越|非法/);
   });
 });
+
+describe("C30 Upgrade Diff Computation in Bundle Inspection", () => {
+  it("omits upgradeDiff on fresh install, computes modified/added/removed on directory upgrade, and returns [] on identical re-import", async () => {
+    const env = createTestEnv();
+
+    const baseManifest = {
+      name: "diff-demo",
+      title: "改动对比示例",
+      version: "1.0.0",
+      description: "测试升级文件差异",
+      hooks: ["onCommand" as const],
+      commands: [{ name: "diffdemo", description: "示例", permission: "anyone" as const }],
+      entry: "index.mjs",
+      packageKind: "directory" as const,
+    };
+
+    const initialFiles: Record<string, string> = {
+      "manifest.json": `${JSON.stringify(baseManifest, null, 2)}\n`,
+      "index.mjs": 'export default { onCommand(_c, ctx) { return ctx.reply("v1"); } };\n',
+      "lib/common.mjs": "export const VERSION = 1;\n",
+      "templates/old.txt": "old template content\n",
+    };
+
+    const initialBundle = await parseExtensionBundleInput({
+      bundle: {
+        format: "world-ext-bundle@1",
+        exportedAt: "2026-12-22T00:00:00Z",
+        name: "diff-demo",
+        packageKind: "directory",
+        manifest: baseManifest,
+        files: initialFiles,
+        sha256: computeBundleSha256(initialFiles),
+      },
+    });
+
+    // 1. Fresh install -> conflictingExtension: false, upgradeDiff is undefined
+    const freshInspection = inspectExtensionBundle(env.extMgr, initialBundle);
+    expect(freshInspection.conflictingExtension).toBe(false);
+    expect(freshInspection.upgradeDiff).toBeUndefined();
+
+    // Install initial directory package + write private data/ file to ensure data/ is never diffed
+    await importExtensionBundle(env.extMgr, initialBundle);
+    const installed = env.extMgr.findExtension("diff-demo")!;
+    fs.mkdirSync(path.join(installed.packageDir!, "data"), { recursive: true });
+    fs.writeFileSync(path.join(installed.packageDir!, "data", "private.json"), '{"token":"secret"}');
+
+    // 2. Identical re-import -> conflictingExtension: true, upgradeDiff: []
+    const exportedExact = exportExtensionBundle(env.extMgr, "diff-demo");
+    const identicalInspection = inspectExtensionBundle(env.extMgr, exportedExact);
+    expect(identicalInspection.conflictingExtension).toBe(true);
+    expect(identicalInspection.upgradeDiff).toEqual([]);
+
+    // 3. Upgrade over existing directory package: modify index.mjs, add lib/new.mjs, remove templates/old.txt, keep manifest.json & lib/common.mjs unchanged
+    const upgradedFiles: Record<string, string> = {
+      "manifest.json": exportedExact.files["manifest.json"]!,
+      "index.mjs": 'import { greet } from "./lib/new.mjs";\nexport default { onCommand(_c, ctx) { return ctx.reply(greet()); } };\n',
+      "lib/common.mjs": exportedExact.files["lib/common.mjs"]!,
+      "lib/new.mjs": 'export function greet() { return "v2"; }\n',
+    };
+    const upgradedBundle = await parseExtensionBundleInput({
+      bundle: {
+        format: "world-ext-bundle@1",
+        exportedAt: "2026-12-22T01:00:00Z",
+        name: "diff-demo",
+        packageKind: "directory",
+        manifest: baseManifest,
+        files: upgradedFiles,
+        sha256: computeBundleSha256(upgradedFiles),
+      },
+    });
+
+    const upgradeInspection = inspectExtensionBundle(env.extMgr, upgradedBundle);
+    expect(upgradeInspection.conflictingExtension).toBe(true);
+    expect(upgradeInspection.upgradeDiff).toEqual([
+      {
+        path: "index.mjs",
+        status: "modified",
+        oldText: exportedExact.files["index.mjs"]!,
+        newText: upgradedFiles["index.mjs"]!,
+      },
+      {
+        path: "lib/new.mjs",
+        status: "added",
+        oldText: "",
+        newText: upgradedFiles["lib/new.mjs"]!,
+      },
+      {
+        path: "templates/old.txt",
+        status: "removed",
+        oldText: exportedExact.files["templates/old.txt"]!,
+        newText: "",
+      },
+    ]);
+    // Unchanged files and private data/ files must be omitted
+    expect(upgradeInspection.upgradeDiff?.some((d) => d.path === "manifest.json")).toBe(false);
+    expect(upgradeInspection.upgradeDiff?.some((d) => d.path === "lib/common.mjs")).toBe(false);
+    expect(upgradeInspection.upgradeDiff?.some((d) => d.path.startsWith("data/"))).toBe(false);
+
+    // 4. Defensive fallback: corrupt manifest.json on disk never crashes inspection
+    fs.writeFileSync(path.join(installed.packageDir!, "manifest.json"), "{broken json");
+    const brokenFallback = inspectExtensionBundle(env.extMgr, upgradedBundle);
+    expect(brokenFallback.conflictingExtension).toBe(true);
+    expect(Array.isArray(brokenFallback.upgradeDiff)).toBe(true);
+    expect(brokenFallback.upgradeDiff?.some((d) => d.path === "manifest.json" && d.status === "modified")).toBe(true);
+  });
+});

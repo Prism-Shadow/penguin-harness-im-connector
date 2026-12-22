@@ -17,6 +17,7 @@ import type {
   WorldScopeNode,
 } from "../../../shared/vocabulary.js";
 import { WorldPlatformIcon } from "../WorldPlatformIcon";
+import { ExtensionImportDiffPreview } from "./ExtensionImportDiffPreview";
 import {
   collectImportCapabilityLabels,
   formatExtensionFileSize,
@@ -37,6 +38,7 @@ export interface ImportInspectionCardProps {
   onToggleOverwrite: (checked: boolean) => void;
   onClear: () => void;
   onConfirm: () => void;
+  defaultDiffOpen?: boolean;
 }
 
 function ImportScopePicker({
@@ -119,6 +121,7 @@ export function ImportInspectionCard({
   onToggleOverwrite,
   onClear,
   onConfirm,
+  defaultDiffOpen = false,
 }: ImportInspectionCardProps) {
   const status = resolveImportStatusMeta(inspection);
   const capabilities = collectImportCapabilityLabels(inspection.capabilities);
@@ -183,6 +186,13 @@ export function ImportInspectionCard({
             />
           ))}
         </div>
+      )}
+
+      {inspection.conflictingExtension && inspection.upgradeDiff !== undefined && (
+        <ExtensionImportDiffPreview
+          upgradeDiff={inspection.upgradeDiff}
+          defaultOpen={defaultDiffOpen}
+        />
       )}
 
       <CollapsibleSection title={`查看源码（${inspection.files.length} 个文件）`} defaultOpen={false}>
