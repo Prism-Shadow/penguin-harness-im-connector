@@ -222,6 +222,10 @@ export interface WorldExtensionManifest {
   entry?: string;
   packageKind?: WorldExtensionPackageKind;
   configSchema?: WorldExtensionConfigField[];
+  /** Execution priority (default 100, lower runs earlier). */
+  priority?: number;
+  /** Observer mode (default false): runs side effects without short-circuiting downstream extensions or pipeline. */
+  observe?: boolean;
 }
 
 export type WorldExtensionMode = "standard" | "restricted";
@@ -321,6 +325,22 @@ export interface WorldExtensionDryRunInput {
   scheduleId?: string;
   outboundText?: string;
   eventId?: string;
+  mockSessionText?: string;
+  buttonId?: string;
+  targetMessageId?: string;
+  rawMeta?: Record<string, unknown>;
+  steps?: WorldExtensionDryRunInput[];
+}
+
+export interface WorldExtensionDryRunStepResult {
+  index: number;
+  hook: WorldExtensionHookName;
+  decision: WorldExtensionDecision;
+  durationMs: number;
+  logs: string[];
+  repliedText?: string;
+  handoffPrompt?: string;
+  error?: string;
 }
 
 export interface WorldExtensionDryRunResult {
@@ -333,7 +353,80 @@ export interface WorldExtensionDryRunResult {
   repliedText?: string;
   handoffPrompt?: string;
   error?: string;
+  steps?: WorldExtensionDryRunStepResult[];
   sideEffects: false;
+}
+
+export interface WorldExtensionScopeInfo {
+  scopeKey: string;
+  platform: WorldPlatform;
+  botId: string;
+  chatId: string;
+  chatKind: WorldChatKind;
+  chatLabel?: string;
+  topicLabel?: string;
+  enabled: boolean;
+  bound: boolean;
+  online?: boolean;
+}
+
+export interface WorldExtensionRuntimeLogEntry {
+  id: string;
+  extName: string;
+  hook: WorldExtensionHookName;
+  scopeKey: string;
+  action: WorldExtensionDecision["action"] | "error";
+  durationMs: number;
+  ok: boolean;
+  timestamp: string;
+  logs?: string[];
+  error?: string;
+  detail?: string;
+}
+
+export interface WorldExtensionPackInfo {
+  id: string;
+  name: string;
+  title: string;
+  description: string;
+  packageKind: WorldExtensionPackageKind;
+  category: "productivity" | "curation" | "engagement" | "moderation";
+  tags: string[];
+  commands: string[];
+  hooks: WorldExtensionHookName[];
+  highlights: string[];
+  installed: boolean;
+  enabled?: boolean;
+}
+
+export interface WorldExtensionPlatformActionMatrix {
+  platform: WorldPlatform;
+  onlineAccounts: number;
+  nativeButtons: boolean;
+  actions: string[];
+}
+
+export interface WorldExtensionCapabilitiesReport {
+  runtimeVersion: string;
+  hooks: Array<{ name: WorldExtensionHookName; stage: string; description: string }>;
+  ctxPrimitives: Array<{ name: string; signature: string; description: string }>;
+  decisionActions: Array<{ action: WorldExtensionDecision["action"]; description: string }>;
+  reservedCommands: string[];
+  platforms: WorldExtensionPlatformActionMatrix[];
+  curatedPacks: WorldExtensionPackInfo[];
+  installedExtensions: Array<{
+    name: string;
+    title: string;
+    packageKind: WorldExtensionPackageKind;
+    enabled: boolean;
+    status: WorldExtensionStatus;
+    scopeKey: string;
+    priority: number;
+    observe: boolean;
+    commands: string[];
+    hooks: WorldExtensionHookName[];
+  }>;
+  coldStartRecommendation: string;
 }
 
 export interface WorldExtensionTemplateInfo {

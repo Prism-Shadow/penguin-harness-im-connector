@@ -9,6 +9,14 @@ export * from "./extension-packages.js";
 export * from "./extension-manager.js";
 export * from "./extension-pipeline.js";
 export * from "./extension-runtime-wiring.js";
+export {
+  MAX_RUNTIME_LOGS_PER_EXT,
+  sortExtensionsByPriority,
+} from "./extension-storage.js";
+export {
+  isPlatformSystemNoiseMessage,
+  sanitizePlatformHistoryNoise,
+} from "./proactive-ops.js";
 export * from "./activity-collapse.js";
 export * from "./filter-presets.js";
 export * from "./filter-revisions.js";

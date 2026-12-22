@@ -437,6 +437,15 @@ export class WorldStateRepo {
     return this.extensions.setExtensionKv(extName, scopeKey, key, value);
   }
 
+  incrExtensionKv(
+    extName: string,
+    scopeKey: string,
+    key: string,
+    delta = 1,
+  ): WorldExtensionKvEntry {
+    return this.extensions.incrExtensionKv(extName, scopeKey, key, delta);
+  }
+
   deleteExtensionKv(extName: string, scopeKey: string, key: string): boolean {
     return this.extensions.deleteExtensionKv(extName, scopeKey, key);
   }

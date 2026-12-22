@@ -101,6 +101,9 @@ function parseManifest(raw: unknown, fallbackName: string, fallbackTitle: string
   const packageKind: WorldExtensionPackageKind | undefined =
     obj.packageKind === "directory" || obj.packageKind === "single_file" ? obj.packageKind : undefined;
   const configSchema = normalizeWorldExtensionConfigSchema(obj.configSchema);
+  const priority =
+    typeof obj.priority === "number" && Number.isFinite(obj.priority) ? obj.priority : undefined;
+  const observe = obj.observe === true ? true : undefined;
   return {
     name: typeof obj.name === "string" && obj.name.trim() ? obj.name : fallbackName,
     title: typeof obj.title === "string" && obj.title.trim() ? obj.title : fallbackTitle,
@@ -112,6 +115,8 @@ function parseManifest(raw: unknown, fallbackName: string, fallbackTitle: string
     ...(entry ? { entry } : {}),
     ...(packageKind ? { packageKind } : {}),
     ...(configSchema ? { configSchema } : {}),
+    ...(priority !== undefined ? { priority } : {}),
+    ...(observe ? { observe } : {}),
   };
 }
 
@@ -492,6 +497,45 @@ export class ExtensionsStore {
       )
       .run(ext, scope, k, encoded, now);
     return { extName: ext, scopeKey: scope, key: k, value: parseKvValue(encoded), updatedAt: now };
+  }
+
+  incrExtensionKv(
+    extName: string,
+    scopeKey: string,
+    key: string,
+    delta = 1,
+  ): WorldExtensionKvEntry {
+    this.ensureSchema();
+    const ext = extName.trim();
+    const scope = scopeKey.trim() || "*";
+    const k = key.trim();
+    const safeDelta = typeof delta === "number" && Number.isFinite(delta) ? delta : 1;
+    const now = new Date().toISOString();
+    const row = this.db
+      .prepare(
+        `INSERT INTO world_extension_kv (ext_name, scope_key, k, v_json, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(ext_name, scope_key, k) DO UPDATE SET
+           v_json = CASE
+             WHEN json_valid(world_extension_kv.v_json)
+              AND json_type(world_extension_kv.v_json) IN ('integer', 'real')
+               THEN json(json_extract(world_extension_kv.v_json, '$') + ?)
+             ELSE json(?)
+           END,
+           updated_at = excluded.updated_at
+         RETURNING v_json, updated_at`,
+      )
+      .get(ext, scope, k, JSON.stringify(safeDelta), now, safeDelta, safeDelta) as
+      | { v_json?: unknown; updated_at?: unknown }
+      | undefined;
+    const parsed = row ? Number(parseKvValue(row.v_json)) : safeDelta;
+    return {
+      extName: ext,
+      scopeKey: scope,
+      key: k,
+      value: Number.isFinite(parsed) ? parsed : safeDelta,
+      updatedAt: String(row?.updated_at ?? now),
+    };
   }
 
   deleteExtensionKv(extName: string, scopeKey: string, key: string): boolean {

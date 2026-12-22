@@ -24,6 +24,7 @@ import type {
   WorldCompatibilityResult,
   WorldDeliveryRecord,
   WorldDeliveryState,
+  WorldHistoryMessage,
   WorldOutboxReceipt,
   WorldPlatform,
   WorldPlatformManifest,
@@ -102,6 +103,26 @@ export interface ProactiveOpsPort {
 // ---- Quadrant 1: Active Pull (`getScopeHistory`) ----
 
 const REMOTE_HISTORY_PLATFORMS = new Set<WorldPlatform>(["feishu", "discord", "github"]);
+const FEISHU_UPGRADE_FALLBACK_TEXT = "请升级至最新版本客户端，以查看内容";
+const RECALLED_PLACEHOLDER_LOWER = "this message was recalled";
+const RAW_CARD_TEMPLATE_RE = /^\{\s*"template"\s*:/;
+
+/** Returns true when a history message body is pure platform system noise (e.g. Feishu card fallback, recalled placeholder, raw card template JSON). */
+export function isPlatformSystemNoiseMessage(body: string | undefined): boolean {
+  if (typeof body !== "string") return false;
+  const trimmed = body.trim();
+  if (!trimmed) return false;
+  if (trimmed === FEISHU_UPGRADE_FALLBACK_TEXT) return true;
+  if (trimmed.toLowerCase() === RECALLED_PLACEHOLDER_LOWER) return true;
+  return RAW_CARD_TEMPLATE_RE.test(trimmed);
+}
+
+/** Strips default platform system-noise messages from history results unless opted out. */
+export function sanitizePlatformHistoryNoise(
+  messages: readonly WorldHistoryMessage[],
+): WorldHistoryMessage[] {
+  return messages.filter((m) => !isPlatformSystemNoiseMessage(m.body));
+}
 
 type RemoteHistoryAttempt =
   | { kind: "remote"; response: WorldScopeMessagesResponse }
@@ -192,7 +213,13 @@ async function tryFetchRemoteScopeHistory(
 export async function getScopeHistory(
   port: Pick<ProactiveOpsPort, "worldState" | "messagingHistory" | "transportSupervisor">,
   scopeKey: string,
-  opts: { limit?: number; sinceMs?: number; sinceSeq?: number; beforeSeq?: number } = {},
+  opts: {
+    limit?: number;
+    sinceMs?: number;
+    sinceSeq?: number;
+    beforeSeq?: number;
+    includeSystemNoise?: boolean;
+  } = {},
 ): Promise<WorldScopeMessagesResponse> {
   const trimmedKey = scopeKey.trim();
   const limit = Math.max(1, Math.min(500, Math.floor(opts.limit ?? 30)));
@@ -224,7 +251,11 @@ export async function getScopeHistory(
       limit,
       sinceMs: opts.sinceMs,
     });
-    if (attempt.kind === "remote") return attempt.response;
+    if (attempt.kind === "remote") {
+      if (opts.includeSystemNoise === true) return attempt.response;
+      const cleaned = sanitizePlatformHistoryNoise(attempt.response.messages);
+      return { ...attempt.response, messages: cleaned, count: cleaned.length };
+    }
     if (attempt.kind === "failed") {
       remoteFailure = { errorCode: attempt.errorCode, errorMessage: attempt.errorMessage };
     }
@@ -234,10 +265,12 @@ export async function getScopeHistory(
     trimmedKey,
     omitUndefined({ limit, sinceMs: opts.sinceMs, sinceSeq: opts.sinceSeq, beforeSeq: opts.beforeSeq }),
   );
+  const finalMessages =
+    opts.includeSystemNoise === true ? queried.messages : sanitizePlatformHistoryNoise(queried.messages);
   const fallbackNotice = remoteFailure
     ? `${remoteFailure.errorMessage}${
         queried.retained
-          ? queried.messages.length > 0
+          ? finalMessages.length > 0
             ? "（以下为本机留存记录）"
             : "（本机留存记录为空）"
           : "（本机未开启聊天记录）"
@@ -248,6 +281,8 @@ export async function getScopeHistory(
 
   return {
     ...queried,
+    messages: finalMessages,
+    count: finalMessages.length,
     source: "local_db",
     sourceLabel: remoteFailure
       ? "远端拉取失败（已回退本机）"

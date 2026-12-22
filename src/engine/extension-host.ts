@@ -19,18 +19,30 @@ import path from "node:path";
 import type {
   WorldEvent,
   WorldExtensionDecision,
+  WorldExtensionDryRunStepResult,
   WorldExtensionHookName,
   WorldExtensionKvEntry,
   WorldExtensionManifest,
   WorldExtensionMode,
   WorldExtensionRecord,
+  WorldExtensionScopeInfo,
 } from "../shared/vocabulary.js";
 import { sanitizeFilterChildEnv } from "./hook-filter-exec.js";
 import { EXTENSION_WORKER_SOURCE } from "./extension-worker-source.js";
+import {
+  DEFAULT_EXTENSION_CIRCUIT_BREAKER_THRESHOLD,
+  ExtensionCircuitBreaker,
+  matchesCronExpression,
+} from "./extension-runtime-utils.js";
+
+export {
+  DEFAULT_EXTENSION_CIRCUIT_BREAKER_THRESHOLD,
+  ExtensionCircuitBreaker,
+  matchesCronExpression,
+};
 
 export const DEFAULT_EXTENSION_INVOKE_TIMEOUT_MS = 5_000;
 export const DEFAULT_EXTENSION_WAIT_TIMEOUT_MS = 60_000;
-export const DEFAULT_EXTENSION_CIRCUIT_BREAKER_THRESHOLD = 3;
 export const DEFAULT_SCHEDULE_INTERVAL_MS = 60_000;
 
 export interface ExtensionInvokeResult {
@@ -46,11 +58,25 @@ export interface ExtensionLoadResult {
   pid: number;
 }
 
+export interface ExtensionDryRunBatchStep {
+  hook: WorldExtensionHookName;
+  payload: unknown;
+  scopeKey: string;
+  mockSessionText?: string;
+}
+
+export interface ExtensionDryRunBatchResult {
+  steps: WorldExtensionDryRunStepResult[];
+  durationMs: number;
+}
+
 export interface ExtensionHostCallbacks {
   kvGet: (extName: string, scopeKey: string, key: string) => unknown;
   kvSet: (extName: string, scopeKey: string, key: string, value: unknown) => WorldExtensionKvEntry;
+  kvIncr?: (extName: string, scopeKey: string, key: string, delta?: number) => WorldExtensionKvEntry;
   kvDel: (extName: string, scopeKey: string, key: string) => boolean;
   kvList: (extName: string, scopeKey: string, prefix?: string) => WorldExtensionKvEntry[];
+  listScopes?: (extName: string, filter?: { platform?: string; enabledOnly?: boolean }) => WorldExtensionScopeInfo[];
   readHistory: (extName: string, scopeKey: string, opts?: Record<string, unknown>) => Promise<unknown> | unknown;
   send: (extName: string, scopeKey: string, text: string, opts?: Record<string, unknown>) => Promise<unknown> | unknown;
   configGet?: (extName: string, scopeKey: string, key?: string) => unknown;
@@ -102,94 +128,6 @@ export function sanitizeWorkerEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
 ): Record<string, string> {
   return sanitizeFilterChildEnv(baseEnv);
-}
-
-/** Matches a single 5-field cron token (`*`, `star/n`, `a-b`, `a,b,c`, or exact integer). */
-function matchesCronField(field: string, value: number, min: number, max: number): boolean {
-  const trimmed = field.trim();
-  if (!trimmed || trimmed === "*") return true;
-
-  for (const part of trimmed.split(",")) {
-    const token = part.trim();
-    if (!token) continue;
-    const [rawRange = "", stepPart] = token.split("/");
-    const rangePart = rawRange.trim();
-    const step = stepPart !== undefined ? Number(stepPart) : 1;
-    if (!Number.isInteger(step) || step <= 0) continue;
-
-    if (rangePart === "*" || rangePart === "") {
-      if ((value - min) % step === 0) return true;
-      continue;
-    }
-    if (rangePart.includes("-")) {
-      const [startStr, endStr] = rangePart.split("-");
-      const start = Number(startStr);
-      const end = Number(endStr);
-      if (
-        Number.isInteger(start) &&
-        Number.isInteger(end) &&
-        start >= min &&
-        end <= max &&
-        value >= start &&
-        value <= end &&
-        (value - start) % step === 0
-      ) {
-        return true;
-      }
-      continue;
-    }
-    const exact = Number(rangePart);
-    if (Number.isInteger(exact) && exact === value) return true;
-  }
-  return false;
-}
-
-/** Evaluates a standard 5-field cron expression (`min hour dom month dow`) against `date`. */
-export function matchesCronExpression(expr: string, date: Date): boolean {
-  const fields = expr.trim().split(/\s+/);
-  if (fields.length !== 5) return false;
-  const [minF, hourF, domF, monthF, dowF] = fields as [string, string, string, string, string];
-  return (
-    matchesCronField(minF, date.getMinutes(), 0, 59) &&
-    matchesCronField(hourF, date.getHours(), 0, 23) &&
-    matchesCronField(domF, date.getDate(), 1, 31) &&
-    matchesCronField(monthF, date.getMonth() + 1, 1, 12) &&
-    matchesCronField(dowF, date.getDay(), 0, 6)
-  );
-}
-
-/** Tracks consecutive runtime failures per extension and signals 3-strike circuit breaker trips. */
-export class ExtensionCircuitBreaker {
-  private readonly counts = new Map<string, number>();
-
-  constructor(private readonly threshold = DEFAULT_EXTENSION_CIRCUIT_BREAKER_THRESHOLD) {}
-
-  getThreshold(): number {
-    return this.threshold;
-  }
-
-  getCount(extName: string): number {
-    return this.counts.get(extName.trim()) ?? 0;
-  }
-
-  reset(extName: string): void {
-    this.counts.delete(extName.trim());
-  }
-
-  recordSuccess(extName: string): void {
-    this.counts.delete(extName.trim());
-  }
-
-  recordFailure(extName: string): { count: number; tripped: boolean; threshold: number } {
-    const key = extName.trim();
-    const count = (this.counts.get(key) ?? 0) + 1;
-    if (count >= this.threshold) {
-      this.counts.delete(key);
-      return { count, tripped: true, threshold: this.threshold };
-    }
-    this.counts.set(key, count);
-    return { count, tripped: false, threshold: this.threshold };
-  }
 }
 
 /**
@@ -481,6 +419,45 @@ export class WorldExtensionHost {
     }
   }
 
+  private dispatchDataRpc(
+    method: string,
+    params: Record<string, unknown>,
+    extName: string,
+    scopeKey: string,
+  ): { matched: true; value: unknown } | { matched: false } {
+    const cb = this.opts.callbacks;
+    if (method === "kv.get") return { matched: true, value: cb.kvGet(extName, scopeKey, String(params.key ?? "")) };
+    if (method === "kv.set") return { matched: true, value: cb.kvSet(extName, scopeKey, String(params.key ?? ""), params.value) };
+    if (method === "kv.incr") {
+      const k = String(params.key ?? "");
+      const delta = typeof params.delta === "number" && Number.isFinite(params.delta) ? params.delta : 1;
+      if (cb.kvIncr) return { matched: true, value: cb.kvIncr(extName, scopeKey, k, delta) };
+      const cur = cb.kvGet(extName, scopeKey, k);
+      const base = typeof cur === "number" && Number.isFinite(cur) ? cur : 0;
+      return { matched: true, value: cb.kvSet(extName, scopeKey, k, base + delta) };
+    }
+    if (method === "kv.del") return { matched: true, value: cb.kvDel(extName, scopeKey, String(params.key ?? "")) };
+    if (method === "kv.list") {
+      return { matched: true, value: cb.kvList(extName, scopeKey, typeof params.prefix === "string" ? params.prefix : undefined) };
+    }
+    if (method === "scopes.list") {
+      const filter = params.filter && typeof params.filter === "object"
+        ? (params.filter as { platform?: string; enabledOnly?: boolean })
+        : undefined;
+      return { matched: true, value: cb.listScopes ? cb.listScopes(extName, filter) : [] };
+    }
+    if (method === "configGet") {
+      const key = typeof params.key === "string" ? params.key : undefined;
+      return { matched: true, value: cb.configGet ? cb.configGet(extName, scopeKey, key) : key ? undefined : {} };
+    }
+    if (method === "filesRead") return { matched: true, value: cb.filesRead ? cb.filesRead(extName, String(params.relPath ?? "")) : null };
+    if (method === "filesList") {
+      const prefix = typeof params.prefix === "string" ? params.prefix : undefined;
+      return { matched: true, value: cb.filesList ? cb.filesList(extName, prefix) : [] };
+    }
+    return { matched: false };
+  }
+
   private async handleReverseRpc(
     id: string,
     method: string,
@@ -505,26 +482,11 @@ export class WorldExtensionHost {
     };
 
     try {
-      if (method === "kv.get") return reply(true, cb.kvGet(extName, scopeKey, String(params.key ?? "")));
-      if (method === "kv.set") return reply(true, cb.kvSet(extName, scopeKey, String(params.key ?? ""), params.value));
-      if (method === "kv.del") return reply(true, cb.kvDel(extName, scopeKey, String(params.key ?? "")));
-      if (method === "kv.list") {
-        return reply(true, cb.kvList(extName, scopeKey, typeof params.prefix === "string" ? params.prefix : undefined));
-      }
-      if (method === "configGet") {
-        const key = typeof params.key === "string" ? params.key : undefined;
-        return reply(true, cb.configGet ? cb.configGet(extName, scopeKey, key) : key ? undefined : {});
-      }
-      if (method === "filesRead") {
-        return reply(true, cb.filesRead ? cb.filesRead(extName, String(params.relPath ?? "")) : null);
-      }
+      const dataHit = this.dispatchDataRpc(method, params, extName, scopeKey);
+      if (dataHit.matched) return reply(true, dataHit.value);
       if (method === "filesWrite") {
         if (!cb.filesWrite) return reply(false, undefined, "files_unavailable");
         return reply(true, cb.filesWrite(extName, String(params.relPath ?? ""), String(params.data ?? ""), params.dryRun === true));
-      }
-      if (method === "filesList") {
-        const prefix = typeof params.prefix === "string" ? params.prefix : undefined;
-        return reply(true, cb.filesList ? cb.filesList(extName, prefix) : []);
       }
       if (method === "readHistory") {
         const histOpts = params.opts && typeof params.opts === "object" ? (params.opts as Record<string, unknown>) : undefined;
@@ -542,13 +504,11 @@ export class WorldExtensionHost {
       if (method === "ask") {
         if (!cb.ask) return reply(true, { ok: false, reason: "ask_unavailable" });
         const options = Array.isArray(params.options) ? params.options : [];
-        const res = await this.runPausedRpc(callId, () => cb.ask!(extName, scopeKey, String(params.question ?? ""), options));
-        return reply(true, res);
+        return reply(true, await this.runPausedRpc(callId, () => cb.ask!(extName, scopeKey, String(params.question ?? ""), options)));
       }
       if (method === "sessionRun") {
         if (!cb.sessionRun) return reply(true, { ok: false, text: "", error: "session_runner_unavailable" });
-        const res = await this.runPausedRpc(callId, () => cb.sessionRun!(extName, scopeKey, params));
-        return reply(true, res);
+        return reply(true, await this.runPausedRpc(callId, () => cb.sessionRun!(extName, scopeKey, params)));
       }
       if (method === "waitNextMessage") {
         const senderId = typeof params.senderId === "string" && params.senderId.trim() ? params.senderId.trim() : "*";
@@ -679,6 +639,7 @@ export class WorldExtensionHost {
       scopeKey: string;
       filePath?: string;
       timeoutMs?: number;
+      mockSessionText?: string;
     },
   ): Promise<ExtensionInvokeResult> {
     const startedAt = Date.now();
@@ -690,7 +651,14 @@ export class WorldExtensionHost {
       handoffPrompt?: string;
     }>(
       method,
-      { name: args.name, hook: args.hook, payload: args.payload, mode: args.mode, scopeKey: args.scopeKey },
+      {
+        name: args.name,
+        hook: args.hook,
+        payload: args.payload,
+        mode: args.mode,
+        scopeKey: args.scopeKey,
+        ...(args.mockSessionText !== undefined ? { mockSessionText: args.mockSessionText } : {}),
+      },
       args.timeoutMs ?? this.defaultTimeoutMs,
     );
     return { ...raw, durationMs: Math.max(0, Date.now() - startedAt) };
@@ -716,8 +684,27 @@ export class WorldExtensionHost {
     scopeKey: string;
     filePath?: string;
     timeoutMs?: number;
+    mockSessionText?: string;
   }): Promise<ExtensionInvokeResult> {
     return await this.runHookRpc("dryRun", args);
+  }
+
+  async dryRunBatch(args: {
+    name: string;
+    mode: WorldExtensionMode;
+    steps: ExtensionDryRunBatchStep[];
+    filePath?: string;
+    timeoutMs?: number;
+  }): Promise<ExtensionDryRunBatchResult> {
+    const startedAt = Date.now();
+    await this.ensureExtensionLoaded(args.name, args.filePath);
+    const timeout = args.timeoutMs ?? Math.max(this.defaultTimeoutMs, args.steps.length * this.defaultTimeoutMs);
+    const raw = await this.sendRpc<{ steps: WorldExtensionDryRunStepResult[] }>(
+      "dryRunBatch",
+      { name: args.name, mode: args.mode, steps: args.steps },
+      timeout,
+    );
+    return { steps: Array.isArray(raw.steps) ? raw.steps : [], durationMs: Math.max(0, Date.now() - startedAt) };
   }
 
   /**

@@ -15,12 +15,20 @@ import {
   type WorldExtensionPackageKind,
   type WorldExtensionRecord,
   type WorldExtensionReplyFile,
+  type WorldExtensionScopeInfo,
   type WorldExtensionSessionRunResult,
+  type WorldPlatform,
 } from "../shared/vocabulary.js";
 import type { ExtensionHostCallbacks } from "./extension-host.js";
 import { atomicWriteScriptFile } from "./filter-source.js";
 import { resolveSafeExtensionPath, validateExtensionSyntax } from "./extension-storage.js";
-import { WorldControllerError, type WorldProactiveSendAttachment } from "./runtime-bridge.js";
+import { sanitizePlatformHistoryNoise } from "./proactive-ops.js";
+import {
+  isWorldPlatform,
+  parseScopeKey,
+  WorldControllerError,
+  type WorldProactiveSendAttachment,
+} from "./runtime-bridge.js";
 
 export const MAX_PACKAGE_FILE_BYTES = 256 * 1024;
 export const MAX_DATA_FILE_BYTES = 2 * 1024 * 1024;
@@ -596,12 +604,64 @@ export function removeExtensionFromDisk(extensionsDir: string, ext: WorldExtensi
   }
 }
 
+/** Aggregates bound + discovered scopes deduplicated by `scopeKey`, with optional online status & filters. */
+export function collectExtensionScopes(
+  worldState: WorldState,
+  filter?: { platform?: WorldPlatform | string; enabledOnly?: boolean },
+  isBotOnline?: (platform: WorldPlatform, botId: string) => boolean,
+): WorldExtensionScopeInfo[] {
+  const byScope = new Map<string, WorldExtensionScopeInfo>();
+  for (const b of worldState.listBindings()) {
+    const existing = byScope.get(b.scopeKey);
+    if (existing && existing.enabled && !b.enabled) continue;
+    const parsed = parseScopeKey(b.scopeKey, b.platform, b.botId, b.chatKind);
+    const online = isBotOnline ? isBotOnline(b.platform, b.botId) : undefined;
+    byScope.set(b.scopeKey, {
+      scopeKey: b.scopeKey,
+      platform: b.platform,
+      botId: b.botId,
+      chatId: parsed.chatId,
+      chatKind: b.chatKind,
+      ...(b.chatLabel ? { chatLabel: b.chatLabel } : {}),
+      ...(b.topicLabel ? { topicLabel: b.topicLabel } : {}),
+      enabled: b.enabled,
+      bound: true,
+      ...(online !== undefined ? { online } : {}),
+    });
+  }
+  for (const d of worldState.listDiscoveredScopes()) {
+    if (byScope.has(d.scopeKey)) continue;
+    const parsed = parseScopeKey(d.scopeKey, d.platform, d.botId, d.chatKind);
+    const online = isBotOnline ? isBotOnline(d.platform, d.botId) : undefined;
+    byScope.set(d.scopeKey, {
+      scopeKey: d.scopeKey,
+      platform: d.platform,
+      botId: d.botId,
+      chatId: parsed.chatId,
+      chatKind: d.chatKind,
+      ...(d.chatLabel ? { chatLabel: d.chatLabel } : {}),
+      ...(d.topicLabel ? { topicLabel: d.topicLabel } : {}),
+      enabled: false,
+      bound: false,
+      ...(online !== undefined ? { online } : {}),
+    });
+  }
+  const platformFilter = typeof filter?.platform === "string" && isWorldPlatform(filter.platform)
+    ? filter.platform
+    : undefined;
+  const enabledOnly = filter?.enabledOnly === true;
+  return [...byScope.values()]
+    .filter((item) => (!platformFilter || item.platform === platformFilter) && (!enabledOnly || item.enabled))
+    .sort((a, b) => a.scopeKey.localeCompare(b.scopeKey));
+}
+
 export interface HostCallbackWiringInput {
   worldState: WorldState;
   messagingHistory: MessagingHistory;
   getExtensionsDir: () => string;
   now: () => number;
   log: (line: string) => void;
+  listScopes?: (filter?: { platform?: WorldPlatform; enabledOnly?: boolean }) => WorldExtensionScopeInfo[];
   readHistory?: (scopeKey: string, opts?: Record<string, unknown>) => Promise<unknown> | unknown;
   sendProactive?: (
     scopeKey: string,
@@ -632,9 +692,23 @@ export function buildExtensionHostCallbacks(input: HostCallbackWiringInput): Ext
   return {
     kvGet: (extName, scopeKey, key) => input.worldState.getExtensionKv(extName, scopeKey, key),
     kvSet: (extName, scopeKey, key, value) => input.worldState.setExtensionKv(extName, scopeKey, key, value),
+    kvIncr: (extName, scopeKey, key, delta) => input.worldState.incrExtensionKv(extName, scopeKey, key, delta),
     kvDel: (extName, scopeKey, key) => input.worldState.deleteExtensionKv(extName, scopeKey, key),
     kvList: (extName, scopeKey, prefix) =>
       input.worldState.listExtensionKv(extName, { scopeKey, ...(prefix ? { prefix } : {}) }),
+    listScopes: (_extName, filter) => {
+      const normalized = filter
+        ? {
+            ...(typeof filter.platform === "string" && isWorldPlatform(filter.platform)
+              ? { platform: filter.platform }
+              : {}),
+            ...(filter.enabledOnly === true ? { enabledOnly: true } : {}),
+          }
+        : undefined;
+      return input.listScopes
+        ? input.listScopes(normalized)
+        : collectExtensionScopes(input.worldState, normalized);
+    },
     readHistory: async (_extName, scopeKey, opts) => {
       if (input.readHistory) return await input.readHistory(scopeKey, opts);
       const limit =
@@ -646,7 +720,10 @@ export function buildExtensionHostCallbacks(input: HostCallbackWiringInput): Ext
           ? opts.hours
           : undefined;
       const sinceMs = hours !== undefined ? input.now() - Math.floor(hours * 3_600_000) : undefined;
-      return input.messagingHistory.query(scopeKey, { limit, ...(sinceMs !== undefined ? { sinceMs } : {}) });
+      const queried = input.messagingHistory.query(scopeKey, { limit, ...(sinceMs !== undefined ? { sinceMs } : {}) });
+      if (opts?.includeSystemNoise === true) return queried;
+      const cleaned = sanitizePlatformHistoryNoise(queried.messages);
+      return { ...queried, messages: cleaned, count: cleaned.length };
     },
     send: async (extName, scopeKey, text, opts) => {
       if (!input.sendProactive) return { ok: false, reason: "proactive_send_unavailable" };

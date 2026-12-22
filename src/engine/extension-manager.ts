@@ -7,6 +7,7 @@
  * `./extension-host.js`, `./extension-storage.js`, `./extension-templates.js`,
  * and `./runtime-bridge.js`.
  */
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,6 +29,8 @@ import type {
   WorldExtensionReplyFile,
   WorldExtensionRevisionRecord,
   WorldExtensionRevisionSource,
+  WorldExtensionRuntimeLogEntry,
+  WorldExtensionScopeInfo,
   WorldExtensionSessionRunResult,
   WorldExtensionTemplateInfo,
   WorldOutboxReceipt,
@@ -45,6 +48,7 @@ import {
 } from "./extension-host.js";
 import {
   buildExtensionHostCallbacks,
+  collectExtensionScopes,
   listExtensionDataFiles,
   listPackageSourceFiles,
   readExtensionDataFile,
@@ -61,13 +65,16 @@ import {
   type DataFileDownloadInfo,
 } from "./extension-packages.js";
 import {
+  appendExtensionRuntimeLog,
   applyExtensionWriteApproval,
   executeDryRunExtension,
   executeRollbackExtension,
   handleExtensionCircuitBreakerFailure,
+  MAX_RUNTIME_LOGS_PER_EXT,
   resolveSafeExtensionPath,
   runBeforeSendStage,
   runOrderedEventStage,
+  sortExtensionsByPriority,
   validateExtensionSyntax,
   WORLD_EXTENSIONS_DIRNAME,
 } from "./extension-storage.js";
@@ -85,6 +92,7 @@ export interface WorldExtensionManagerDeps {
   now?: () => number;
   log?: (line: string) => void;
   recordActivity?: (input: ActivityRecordInput) => void;
+  listScopes?: (filter?: { platform?: WorldPlatform; enabledOnly?: boolean }) => WorldExtensionScopeInfo[];
   readHistory?: (scopeKey: string, opts?: Record<string, unknown>) => Promise<unknown> | unknown;
   sendProactive?: (
     scopeKey: string,
@@ -187,6 +195,7 @@ export class WorldExtensionManager {
   private readonly host: WorldExtensionHost;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
+  private readonly runtimeLogs = new Map<string, WorldExtensionRuntimeLogEntry[]>();
 
   private resolvedExtensionsDir: string | null = null;
   private ownedTempRoot: string | null = null;
@@ -208,6 +217,7 @@ export class WorldExtensionManager {
         getExtensionsDir: () => this.getExtensionsDir(),
         now: this.now,
         log: this.log,
+        ...(deps.listScopes ? { listScopes: deps.listScopes } : {}),
         ...(deps.readHistory ? { readHistory: deps.readHistory } : {}),
         ...(deps.sendProactive ? { sendProactive: deps.sendProactive } : {}),
         ...(deps.callAction ? { callAction: deps.callAction } : {}),
@@ -237,6 +247,16 @@ export class WorldExtensionManager {
   }
   listExtensionKv(name: string, opts?: { scopeKey?: string; prefix?: string; limit?: number }): WorldExtensionKvEntry[] {
     return this.deps.worldState.listExtensionKv(name, opts);
+  }
+  listExtensionLogs(name: string, limit = MAX_RUNTIME_LOGS_PER_EXT): WorldExtensionRuntimeLogEntry[] {
+    const safeLimit = Math.max(1, Math.min(MAX_RUNTIME_LOGS_PER_EXT, Math.floor(limit)));
+    return (this.runtimeLogs.get(name.trim()) ?? []).slice(0, safeLimit);
+  }
+  clearExtensionLogs(name: string): void {
+    this.runtimeLogs.delete(name.trim());
+  }
+  listKnownScopes(filter?: { platform?: WorldPlatform; enabledOnly?: boolean }): WorldExtensionScopeInfo[] {
+    return this.deps.listScopes ? this.deps.listScopes(filter) : collectExtensionScopes(this.deps.worldState, filter);
   }
 
   /** Lazily resolves `<dataRoot>/world-extensions` (or a private temp dir for `:memory:` tests). */
@@ -634,6 +654,7 @@ export class WorldExtensionManager {
     if (!ext) return false;
     await this.host.unloadExtension(ext.name);
     this.circuitBreaker.reset(ext.name);
+    this.runtimeLogs.delete(ext.name);
     const deleted = this.deps.worldState.deleteExtension(ext.name);
     removeExtensionFromDisk(this.getExtensionsDir(), ext);
     this.syncRuntimeRegistries();
@@ -752,7 +773,7 @@ export class WorldExtensionManager {
   }
 
   private getActiveHookExtensions(hook: WorldExtensionHookName, scopeKey: string): WorldExtensionRecord[] {
-    return this.deps.worldState
+    const active = this.deps.worldState
       .listExtensions({ enabled: true })
       .filter(
         (ext) =>
@@ -761,6 +782,7 @@ export class WorldExtensionManager {
           ext.manifest.hooks.includes(hook) &&
           matchesFilterScope(ext.scopeKey, scopeKey),
       );
+    return sortExtensionsByPriority(active);
   }
 
   private async runOrderedHookStage(
@@ -782,6 +804,7 @@ export class WorldExtensionManager {
     scopeKey: string,
     payload: unknown,
   ): Promise<ExtensionInvokeResult> {
+    const startedAt = Date.now();
     try {
       const res = await this.host.invoke({
         name: ext.name,
@@ -792,6 +815,22 @@ export class WorldExtensionManager {
         filePath: ext.filePath,
       });
       this.circuitBreaker.recordSuccess(ext.name);
+      const detail =
+        res.repliedText?.slice(0, 140) ||
+        res.handoffPrompt?.slice(0, 140) ||
+        ("reason" in res.decision && typeof res.decision.reason === "string" ? res.decision.reason.slice(0, 140) : undefined);
+      appendExtensionRuntimeLog(this.runtimeLogs, {
+        id: `extlog_${this.now().toString(36)}_${randomUUID().slice(0, 6)}`,
+        extName: ext.name,
+        hook,
+        scopeKey,
+        action: res.decision.action,
+        durationMs: res.durationMs,
+        ok: true,
+        timestamp: new Date(this.now()).toISOString(),
+        ...(res.logs.length > 0 ? { logs: [...res.logs] } : {}),
+        ...(detail ? { detail } : {}),
+      });
       if (ext.consecutiveFailures > 0 || ext.lastError) {
         this.deps.worldState.patchExtension(ext.name, {
           consecutiveFailures: 0,
@@ -802,6 +841,17 @@ export class WorldExtensionManager {
       return res;
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
+      appendExtensionRuntimeLog(this.runtimeLogs, {
+        id: `extlog_${this.now().toString(36)}_${randomUUID().slice(0, 6)}`,
+        extName: ext.name,
+        hook,
+        scopeKey,
+        action: "error",
+        durationMs: Math.max(0, Date.now() - startedAt),
+        ok: false,
+        timestamp: new Date(this.now()).toISOString(),
+        error: errMsg.slice(0, 500),
+      });
       await handleExtensionCircuitBreakerFailure({
         worldState: this.deps.worldState,
         host: this.host,

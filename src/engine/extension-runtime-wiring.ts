@@ -14,6 +14,7 @@ import path from "node:path";
 import { userText, type AmspRecord } from "@prismshadow/penguin-core";
 import type {
   WorldExtensionSessionRunResult,
+  WorldPlatform,
   WorldQuestionOption,
 } from "../shared/vocabulary.js";
 import {
@@ -22,6 +23,7 @@ import {
   type ControllerPortsSource,
 } from "./controller-ports.js";
 import type { WorldExtensionManagerDeps } from "./extension-manager.js";
+import { collectExtensionScopes } from "./extension-packages.js";
 import { callScopeAction, getScopeHistory, sendProactiveMessage } from "./proactive-ops.js";
 import { askUser } from "./questions.js";
 import {
@@ -244,6 +246,19 @@ export function buildExtensionManagerDeps(
     recordActivity: (input) => (helpers?.recordActivity ?? getSource().recordActivity)(input),
     isTrustedController: (p, b, s) =>
       (helpers?.isTrustedController ?? getSource().isTrustedController)(p, b, s),
+    listScopes: (filter) => {
+      const src = getSource();
+      const isBotOnline = (platform: WorldPlatform, botId: string): boolean => {
+        try {
+          const st = src.getTransportStatus(platform, botId);
+          if (st.state === "connected") return true;
+          return Boolean(src.transportSupervisor.getTransport(platform, botId));
+        } catch {
+          return false;
+        }
+      };
+      return collectExtensionScopes(deps.worldState, filter, isBotOnline);
+    },
     readHistory: async (scopeKey, opts) => {
       const src = getSource();
       const limit =
@@ -274,6 +289,7 @@ export function buildExtensionManagerDeps(
         ...(sinceMs !== undefined ? { sinceMs } : {}),
         ...(sinceSeq !== undefined ? { sinceSeq } : {}),
         ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+        ...(opts?.includeSystemNoise === true ? { includeSystemNoise: true } : {}),
       });
       if (sinceMs === undefined) return res;
       const filtered = res.messages.filter((m) => m.createdAtMs >= sinceMs);

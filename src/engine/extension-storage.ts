@@ -20,6 +20,7 @@ import type {
   WorldExtensionHookName,
   WorldExtensionRecord,
   WorldExtensionRevisionRecord,
+  WorldExtensionRuntimeLogEntry,
   WorldPlatform,
 } from "../shared/vocabulary.js";
 import { sanitizeFilterChildEnv } from "./hook-filters.js";
@@ -30,7 +31,38 @@ import { WorldControllerError, type ActivityRecordInput } from "./runtime-bridge
 
 export const WORLD_EXTENSIONS_DIRNAME = "world-extensions";
 export const MAX_EXTENSION_SOURCE_BYTES = 256 * 1024;
+export const MAX_RUNTIME_LOGS_PER_EXT = 30;
 const VALID_EXT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
+/** Sorts extensions by manifest `priority` ascending (default 100), tie-breaking by createdAt & name. */
+export function sortExtensionsByPriority(
+  exts: readonly WorldExtensionRecord[],
+): WorldExtensionRecord[] {
+  return [...exts].sort((a, b) => {
+    const pa =
+      typeof a.manifest.priority === "number" && Number.isFinite(a.manifest.priority)
+        ? a.manifest.priority
+        : 100;
+    const pb =
+      typeof b.manifest.priority === "number" && Number.isFinite(b.manifest.priority)
+        ? b.manifest.priority
+        : 100;
+    if (pa !== pb) return pa - pb;
+    return a.createdAt.localeCompare(b.createdAt) || a.name.localeCompare(b.name);
+  });
+}
+
+/** Appends a runtime invocation log entry into a per-extension bounded ring buffer (newest first). */
+export function appendExtensionRuntimeLog(
+  store: Map<string, WorldExtensionRuntimeLogEntry[]>,
+  entry: WorldExtensionRuntimeLogEntry,
+): void {
+  const key = entry.extName.trim();
+  const list = store.get(key) ?? [];
+  list.unshift(entry);
+  if (list.length > MAX_RUNTIME_LOGS_PER_EXT) list.length = MAX_RUNTIME_LOGS_PER_EXT;
+  store.set(key, list);
+}
 
 /**
  * Enforces strict safe path confinement inside `<extensionsDir>/<safeName>.mjs`.
@@ -157,9 +189,13 @@ export function buildDryRunContext(
       : "telegram/dryrun-bot/group/-1001");
   const platform: WorldPlatform = input.platform ?? "telegram";
   const chatKind: WorldChatKind = input.chatKind === "private" ? "private" : "group";
+  const mergedRawMeta: Record<string, unknown> | undefined =
+    input.rawMeta || input.buttonId
+      ? { ...(input.rawMeta ?? {}), ...(input.buttonId ? { buttonId: input.buttonId } : {}) }
+      : undefined;
   const event: WorldEvent = {
-    kind: input.kind ?? (input.scheduleId ? "schedule" : "message"),
-    subType: input.subType ?? "text",
+    kind: input.kind ?? (input.buttonId ? "interaction" : input.scheduleId ? "schedule" : "message"),
+    subType: input.subType ?? (input.buttonId ? "button" : "text"),
     eventId: input.eventId?.trim() || `dryrun_${nowMs}`,
     platform,
     botId: scopeKey.split("/")[1] || "dryrun-bot",
@@ -171,7 +207,9 @@ export function buildDryRunContext(
     senderTrustTier: input.senderTrustTier ?? "trusted_controller",
     mentioned: input.mentioned ?? false,
     ...(input.text !== undefined ? { text: input.text } : {}),
+    ...(input.targetMessageId ? { targetMessageId: input.targetMessageId } : {}),
     ...(input.scheduleId ? { scheduleId: input.scheduleId } : {}),
+    ...(mergedRawMeta ? { rawMeta: mergedRawMeta } : {}),
     timestamp: new Date(nowMs).toISOString(),
   };
 
@@ -405,7 +443,7 @@ export async function executeRollbackExtension(args: {
   return { extension: updated, revision: marked };
 }
 
-/** Runs an extension in zero-side-effect dry-run sandbox mode and formats the structured result. */
+/** Runs an extension in zero-side-effect dry-run sandbox mode (single-step or stateful multi-step batch). */
 export async function executeDryRunExtension(args: {
   host: WorldExtensionHost;
   commandRegistry: WorldCommandRegistry;
@@ -414,6 +452,65 @@ export async function executeDryRunExtension(args: {
   input: WorldExtensionDryRunInput;
 }): Promise<WorldExtensionDryRunResult> {
   const { host, commandRegistry, nowMs, ext, input } = args;
+  if (Array.isArray(input.steps) && input.steps.length > 0) {
+    const built = input.steps.map((step, idx) => {
+      const mergedStep: WorldExtensionDryRunInput = {
+        ...(input.scopeKey ? { scopeKey: input.scopeKey } : {}),
+        ...(input.platform ? { platform: input.platform } : {}),
+        ...(input.chatKind ? { chatKind: input.chatKind } : {}),
+        ...(input.senderId ? { senderId: input.senderId } : {}),
+        ...(input.senderLabel ? { senderLabel: input.senderLabel } : {}),
+        ...(input.senderTrustTier ? { senderTrustTier: input.senderTrustTier } : {}),
+        ...(input.mockSessionText !== undefined ? { mockSessionText: input.mockSessionText } : {}),
+        ...step,
+      };
+      const ctx = buildDryRunContext(ext, mergedStep, commandRegistry, nowMs + idx);
+      return {
+        hook: ctx.hook,
+        payload: ctx.payload,
+        scopeKey: ctx.scopeKey,
+        ...(mergedStep.mockSessionText !== undefined ? { mockSessionText: mergedStep.mockSessionText } : {}),
+      };
+    });
+    const lastHook = built[built.length - 1]?.hook ?? "onEvent";
+    try {
+      const batch = await host.dryRunBatch({
+        name: ext.name,
+        mode: ext.mode,
+        steps: built,
+        filePath: ext.filePath,
+      });
+      const last = batch.steps[batch.steps.length - 1];
+      const failed = batch.steps.find((s) => Boolean(s.error));
+      const allLogs = batch.steps.flatMap((s) => s.logs);
+      return {
+        ok: !failed,
+        extName: ext.name,
+        hook: last?.hook ?? lastHook,
+        decision: last?.decision ?? { action: "next" },
+        durationMs: batch.durationMs,
+        logs: allLogs,
+        ...(last?.repliedText !== undefined ? { repliedText: last.repliedText } : {}),
+        ...(last?.handoffPrompt !== undefined ? { handoffPrompt: last.handoffPrompt } : {}),
+        ...(failed?.error ? { error: failed.error } : {}),
+        steps: batch.steps,
+        sideEffects: false,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        extName: ext.name,
+        hook: lastHook,
+        decision: { action: "next" },
+        durationMs: 0,
+        logs: [],
+        error: err instanceof Error ? err.message : String(err),
+        steps: [],
+        sideEffects: false,
+      };
+    }
+  }
+
   const { scopeKey, hook, payload } = buildDryRunContext(ext, input, commandRegistry, nowMs);
   try {
     const res = await host.dryRun({
@@ -423,6 +520,7 @@ export async function executeDryRunExtension(args: {
       mode: ext.mode,
       scopeKey,
       filePath: ext.filePath,
+      ...(input.mockSessionText !== undefined ? { mockSessionText: input.mockSessionText } : {}),
     });
     return {
       ok: true,
@@ -494,7 +592,7 @@ export async function runBeforeSendStage(args: {
   return { action: "next" };
 }
 
-/** Executes ordered `onEvent` / `onBeforeAgent` extension hooks with chained `modify` support. */
+/** Executes ordered `onEvent` / `onBeforeAgent` extension hooks with priority ordering, observer mode, and chained `modify` support. */
 export async function runOrderedEventStage(args: {
   hook: "onEvent" | "onBeforeAgent";
   candidates: readonly WorldExtensionRecord[];
@@ -504,14 +602,21 @@ export async function runOrderedEventStage(args: {
 }): Promise<{ handled: boolean; decision: WorldExtensionDecision; extName?: string }> {
   const { hook, candidates, baseEvent, invoke, log } = args;
   if (candidates.length === 0) return { handled: false, decision: { action: "next" } };
+  const ordered = sortExtensionsByPriority(candidates);
   let currentEvent = baseEvent;
   let modified = false;
   let lastExtName: string | undefined;
   let lastReason: string | undefined;
 
-  for (const ext of candidates) {
+  for (const ext of ordered) {
     try {
       const res = await invoke(ext, hook, currentEvent.scopeKey, currentEvent);
+      if (ext.manifest.observe === true) {
+        if (res.decision.action !== "next") {
+          log(`[world:ext] observe-mode ${ext.name} returned ${res.decision.action} on ${hook}; continuing pipeline`);
+        }
+        continue;
+      }
       if (res.decision.action === "modify") {
         currentEvent = { ...currentEvent, text: res.decision.textOverride };
         modified = true;
