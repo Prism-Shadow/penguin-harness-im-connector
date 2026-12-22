@@ -1,0 +1,58 @@
+{
+  "name": "feed-catcher",
+  "title": "多源链接与资讯捕手",
+  "version": "1.0.0",
+  "description": "自动捕获群内链接并跨群共享去重省流摘要，支持 RSS/Atom 订阅源拉取与群知识库沉淀。",
+  "entry": "index.mjs",
+  "packageKind": "directory",
+  "commands": [
+    {
+      "name": "订阅",
+      "aliases": ["feed", "rss"],
+      "usage": "/订阅 add <url> | ls | del <url> | pull",
+      "description": "管理群内 RSS/Atom 订阅源或手动拉取最新动态",
+      "permission": "anyone"
+    }
+  ],
+  "schedules": [
+    {
+      "id": "feed-poll",
+      "intervalMs": 1800000,
+      "description": "定期检查已订阅的 RSS/Atom 源"
+    }
+  ],
+  "configSchema": [
+    {
+      "key": "autoCatchUrls",
+      "label": "自动捕获群内链接并省流摘要",
+      "type": "boolean",
+      "description": "开启后自动提取群内符合域名的网页链接并生成 3 行省流卡片，跨群命中缓存零 Token",
+      "default": true
+    },
+    {
+      "key": "maxItemsPerPull",
+      "label": "单次拉取最多推送条数",
+      "type": "number",
+      "description": "每次手动或定时拉取 RSS/Atom 订阅源时最多摘要并推送的新条目数",
+      "default": 3,
+      "min": 1,
+      "max": 10
+    },
+    {
+      "key": "allowedDomains",
+      "label": "自动捕获域名关键字（留空不限）",
+      "type": "string_list",
+      "description": "仅自动捕获域名或路径匹配以下关键字的链接；留空列表则不限制域名",
+      "default": [
+        "github.com",
+        "arxiv.org",
+        "docs.",
+        "blog",
+        "mp.weixin.qq.com",
+        "zhihu.com",
+        "localhost",
+        "127.0.0.1"
+      ]
+    }
+  ]
+}
