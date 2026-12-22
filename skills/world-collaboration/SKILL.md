@@ -196,10 +196,11 @@ Think of every World extension as a clean 4-stage pipeline:
 | `ctx.kv.get(k, scope?)` / `set(k, v, scope?)` / `del` / `list(prefix?)` / `incr(k, delta?, scope?)` | Extension-isolated SQLite KV store with atomic numeric `incr` (ephemeral in `dry_run`, never mutates live data). |
 | `ctx.config.get(key?)` | Read effective merged config (`configSchema` defaults → `"*"` global → current `scopeKey` override). |
 | `ctx.files.read(rel)` / `write(rel, data)` / `list(prefix?)` / `url(rel)` | Confined `data/` storage for reports/HTML/CSV/exports; `url(rel)` returns the safe `/api/world/extensions/:name/files/...` link (HTML served with `script-src 'none'` CSP). |
+| `ctx.template(relPath)` | Read-only loader for bundled `templates/*` static assets—zero `node:fs` import needed, fully compatible with Node `--permission` restricted hard-isolation workers and static security inspection (path traversal rejected). |
 | `ctx.scopes(filter?: { platform?, enabledOnly? })` | List bound/discovered chat scopes and online state for multi-group schedules and fan-out broadcasts. |
 | `ctx.ask({ question, options, scopeKey? })` | Send a 2–4 option interactive decision card. |
 | `ctx.waitNextMessage({ timeoutMs?, scopeKey?, senderId? })` | Suspend a multi-step command flow until the user's next message without blocking other users. |
-| `ctx.fetch(url, init?)` | Outbound HTTP fetch (blocked with `EXTENSION_RESTRICTED_NETWORK` when `mode: "restricted"`). |
+| `ctx.fetch(url, init?)` | Outbound HTTP fetch (blocked by Node `--permission` restricted hard-isolation worker with `EXTENSION_RESTRICTED_NETWORK`). |
 | `ctx.log(...args)` | Structured diagnostics captured in `dry_run` output and runtime logs. |
 
 ### Level 1 Single-File vs Level 2 Layered Package
@@ -264,14 +265,18 @@ export default function setup(api) {
 
 ### Golden Rules, Security Guard & CLI Parity
 
-1. **Zero External Dependencies**: NEVER import npm packages (`axios`, `lodash`, etc.). Use ONLY pure JS or Node built-ins (`node:crypto`, `node:url`, etc.).
+1. **Zero External Dependencies & Zero `node:fs` Best Practice**: NEVER import npm packages (`axios`, `lodash`, etc.). Prefer pure JS + `ctx.template(relPath)` + `ctx.files.*` over `node:fs` so extensions pass static import inspection with 0 warnings and run cleanly inside Node `--permission` restricted hard-isolation workers (`mode: "restricted"`).
 2. **Never Shadow Reserved Commands**: `/stop`, `/status`, `/sessions`, `/relay`, `/confirm`, and `/help` are strictly reserved by the runtime.
 3. **Always Verify via Multi-Step `dry_run`, `scopePolicy` & Persistent `logs`**: After `save`, `save_package`, `write_file`, or `scaffold`, confirm `dryRun.ok === true` and the expected `decision` before replying. Use `dry_run` with `steps` (sequential stateful KV checks), `mockSessionText` (mock `ctx.session.run`), `mockAttachment` (mock `ctx.downloadAttachment`), and `buttonId` (test `wext:` button callbacks). Configure per-scope whitelist/blacklist (`mode: "all" | "only" | "except"`) via `set_scope_policy` / `PATCH /extensions/:name` without editing plugin code, and inspect SQLite-persisted `logs` + `stats` (`totalSessionRuns`, `errorRuns`, `avgDurationMs`) via `action="logs"`.
-4. **3-Tier Self-Modification Guard**:
-   - `local_desktop`: `install_pack` / `save` / `save_package` / `write_file` / `scaffold` / `set_scope_policy` syntax-checks, hot-reloads, and auto-dry-runs immediately.
-   - External IM (`trusted_controller`): may run `install_pack`, `set_config`, and `set_scope_policy` without code-write approval; custom code writes & `delete` syntax-check + dry-run in isolation and create a local `extension_write` approval (`status: "approval_required"`) for owner confirmation in「待处理中心」.
-   - `untrusted_member`: strictly limited to read-only actions (`capabilities`, `packs`, `logs`, `list`, `templates`, `read`, `list_files`, `read_file`, `get_config`, `data_files`, `commands`, `kv`, `dry_run`).
-5. **Curated Packs, Templates & CLI Parity**:
+4. **Privacy-Stripped Sharing & Safe Soft-Landing Import (`export_bundle` / `inspect_import` / `import_bundle`)**:
+   - `export_bundle(name, format="json"|"zip")` strips all KV, `data/`, `.attachments/`, per-scope configs, and credentials into clean `.wext.json` / `.zip` bundles.
+   - `inspect_import(bundle|jsonText|zipBase64|url)` runs zero-execution syntax + static security scanning (blocking `child_process`, `node:http`, `process.env`, `eval`/`Function`, and reserved commands).
+   - `import_bundle(..., initialScopes?, overwrite?)` enforces safe soft-landing defaults (`mode: "restricted"` under Node `--permission` + `scopePolicy: { mode: "only", scopes: initialScopes ?? [] }`); external IM triggers require `extension_write` owner approval first.
+5. **3-Tier Self-Modification Guard**:
+   - `local_desktop`: `install_pack` / `import_bundle` / `save` / `save_package` / `write_file` / `scaffold` / `set_scope_policy` syntax-checks, hot-reloads, and auto-dry-runs immediately.
+   - External IM (`trusted_controller`): may run `install_pack`, `set_config`, and `set_scope_policy` without code-write approval; custom code writes, `import_bundle`, & `delete` inspect/dry-run in isolation and create a local `extension_write` approval (`status: "approval_required"`) for owner confirmation in「待处理中心」.
+   - `untrusted_member`: strictly limited to read-only actions (`capabilities`, `packs`, `logs`, `list`, `templates`, `read`, `list_files`, `read_file`, `get_config`, `data_files`, `commands`, `kv`, `dry_run`, `export_bundle`, `inspect_import`).
+6. **Curated Packs, Templates & CLI Parity**:
    - Curated packs (`action="packs"` / `install_pack`): `group-digest`, `feed-catcher`, `room-sense`, `point-checkin`.
    - Built-in templates (`action="templates"`): `point-checkin`, `keyword-reply`, `member-welcome`, `scheduled-digest`.
-   - CLI: `penguin world ext capabilities|packs|install|logs|ls|templates|create|read|save|test|reload|revisions|rollback|toggle|mode|scope-policy|delete|commands|kv|files|config|data`.
+   - CLI: `penguin world ext capabilities|packs|install|logs|ls|templates|create|read|save|test|reload|revisions|rollback|toggle|mode|scope-policy|delete|commands|kv|files|config|data|export|import`.

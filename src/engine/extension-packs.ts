@@ -47,7 +47,7 @@ const CAPABILITY_PLATFORMS_ORDER: readonly WorldPlatform[] = [
 const NATIVE_BUTTON_PLATFORMS = new Set<WorldPlatform>(["feishu", "discord", "telegram"]);
 
 export const EXTENSION_COLD_START_RECOMMENDATION =
-  "优先先看 curatedPacks，若 3 秒一键 install_pack 或微调配置与按群启停策略（scopePolicy / set_scope_policy）即可满足则勿重造轮子；长尾个性需求再通过 save_package 创建分层包，并用 steps + mockSessionText + mockAttachment 完成多步试跑。";
+  "优先先看 curatedPacks，若 3 秒一键 install_pack 或微调配置与按群启停策略（scopePolicy / set_scope_policy）即可满足则勿重造轮子；长尾个性需求再通过 save_package 创建分层包（静态模板统一使用 ctx.template 避免 node:fs），并用 steps + mockSessionText + mockAttachment 完成多步试跑。受限模式运行在 Node --permission 底层硬隔离 Worker 中，跨机分享优先使用隐私剥离的 export_bundle / inspect_import / import_bundle 闭环。";
 
 /** First-party bundled curated packs shipped under `examples/extensions/`. */
 export const CURATED_EXTENSION_PACKS: readonly CuratedExtensionPackDef[] = [
@@ -216,6 +216,12 @@ const CTX_PRIMITIVES_CATALOG: WorldExtensionCapabilitiesReport["ctxPrimitives"] 
     description: "读写扩展受控 data/ 目录文件（JSON/MD/HTML/CSV 等）并生成安全下载 URL（HTML 强制 script-src 'none'）。",
   },
   {
+    name: "ctx.template",
+    signature: "ctx.template(relPath)",
+    description:
+      "只读读取包内 templates/* 静态模板（无需导入 node:fs，天然兼容 Node --permission 受限硬隔离 Worker 与静态安全预检；越界路径将被拒绝）。",
+  },
+  {
     name: "ctx.scopes",
     signature: "ctx.scopes(filter?: { platform?, enabledOnly? })",
     description: "列出已知的已绑定/已发现聊天空间及在线状态，便于定时任务批量遍历。",
@@ -233,7 +239,8 @@ const CTX_PRIMITIVES_CATALOG: WorldExtensionCapabilitiesReport["ctxPrimitives"] 
   {
     name: "ctx.fetch",
     signature: "ctx.fetch(url, init?)",
-    description: "发起出站 HTTP 请求（restricted 模式下抛出 EXTENSION_RESTRICTED_NETWORK 拦截）。",
+    description:
+      "发起出站 HTTP 请求（restricted 模式运行于 Node --permission 硬隔离 Worker，直接拦截外网并抛出 EXTENSION_RESTRICTED_NETWORK）。",
   },
   {
     name: "ctx.log",

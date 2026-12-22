@@ -46,6 +46,9 @@ import {
   buildAutoDryRunInput,
   dryRunCandidateSource,
   executeExtensionPkgReadAction,
+  handleExportBundleAction,
+  handleImportBundleAction,
+  handleInspectImportAction,
   handleSavePackageAction,
   handleSetConfigAction,
   handleSetScopePolicyAction,
@@ -58,6 +61,9 @@ const VALID_EXTENSION_ACTIONS = new Set([
   "capabilities",
   "packs",
   "install_pack",
+  "export_bundle",
+  "inspect_import",
+  "import_bundle",
   "logs",
   "list",
   "templates",
@@ -359,6 +365,12 @@ async function* executeExtensionReadAction(
     const packs = listCuratedPacks(extMgr);
     return yield* emitJsonResult(execCtx, { ok: true, action: "packs", count: packs.length, packs });
   }
+  if (action === "export_bundle") {
+    return yield* handleExportBundleAction(extMgr, args, execCtx);
+  }
+  if (action === "inspect_import") {
+    return yield* handleInspectImportAction(extMgr, args, execCtx);
+  }
   if (
     action === "list_files" ||
     action === "read_file" ||
@@ -470,7 +482,7 @@ async function* executeExtensionTool(
     return yield* failFatal(
       execCtx,
       "invalid_action",
-      '参数 action 必须为 "capabilities"、"packs"、"install_pack"、"logs"、"list"、"templates"、"scaffold"、"read"、"save"、"save_package"、"list_files"、"read_file"、"write_file"、"get_config"、"set_config"、"set_scope_policy"、"data_files"、"dry_run"、"reload"、"rollback"、"toggle"、"mode"、"delete"、"commands" 或 "kv" 之一。',
+      '参数 action 必须为 "capabilities"、"packs"、"install_pack"、"export_bundle"、"inspect_import"、"import_bundle"、"logs"、"list"、"templates"、"scaffold"、"read"、"save"、"save_package"、"list_files"、"read_file"、"write_file"、"get_config"、"set_config"、"set_scope_policy"、"data_files"、"dry_run"、"reload"、"rollback"、"toggle"、"mode"、"delete"、"commands" 或 "kv" 之一。',
     );
   }
 
@@ -517,6 +529,9 @@ async function* executeExtensionTool(
     }
 
     const isExternalOrigin = trigger.tier !== "local_desktop";
+    if (action === "import_bundle") {
+      return yield* handleImportBundleAction(deps, ctx, extMgr, isExternalOrigin, args, execCtx);
+    }
     if (action === "save" || action === "scaffold") {
       return yield* handleSaveOrScaffold(deps, ctx, extMgr, action, isExternalOrigin, args, execCtx);
     }
@@ -592,7 +607,7 @@ export function buildExtensionTool(
       permission: "rw",
       description:
         "开发或推荐 IM 扩展插件前，第一步务必先调用 action='capabilities' 一次性获取全部钩子、ctx 原语、在线平台真实动作矩阵与内置精选包清单！" +
-        "管理 World 零依赖 ESM 扩展插件（Level 1 单文件与 Level 2 分层目录包：manifest.json + index.mjs + lib/* + SKILL.md + templates/*）：支持 capabilities、packs、install_pack、logs（含 stats 汇总）、list、templates、scaffold、read、save、save_package、list_files、read_file、write_file、get_config、set_config、set_scope_policy（按群白名单/黑名单启停）、data_files、dry_run（支持 steps 多步连续状态试跑 + mockSessionText + mockAttachment + buttonId）、reload、rollback、toggle、mode、delete、commands、kv。" +
+        "管理 World 零依赖 ESM 扩展插件（Level 1 单文件与 Level 2 分层目录包：manifest.json + index.mjs + lib/* + SKILL.md + templates/*）：支持 capabilities、packs、install_pack、export_bundle（隐私剥离导出 .wext.json/.zip）、inspect_import（零执行静态安全预检）、import_bundle（受限模式软着陆安全导入）、logs（含 stats 汇总）、list、templates、scaffold、read、save、save_package、list_files、read_file、write_file、get_config、set_config、set_scope_policy（按群白名单/黑名单启停）、data_files、dry_run（支持 steps 多步连续状态试跑 + mockSessionText + mockAttachment + buttonId）、reload、rollback、toggle、mode、delete、commands、kv。" +
         "内置 3 级自改安全守卫：普通群友仅允许只读与 dry_run；电脑端主人与可信主人可一键 install_pack 安装官方精选包；电脑端主人 save/save_package/scaffold/write_file 自动执行语法校验、热加载并立即 dry_run 验证；外部 IM 会话触发自定义代码写入/删除时自动校验并提交 extension_write 本机审批，待主人在「待处理中心」确认后生效。\n" +
         "FIRST STEP before recommending or building any IM extension: ALWAYS call action='capabilities' to inspect all 6 lifecycle hooks, flat ctx primitives, live platform action matrix, and bundled curated packs (group-digest, feed-catcher, room-sense, point-checkin). Prefer install_pack (3s) when a curated pack fits; use save_package + multi-step dry_run (steps + mockSessionText) for tailored extensions. Enforces 3-tier self-modification guard.",
       parameters: {
@@ -603,6 +618,9 @@ export function buildExtensionTool(
             "capabilities",
             "packs",
             "install_pack",
+            "export_bundle",
+            "inspect_import",
+            "import_bundle",
             "logs",
             "list",
             "templates",
@@ -630,8 +648,30 @@ export function buildExtensionTool(
           packId: strProp(
             "Curated bundled pack ID for install_pack (group-digest, feed-catcher, room-sense, point-checkin) / 内置精选包 ID",
           ),
+          format: strProp(
+            'Export bundle format for export_bundle: "json" (.wext.json) or "zip" (base64 .zip) / 分享包导出格式',
+            ["json", "zip"],
+          ),
+          bundle: objProp(
+            "Parsed world-ext-bundle@1 JSON object for inspect_import / import_bundle / 扩展分享包 JSON 对象",
+          ),
+          jsonText: strProp(
+            "Raw .wext.json text for inspect_import / import_bundle / 原始 .wext.json 文本",
+          ),
+          zipBase64: strProp(
+            "Base64-encoded .zip archive for inspect_import / import_bundle / Base64 编码的 .zip 扩展包",
+          ),
+          url: strProp(
+            "Remote HTTPS .wext.json / .zip or GitHub directory tree URL for inspect_import / import_bundle / 远程扩展分享包链接",
+          ),
+          initialScopes: {
+            type: "array" as const,
+            items: { type: "string" as const },
+            description:
+              "Optional initial scopeKey whitelist for import_bundle (defaults to empty array for restricted soft-landing) / 导入后初始白名单群空间",
+          },
           overwrite: boolProp(
-            "Whether install_pack overwrites an existing extension with the same name (default false) / 安装精选包时是否覆盖同名扩展",
+            "Whether install_pack or import_bundle overwrites an existing extension with the same name (default false) / 安装或导入时是否覆盖同名扩展",
           ),
           templateId: strProp("Built-in template ID for scaffold / 模板 ID", [
             "point-checkin",

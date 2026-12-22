@@ -26,7 +26,9 @@ import {
   runExtCapabilities,
   runExtConfig,
   runExtData,
+  runExtExport,
   runExtFiles,
+  runExtImport,
   runExtInstall,
   runExtLogs,
   runExtPacks,
@@ -60,6 +62,8 @@ function formatExtUsage(): string {
     "  penguin world [--server <url>] ext files <name> [--read <relPath>] [--json]",
     "  penguin world [--server <url>] ext config <name> [--scope <scopeKey>] [--set '<json>'] [--json]",
     "  penguin world [--server <url>] ext data <name> [--read <relPath>] [--prefix <p>] [--json]",
+    "  penguin world [--server <url>] ext export <name> [--format json|zip] [--out <path>] [--json]",
+    "  penguin world [--server <url>] ext import <file|url> [--inspect-only] [--scopes s1,s2] [--overwrite] [--json]",
     "",
   ].join("\n");
 }
@@ -760,9 +764,11 @@ export async function runExtSubcommand(
   if (sub === "files") return await runExtFiles(subRest, config, io);
   if (sub === "config") return await runExtConfig(subRest, config, io);
   if (sub === "data") return await runExtData(subRest, config, io);
+  if (sub === "export") return await runExtExport(subRest, config, io);
+  if (sub === "import") return await runExtImport(subRest, config, io);
 
   io.stderr.write(
-    `未知的 ext 子命令：${sub}（支持 capabilities、packs、install、logs、ls、templates、create、read、save、test、reload、revisions、rollback、toggle、mode、scope-policy、delete、commands、kv、files、config、data）。\n`,
+    `未知的 ext 子命令：${sub}（支持 capabilities、packs、install、logs、ls、templates、create、read、save、test、reload、revisions、rollback、toggle、mode、scope-policy、delete、commands、kv、files、config、data、export、import）。\n`,
   );
   return 1;
 }

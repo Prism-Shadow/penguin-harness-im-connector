@@ -8,9 +8,6 @@
  * - Optional `--html` view rendered via `templates/digest.html`
  * - `/群梳理 视图 [clean|warm|dark]` re-renders `digests/latest.json` into any HTML theme at **0 Token**!
  */
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   computeGroupStats,
   filterDigestMessages,
@@ -23,13 +20,12 @@ import {
   VALID_THEMES,
 } from "./lib/stats.mjs";
 
-const PKG_DIR = path.dirname(fileURLToPath(import.meta.url));
-const TEMPLATE_PATH = path.resolve(PKG_DIR, "templates", "digest.html");
 const NATIVE_BUTTON_PLATFORMS = new Set(["feishu", "discord", "telegram"]);
-
-function loadDigestTemplate() {
-  return fs.readFileSync(TEMPLATE_PATH, "utf8");
-}
+const FALLBACK_HTML =
+  '<!DOCTYPE html><html lang="zh-CN" data-theme="{{THEME}}"><head><meta charset="utf-8" /><title>{{TITLE}} · {{DATE}}</title></head>' +
+  "<body><main><h1>{{TITLE}}</h1><p>{{ONE_LINE_SUMMARY}}</p><section>{{TOP_SPEAKERS_HTML}}</section>" +
+  "<section>{{TOPICS_HTML}}</section><section>{{DECISIONS_HTML}}</section><section>{{ACTION_ITEMS_HTML}}</section>" +
+  "<section>{{HIGHLIGHTS_HTML}}</section><section>{{UNANSWERED_HTML}}</section></main></body></html>";
 
 function isViewSubcommand(args) {
   const first = String(args[0] || "").trim().toLowerCase();
@@ -162,7 +158,8 @@ async function handleRenderView(args, cfg, ctx, opts = {}) {
   };
 
   const htmlRel = `digests/${dateStr}.html`;
-  const html = renderDigestHtml(loadDigestTemplate(), nextPayload);
+  const tpl = (typeof ctx.template === "function" ? await ctx.template("digest.html") : null) || FALLBACK_HTML;
+  const html = renderDigestHtml(tpl, nextPayload);
   await ctx.files.write(htmlRel, html);
   const htmlUrl = ctx.files.url(htmlRel);
   const fromButton = opts.fromButton === true;
@@ -259,7 +256,8 @@ async function executeDigestPipeline({ scopeKey, scopeLabel, hours, wantHtml, th
   let htmlUrl = "";
   if (wantHtml) {
     const htmlRel = `digests/${dateStr}.html`;
-    const html = renderDigestHtml(loadDigestTemplate(), payload);
+    const tpl = (typeof ctx.template === "function" ? await ctx.template("digest.html") : null) || FALLBACK_HTML;
+    const html = renderDigestHtml(tpl, payload);
     await ctx.files.write(htmlRel, html);
     htmlUrl = ctx.files.url(htmlRel);
   }

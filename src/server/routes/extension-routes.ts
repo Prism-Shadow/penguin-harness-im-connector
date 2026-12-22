@@ -34,6 +34,7 @@ import type {
   WorldPlatform,
   WorldSenderTrustTier,
 } from "../../shared/vocabulary.js";
+import { registerExtensionBundleRoutes } from "./extension-bundle-routes.js";
 import {
   parsePackageCreateBody,
   registerExtensionPackageRoutes,
@@ -465,6 +466,28 @@ async function handlePatchExtension(c: Context<AppEnv>, deps: WorldRouteDeps) {
   }
 }
 
+function handleGetExtensionSource(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  const name = safeDecodeParam(c.req.param("name") ?? "").trim();
+  if (!name) throw badRequest("name 不能为空。");
+  const extMgr = requireExtensionManager(deps);
+  try {
+    const { extension, sourceCode, sha256 } = extMgr.readExtensionSource(name);
+    return c.json(
+      {
+        name: extension.name,
+        filePath: extension.filePath,
+        content: sourceCode,
+        sha256,
+        activeRevision: extension.activeRevision,
+        updatedAt: extension.updatedAt,
+      },
+      200,
+    );
+  } catch (err) {
+    rethrowExtensionError(err);
+  }
+}
+
 /** Registers static capability, curated pack, and runtime log endpoints before dynamic `:name` routes. */
 function registerExtensionMetaRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
   app.get("/extensions/capabilities", (c) => {
@@ -535,28 +558,9 @@ export function registerExtensionRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps)
 
   app.post("/extensions", (c) => handleCreateExtension(c, deps));
   registerExtensionMetaRoutes(app, deps);
+  registerExtensionBundleRoutes(app, deps);
 
-  app.get("/extensions/:name/source", (c) => {
-    const name = safeDecodeParam(c.req.param("name") ?? "").trim();
-    if (!name) throw badRequest("name 不能为空。");
-    const extMgr = requireExtensionManager(deps);
-    try {
-      const { extension, sourceCode, sha256 } = extMgr.readExtensionSource(name);
-      return c.json(
-        {
-          name: extension.name,
-          filePath: extension.filePath,
-          content: sourceCode,
-          sha256,
-          activeRevision: extension.activeRevision,
-          updatedAt: extension.updatedAt,
-        },
-        200,
-      );
-    } catch (err) {
-      rethrowExtensionError(err);
-    }
-  });
+  app.get("/extensions/:name/source", (c) => handleGetExtensionSource(c, deps));
 
   app.put("/extensions/:name/source", (c) => handlePutExtensionSource(c, deps));
   app.patch("/extensions/:name", (c) => handlePatchExtension(c, deps));

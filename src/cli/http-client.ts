@@ -278,6 +278,8 @@ export const KNOWN_VALUE_OPTIONS = new Set<string>([
   "--set",
   "--pack",
   "--scopes",
+  "--format",
+  "--out",
 ]);
 
 export interface ExtractedServerFlags {

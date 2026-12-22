@@ -13,6 +13,14 @@ import fs from "node:fs";
 import path from "node:path";
 import type { HostToolContext, ToolExecutionContext } from "@prismshadow/penguin-core";
 import type { WorldExtensionManager } from "../engine/extension-manager.js";
+import {
+  exportExtensionBundle,
+  exportExtensionBundleZip,
+  importExtensionBundle,
+  inspectExtensionBundle,
+  parseExtensionBundleInput,
+  type ParseExtensionBundleInput,
+} from "../engine/extension-bundle.js";
 import { resolveSafePackageFilePath, validateExtPackageName } from "../engine/extension-packages.js";
 import { buildDryRunContext } from "../engine/extension-storage.js";
 import type {
@@ -724,5 +732,145 @@ export async function* handleSetScopePolicyAction(
     ok: true,
     action: "set_scope_policy",
     extension,
+  });
+}
+
+function parseBundleInputArgs(
+  args: Record<string, unknown>,
+): { ok: true; input: ParseExtensionBundleInput } | { ok: false; code: string; reason: string } {
+  const input: ParseExtensionBundleInput = {};
+  if (args["bundle"] !== undefined) input.bundle = args["bundle"];
+  if (args["jsonText"] !== undefined) {
+    if (typeof args["jsonText"] !== "string") return { ok: false, code: "invalid_json_text", reason: "参数 jsonText 必须为字符串。" };
+    input.jsonText = args["jsonText"];
+  }
+  if (args["zipBase64"] !== undefined) {
+    if (typeof args["zipBase64"] !== "string") return { ok: false, code: "invalid_zip_base64", reason: "参数 zipBase64 必须为字符串。" };
+    input.zipBase64 = args["zipBase64"];
+  }
+  if (args["url"] !== undefined) {
+    if (typeof args["url"] !== "string") return { ok: false, code: "invalid_bundle_url", reason: "参数 url 必须为字符串。" };
+    input.url = args["url"];
+  }
+  return { ok: true, input };
+}
+
+function parseInitialScopesArg(
+  raw: unknown,
+): { ok: true; scopes?: string[] } | { ok: false; code: string; reason: string } {
+  if (raw === undefined) return { ok: true };
+  if (!Array.isArray(raw)) return { ok: false, code: "invalid_initial_scopes", reason: "参数 initialScopes 必须为字符串数组。" };
+  const scopes: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") return { ok: false, code: "invalid_initial_scopes", reason: "initialScopes 中的每一项必须为字符串。" };
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    scopes.push(trimmed);
+  }
+  return { ok: true, scopes };
+}
+
+/** Handles `action="export_bundle"` (read-only, strictly privacy-stripped). */
+export async function* handleExportBundleAction(
+  extMgr: WorldExtensionManager,
+  args: Record<string, unknown>,
+  execCtx: ToolExecutionContext,
+) {
+  const name = asNonEmptyString(args["name"]);
+  if (!name) return yield* failFatal(execCtx, "missing_extension_name", "操作 export_bundle 缺少必填参数 name。", { action: "export_bundle" });
+  const format = (asNonEmptyString(args["format"]) ?? "json").toLowerCase();
+  if (format !== "json" && format !== "zip") {
+    return yield* failFatal(execCtx, "invalid_format", '参数 format 必须为 "json" 或 "zip"。', { action: "export_bundle", name });
+  }
+  if (format === "zip") {
+    const { fileName, buffer, bundle } = exportExtensionBundleZip(extMgr, name);
+    return yield* emitJsonResult(execCtx, {
+      ok: true, action: "export_bundle", format: "zip", name: bundle.name, fileName,
+      sha256: bundle.sha256, byteLength: buffer.byteLength,
+      fileCount: Object.keys(bundle.files).length, zipBase64: buffer.toString("base64"),
+    });
+  }
+  const bundle = exportExtensionBundle(extMgr, name);
+  return yield* emitJsonResult(execCtx, {
+    ok: true, action: "export_bundle", format: "json", name: bundle.name,
+    fileName: `${bundle.name}.wext.json`, sha256: bundle.sha256, bundle,
+  });
+}
+
+/** Handles `action="inspect_import"` (read-only, zero code execution). */
+export async function* handleInspectImportAction(
+  extMgr: WorldExtensionManager,
+  args: Record<string, unknown>,
+  execCtx: ToolExecutionContext,
+) {
+  const parsed = parseBundleInputArgs(args);
+  if (!parsed.ok) return yield* failFatal(execCtx, parsed.code, parsed.reason, { action: "inspect_import" });
+  const bundle = await parseExtensionBundleInput(parsed.input);
+  const inspection = inspectExtensionBundle(extMgr, bundle);
+  return yield* emitJsonResult(execCtx, { ok: true, action: "inspect_import", inspection });
+}
+
+/** Handles `action="import_bundle"` with 3-tier guard & safe restricted soft-landing. */
+export async function* handleImportBundleAction(
+  deps: WorldAgentToolsDeps,
+  ctx: HostToolContext,
+  extMgr: WorldExtensionManager,
+  isExternalOrigin: boolean,
+  args: Record<string, unknown>,
+  execCtx: ToolExecutionContext,
+) {
+  const parsed = parseBundleInputArgs(args);
+  if (!parsed.ok) return yield* failFatal(execCtx, parsed.code, parsed.reason, { action: "import_bundle" });
+  const scopesRes = parseInitialScopesArg(args["initialScopes"]);
+  if (!scopesRes.ok) return yield* failFatal(execCtx, scopesRes.code, scopesRes.reason, { action: "import_bundle" });
+
+  const bundle = await parseExtensionBundleInput(parsed.input);
+  const inspection = inspectExtensionBundle(extMgr, bundle);
+  if (inspection.blocked) {
+    const reasons = inspection.findings.filter((f) => f.severity === "block").map((f) => `[${f.file}] ${f.message}`).join("；");
+    return yield* emitJsonResult(execCtx, {
+      ok: false, action: "import_bundle", code: "extension_import_blocked",
+      reason: `扩展「${bundle.name}」安全预检未通过，已拦截导入：${reasons}`, inspection,
+    });
+  }
+
+  const overwrite = asOptBool(args["overwrite"]);
+  const initialScopes = scopesRes.scopes;
+  if (isExternalOrigin) {
+    if (!deps.controller.requestExtensionWriteApproval) {
+      return yield* failFatal(execCtx, "approval_unavailable", "当前运行时未启用扩展写入审批通道，无法在外部聊天中导入扩展包。", {
+        action: "import_bundle", name: bundle.name,
+      });
+    }
+    const entryRel = bundle.manifest.entry?.trim() || "index.mjs";
+    const entrySource = bundle.files[entryRel] ?? bundle.files["index.mjs"] ?? JSON.stringify(bundle, null, 2);
+    const warnCount = inspection.findings.filter((f) => f.severity === "warn").length;
+    const note = [
+      "import_bundle",
+      `sha256=${bundle.sha256.slice(0, 12)}`,
+      `files=${inspection.files.length}`,
+      `warns=${warnCount}`,
+      initialScopes?.length ? `scopes=${initialScopes.join(",")}` : "scopes=soft_landing_empty",
+    ].join(" | ");
+    const { approval } = deps.controller.requestExtensionWriteApproval(
+      stripUndefined({
+        name: bundle.name, sourceCode: entrySource, scopeKey: initialScopes?.[0] ?? "*",
+        title: `导入扩展分享包：${inspection.title}`, description: inspection.description,
+        mode: "restricted" as const, enabled: true, note,
+        requestedBy: resolveRequestedBy(ctx), sessionId: ctx.sessionId,
+      }),
+    );
+    return yield* emitJsonResult(execCtx, {
+      ok: true, action: "import_bundle", status: "approval_required", approvalId: approval.id,
+      approval: buildApprovalPreview(approval), name: bundle.name, inspection,
+      summary: `外部聊天发起的扩展分享包导入需主人在「待处理中心」审阅安全预检报告并确认后安装（审批 ID: ${approval.id}）。`,
+    });
+  }
+
+  const imported = await importExtensionBundle(extMgr, bundle, stripUndefined({ initialScopes, overwrite }));
+  return yield* emitJsonResult(execCtx, {
+    ok: true, action: "import_bundle", extension: imported.extension, inspection: imported.inspection,
   });
 }
