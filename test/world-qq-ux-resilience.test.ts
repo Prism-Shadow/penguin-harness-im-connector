@@ -427,6 +427,28 @@ describe("Round 38 C42: L3 capability queries, pre-tool opening flush & feedback
     expect(sentTexts[3]?.text).toContain("全部改完并热加载生效了");
   });
 
+  it("preserves an already-authored heldReply when a trailing NO_REPLY arrives after a late steer", async () => {
+    const { port, binding, deliveryRecord, sentTexts, emit } = buildMinimalTurnHarness("qq", true);
+    const frame = buildTestFrame("qq", "msg_preserve_1", "温柔吐槽他");
+    const turnPromise = executeSerializedSessionTurn(port, binding, frame, [], deliveryRecord, {
+      platform: "qq",
+      botId: binding.botId,
+      frame: {},
+    });
+
+    await new Promise((r) => setTimeout(r, 15));
+    emit("server_event", { type: "task_state", state: "running" });
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "这是一段完整的精彩回复！" } });
+    // Late steer arrives and causes the model to output NO_REPLY on the next step
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "NO_REPLY" } });
+    emit("server_event", { type: "task_state", state: "idle" });
+
+    const receipts = await turnPromise;
+    expect(receipts).toHaveLength(1);
+    expect(sentTexts).toHaveLength(1);
+    expect(sentTexts[0]?.text).toBe("这是一段完整的精彩回复！");
+  });
+
   it("NEVER sends robotic hardcoded text on QQ, and instead steers Agent-aware TTL & silent-work reminders via steerIfBusy", async () => {
     const { port, binding, sentTexts } = buildMinimalTurnHarness("qq", true);
     const steeredInputs: Array<{ sessionId: string; text: string; opts: Record<string, unknown> }> = [];
@@ -452,7 +474,7 @@ describe("Round 38 C42: L3 capability queries, pre-tool opening flush & feedback
         forceFinish: () => {},
         startedAtMs: Date.now(),
         lastUserVisibleSendAtMs: Date.now(),
-        stepCount: 0,
+        stepCount: 1,
       },
       isSettled: () => false,
       timings: { silentHeartbeatIntervalMs: 50, passiveWindowSafetyDelayMs: 90, forceEnable: true },

@@ -29,7 +29,7 @@ import {
 } from "./runtime-bridge.js";
 import type { TurnDispatcherPort } from "./turn-progress.js";
 
-export const DEFAULT_INITIAL_SILENT_HEARTBEAT_MS = 18_000;
+export const DEFAULT_INITIAL_SILENT_HEARTBEAT_MS = 25_000;
 export const DEFAULT_SILENT_HEARTBEAT_INTERVAL_MS = 45_000;
 export const DEFAULT_MAX_SILENT_HEARTBEATS = 3;
 export const DEFAULT_PASSIVE_WINDOW_URGENT_MARGIN_MS = 75_000;
@@ -154,8 +154,14 @@ export function createTurnFeedbackGuard(args: {
     if (stopped || isSettled() || activeTurn.aborted) return;
     if (silentSentCount >= maxSilentHeartbeats) return;
 
-    // Pause during host context compaction and never stack duplicate unconsumed heartbeats.
-    if (activeTurn.inCompaction === true || activeTurn.pendingHeartbeatSteer === true) {
+    // Pause during host context compaction, single-shot 0-tool replies, finalized draft replies,
+    // and never stack duplicate unconsumed heartbeats.
+    if (
+      activeTurn.inCompaction === true ||
+      activeTurn.pendingHeartbeatSteer === true ||
+      activeTurn.hasDraftReply === true ||
+      activeTurn.stepCount <= 0
+    ) {
       scheduleNextSilentCheck(Math.min(subsequentIntervalMs, 10_000));
       return;
     }

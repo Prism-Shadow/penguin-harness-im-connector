@@ -320,6 +320,8 @@ export interface ActiveSessionTurn {
   inCompaction?: boolean;
   /** True while a steered silent-work heartbeat is awaiting consumption by the next model step or visible reply. */
   pendingHeartbeatSteer?: boolean;
+  /** True once the assistant emitted a non-empty final draft text (cleared if another tool_call follows). */
+  hasDraftReply?: boolean;
 }
 
 export interface ObservedNativeUsage {

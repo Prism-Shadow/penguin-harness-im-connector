@@ -162,7 +162,7 @@ describe("Round 41 C44: steerIfBusy mid-turn soft steering & Agent-aware heartbe
       forceFinish: () => {},
       startedAtMs: fakeNow,
       lastUserVisibleSendAtMs: fakeNow,
-      stepCount: 0,
+      stepCount: 1,
     };
     const steered: string[] = [];
     let runnerState = "running";
@@ -289,7 +289,7 @@ describe("Round 41 C44: steerIfBusy mid-turn soft steering & Agent-aware heartbe
       lastUserVisibleSendAtMs: fakeNow,
       inCompaction: true,
       pendingHeartbeatSteer: false,
-      stepCount: 0,
+      stepCount: 1,
     };
     const steered: string[] = [];
     const port = {
@@ -345,5 +345,64 @@ describe("Round 41 C44: steerIfBusy mid-turn soft steering & Agent-aware heartbe
     await new Promise((r) => setTimeout(r, 120));
     guard.stop();
     expect(steered).toHaveLength(2);
+  });
+
+  it("never fires silent-work heartbeat on 0-tool single-shot replies or when a final draft reply is already buffered", async () => {
+    const binding = makeBinding("sess-hb-0tool");
+    let fakeNow = 1_700_000_000_000;
+    const activeTurn: ActiveSessionTurn = {
+      scopeKey: binding.scopeKey,
+      sessionId: binding.sessionId,
+      eventId: "msg_0tool",
+      aborted: false,
+      forceFinish: () => {},
+      startedAtMs: fakeNow,
+      lastUserVisibleSendAtMs: fakeNow,
+      stepCount: 0,
+      hasDraftReply: false,
+    };
+    const steered: string[] = [];
+    const port = {
+      now: () => fakeNow,
+      transportSupervisor: { getTransport: () => ({}) },
+      runner: {
+        statusOf: () => "running",
+        keepLoaded: () => {},
+        startTask: async (sid: string, input: unknown[], opts: Record<string, unknown>) => {
+          const rec = input[0] as { payload?: { text?: string } } | undefined;
+          steered.push(String(rec?.payload?.text ?? ""));
+          return { sessionId: sid, queued: false, steered: opts.steerIfBusy === true };
+        },
+      },
+    } as unknown as TurnDispatcherPort;
+
+    const guard = createTurnFeedbackGuard({
+      port,
+      binding,
+      frame: makeFrame("msg_0tool", "member_1", "温柔吐槽他"),
+      activeTurn,
+      isSettled: () => false,
+      timings: {
+        initialSilentHeartbeatMs: 40,
+        silentHeartbeatIntervalMs: 60,
+        maxSilentHeartbeats: 3,
+        passiveWindowSafetyDelayMs: 60_000,
+        forceEnable: true,
+      },
+    });
+    guard.start();
+
+    // 0-tool single-shot turn: even past 40ms, must NOT steer!
+    fakeNow += 100;
+    await new Promise((r) => setTimeout(r, 90));
+    expect(steered).toHaveLength(0);
+
+    // Even if stepCount > 0, once hasDraftReply is true, must NOT steer!
+    activeTurn.stepCount = 2;
+    activeTurn.hasDraftReply = true;
+    fakeNow += 100;
+    await new Promise((r) => setTimeout(r, 90));
+    guard.stop();
+    expect(steered).toHaveLength(0);
   });
 });

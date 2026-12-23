@@ -603,6 +603,7 @@ function subscribeTurnChannelEvents(args: {
     }
     if (msg.type !== "model_msg" || inCompaction) return;
     if (payload.type === "tool_call" || payload.type === "tool_use") {
+      activeTurn.hasDraftReply = false;
       flushMilestoneBeforeTool();
       const toolLabel = asNonEmptyString(payload.name) ?? asNonEmptyString(payload.tool_name) ?? asNonEmptyString(payload.toolName);
       if (toolLabel) onProgressStep(toolLabel, true);
@@ -617,8 +618,14 @@ function subscribeTurnChannelEvents(args: {
         port.transitionDelivery(deliveryRecord, "blocked_target_changed", "挂载会话在任务运行期间已切换，已拦截旧会话的迟到回复。");
         return;
       }
-      if (fresh.emit === "final") heldReply = body;
-      else onEnqueueDelivery(body);
+      if (fresh.emit === "final") {
+        // NEVER let a trailing NO_REPLY (e.g. from a late internal heartbeat steer) wipe an already-authored reply!
+        if (isNoReplyText(body) && heldReply !== null && !isNoReplyText(heldReply)) return;
+        heldReply = body;
+        if (!isNoReplyText(body)) activeTurn.hasDraftReply = true;
+      } else {
+        onEnqueueDelivery(body);
+      }
     }
   });
 }
@@ -817,7 +824,8 @@ export async function executeSerializedSessionTurn(
     delivered,
     supportsLiveEdit,
     isSettled: () => settled,
-    onProgressStep: (toolName, _isToolCall) => {
+    onProgressStep: (toolName, isToolCall) => {
+      if (isToolCall) activeTurn.hasDraftReply = false;
       activeTurn.stepCount += 1;
       activeTurn.lastTool = toolName;
       if (!activeTurn.aborted) {
