@@ -51,6 +51,7 @@ import {
   type WorldScopeActionArgs,
   type WorldScopeActionResult,
 } from "./runtime-bridge.js";
+import { enrichHistoryMessagesSpeakerLabels } from "./speaker-labels.js";
 
 // ---- Narrow Port ----
 
@@ -252,9 +253,12 @@ export async function getScopeHistory(
       sinceMs: opts.sinceMs,
     });
     if (attempt.kind === "remote") {
-      if (opts.includeSystemNoise === true) return attempt.response;
-      const cleaned = sanitizePlatformHistoryNoise(attempt.response.messages);
-      return { ...attempt.response, messages: cleaned, count: cleaned.length };
+      const cleaned =
+        opts.includeSystemNoise === true
+          ? attempt.response.messages
+          : sanitizePlatformHistoryNoise(attempt.response.messages);
+      const enriched = enrichHistoryMessagesSpeakerLabels(port.worldState, trimmedKey, platform, botId, cleaned);
+      return { ...attempt.response, messages: enriched, count: enriched.length };
     }
     if (attempt.kind === "failed") {
       remoteFailure = { errorCode: attempt.errorCode, errorMessage: attempt.errorMessage };
@@ -265,8 +269,9 @@ export async function getScopeHistory(
     trimmedKey,
     omitUndefined({ limit, sinceMs: opts.sinceMs, sinceSeq: opts.sinceSeq, beforeSeq: opts.beforeSeq }),
   );
-  const finalMessages =
+  const cleanedLocal =
     opts.includeSystemNoise === true ? queried.messages : sanitizePlatformHistoryNoise(queried.messages);
+  const finalMessages = enrichHistoryMessagesSpeakerLabels(port.worldState, trimmedKey, platform, botId, cleanedLocal);
   const fallbackNotice = remoteFailure
     ? `${remoteFailure.errorMessage}${
         queried.retained

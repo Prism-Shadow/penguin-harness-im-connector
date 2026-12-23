@@ -40,6 +40,7 @@ import {
   type NormalizedFrame,
 } from "./frame-normalizers.js";
 import { recordMessageQuoteRef } from "./message-quote-index.js";
+import { resolveBotDisplayName } from "./speaker-labels.js";
 
 // ---- Delivery & Runtime Constants ----
 
@@ -165,6 +166,7 @@ export interface ScopePlatformPermissionState {
 // ---- Narrow Ports ----
 
 export interface DeliveryPort {
+  worldState?: WorldState;
   messagingHistory: MessagingHistory;
   transportSupervisor: WorldTransportSupervisor;
   mounted: Map<string, MountedReceiverEntry>;
@@ -570,6 +572,7 @@ function recordOutboundQuoteRefs(
   scopeKey: string,
   fallbackId: string,
   text: string,
+  botLabel: string,
   liveRes: {
     remoteMessageId?: string;
     msgIdx?: string;
@@ -586,7 +589,7 @@ function recordOutboundQuoteRefs(
       const refText = ref.kind === "text" ? text : "";
       recordMessageQuoteRef(messagingHistory, scopeKey, [ref.messageId, ref.msgIdx], {
         id: ref.messageId,
-        senderName: "机器人回复",
+        senderName: botLabel,
         text: refText,
         ...(refAtts ? { attachments: refAtts } : {}),
       });
@@ -595,7 +598,7 @@ function recordOutboundQuoteRefs(
   const primaryId = liveRes.remoteMessageId || fallbackId;
   recordMessageQuoteRef(messagingHistory, scopeKey, [liveRes.remoteMessageId, liveRes.msgIdx, fallbackId], {
     id: primaryId,
-    senderName: "机器人回复",
+    senderName: botLabel,
     text,
     ...(allAttNames.length > 0 ? { attachments: allAttNames } : {}),
   });
@@ -649,7 +652,8 @@ export async function deliverOutbound(
     at: receipt.deliveredAt,
   });
 
-  recordOutboundQuoteRefs(port.messagingHistory, binding.scopeKey, id, text, liveRes);
+  const botLabel = resolveBotDisplayName(port.worldState, binding.platform, binding.botId);
+  recordOutboundQuoteRefs(port.messagingHistory, binding.scopeKey, id, text, botLabel, liveRes);
 
   if (port.messagingHistory.getPolicy(binding.scopeKey).retain) {
     port.messagingHistory.append(
@@ -658,7 +662,7 @@ export async function deliverOutbound(
         eventId: liveRes.remoteMessageId || id,
         platform: binding.platform,
         senderId: `bot:${binding.botId}`,
-        senderLabel: "机器人回复",
+        senderLabel: botLabel,
         direction: "outbound",
         body: text,
         ...(liveRes.uploadedAttachments ? { attachments: liveRes.uploadedAttachments } : {}),

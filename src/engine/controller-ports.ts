@@ -181,6 +181,7 @@ export interface ControllerPortsSource {
 
 export function buildDeliveryPort(src: ControllerPortsSource): DeliveryPort {
   return {
+    worldState: src.deps.worldState,
     messagingHistory: src.deps.messagingHistory,
     transportSupervisor: src.transportSupervisor,
     mounted: src.mounted,
