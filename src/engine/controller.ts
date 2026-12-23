@@ -29,6 +29,7 @@ import { callScopeAction, getScopeHistory, sendProactiveMessage } from "./proact
 import { answerQuestion, askUser, listQuestions, type WorldAnswerQuestionArgs, type WorldAnswerQuestionResult, type WorldAskUserArgs, type WorldAskUserResult } from "./questions.js";
 import { BUILTIN_WORLD_PROTOCOL_MAJOR, computeAccountFingerprint, createInboundDeliveryRecord, createRotatedSession, deliverOutbound, handleTransportStatusChange, isNoReplyText, isSensitiveOrControlText, MAX_ACTIVITY_ENTRIES, MAX_DEDUPE_ENTRIES, transitionDeliveryRecord, WorldControllerError, type ActiveSessionTurn, type ActivityRecordInput, type DeliverOutboundArgs, type MountedReceiverEntry, type ObservedNativeUsage, type ScopePlatformPermissionState, type WorldActiveSessionsSummary, type WorldActivityFilter, type WorldDeliveryFilter, type WorldIngestRequest, type WorldIngestResult, type WorldLiveControllerDeps, type WorldManageBindingArgs, type WorldManageBindingResult, type WorldOutboxFilter, type WorldProactiveSendArgs, type WorldProactiveSendResult, type WorldScopeActionArgs, type WorldScopeActionResult, type WorldSessionRecord, type WorldSplitIndependentResult } from "./runtime-bridge.js";
 import { abortScopeTurn, listActiveSessionsSummary, type DeferredScopeLatest } from "./turn-dispatcher.js";
+import { getSilentTurnNudge, markTurnUserVisibleReply } from "./turn-queue.js";
 import { getWorkerRun, handoverScope, listWorkerRuns, type WorldHandoverScopeArgs, type WorldHandoverScopeResult, type WorldWorkerRunView } from "./worktree-workers.js";
 
 // ---- Re-Exports ----
@@ -666,6 +667,8 @@ export class WorldLiveController {
   handoverScope(args: WorldHandoverScopeArgs): Promise<WorldHandoverScopeResult> {
     return handoverScope(buildWorkersHost(this.portsSource), args);
   }
+  getSilentTurnNudge(sessionId?: string): string | null { return getSilentTurnNudge(this.activeTurnsBySession, this.now, sessionId); }
+  markTurnUserVisibleReply(sessionId?: string, scopeKey?: string): void { markTurnUserVisibleReply(this.activeTurnsBySession, this.now, sessionId, scopeKey); }
 
   // ---- Auth Vault, One-Time Tokens, First-Owner Claim & Diagnostics ----
 

@@ -157,23 +157,34 @@ async function* executeHandoverScope(
   }
 
   const action = asNonEmptyString(args["action"]);
-  if (action !== "handover" && action !== "release") {
-    return yield* failFatal(execCtx, "invalid_action", '参数 action 必须为 "handover" 或 "release"。');
+  if (action !== "handover" && action !== "release" && action !== "background") {
+    return yield* failFatal(execCtx, "invalid_action", '参数 action 必须为 "handover"、"release" 或 "background"。');
   }
 
-  const scopeKey = asNonEmptyString(args["scopeKey"]);
+  const scopeKey =
+    asNonEmptyString(args["scopeKey"]) ??
+    (action === "background" ? trigger.scopeKey : undefined);
   if (!scopeKey) return yield* failFatal(execCtx, "missing_scope_key", "缺少必填参数 scopeKey。", { action });
 
   const prompt = asNonEmptyString(args["prompt"]);
+  if (action === "background" && !prompt) {
+    return yield* failFatal(execCtx, "missing_prompt", "操作 background 缺少必填参数 prompt（要交由后台独立执行的任务说明）。", { action, scopeKey });
+  }
   const repoPath = asNonEmptyString(args["repoPath"]);
   const branch = asNonEmptyString(args["branch"]);
   const effectiveSessionId =
     asNonEmptyString(args["sessionId"]) ??
     (action === "handover" && !Boolean(prompt || repoPath || branch) ? ctx.sessionId : undefined);
+  const replyToMessageId =
+    asNonEmptyString(args["replyToMessageId"]) ??
+    (action === "background" && trigger.eventId && trigger.scopeKey === scopeKey ? trigger.eventId : undefined);
   const requestedBy = resolveRequestedBy(ctx);
 
   try {
     if (!controller.handoverScope) {
+      if (action === "background") {
+        return yield* failFatal(execCtx, "background_unavailable", "当前运行时未启用后台 Worker 调度能力。", { action, scopeKey });
+      }
       return yield* executeFallbackHandover(
         deps,
         action,
@@ -196,6 +207,7 @@ async function* executeHandoverScope(
         repoPath,
         branch,
         notifyScopeKey: asNonEmptyString(args["notifyScopeKey"]),
+        replyToMessageId,
         cleanupWorktree: asOptBool(args["cleanupWorktree"]),
         forceNew: asOptBool(args["forceNew"]),
         on: parseOnMode(args["on"]),
@@ -205,6 +217,10 @@ async function* executeHandoverScope(
       }),
     );
     const summary = resolveHandoverSummary(res, scopeKey);
+    const bgInstruction =
+      action === "background" && res.ok
+        ? `后台独立任务已启动（workerSessionId=${res.sessionId ?? "unknown"}），当前群聊前台绑定未受影响——请现在简短自然地告诉群友你已在后台开始处理，并立即结束本轮释放群聊对话锁，切勿在前台重复执行同一重任务。`
+        : undefined;
     return yield* emitJsonResult(
       execCtx,
       stripUndefined({
@@ -219,6 +235,7 @@ async function* executeHandoverScope(
         activeWorkers: res.activeWorkers,
         summary: summary || undefined,
         reason: res.reason || undefined,
+        instruction: bgInstruction,
       }),
     );
   } catch (err) {
@@ -258,18 +275,18 @@ export function buildHandoverScopeTool(
       name: "world_handover_scope",
       permission: "rw",
       description:
-        "在 Router-Worker 并发协作中将某个精确空间（如 GitHub PR / 话题 / 群聊）直通接管给指定 Worker Session（handover，精确绑定严格优先于 per_account Router），或摘除直通让该空间自动回落给 Router（release）。内置同 scopeKey 防重复派工互斥（默认复用运行中 Worker 并返回 reusedExisting: true / code: 'worker_already_running'，除非传 forceNew: true）与全局并发上限护栏（达到 maxConcurrentWorkers 时返回 code: 'worker_concurrency_limit' 与 activeWorkers 列表）。仅允许本机电脑端或可信主人调用，严禁未授权群友或公开评论者调用。\n" +
-        "Hand over an exact scope (e.g. a GitHub PR or topic) to a dedicated Worker session (Pass-Through overriding per_account Router) or release it back to the Router. Built-in same-scopeKey deduplication (`worker_already_running`, override with `forceNew: true`) and global concurrency cap (`worker_concurrency_limit` with `activeWorkers`). Allowed ONLY for local_desktop and trusted_controller.",
+        "在 Router-Worker 并发协作中将某个精确空间直通接管给 Worker Session（handover）、摘除直通（release），或在不改动当前群聊绑定的前提下派生独立后台重任务（background，立刻释放前台聊天锁让群里继续秒回闲聊，后台干完后自动把结果/图片回推原群）。内置全局并发上限护栏（maxConcurrentWorkers）。仅允许本机电脑端或可信主人调用，严禁未授权群友或公开评论者调用。\n" +
+        "Hand over an exact scope to a Worker session (`handover`), release it (`release`), or offload a heavy multi-minute task to an isolated background Worker without blocking the foreground chat (`background`, automatically delivers result back to the requesting scope on completion). Allowed ONLY for local_desktop and trusted_controller.",
       parameters: {
         type: "object",
-        required: ["action", "scopeKey"],
+        required: ["action"],
         properties: {
           action: strProp(
-            "handover (bind exact scope to Worker) or release (remove Pass-Through and fall back to Router)",
-            ["handover", "release"],
+            "handover (bind exact scope to Worker), release (remove Pass-Through), or background (offload heavy task without rebinding foreground chat)",
+            ["handover", "release", "background"],
           ),
           scopeKey: strProp(
-            "Exact target scopeKey (e.g. github/12345/repo/octocat/penguin/pr/43) / 目标精确空间 scopeKey",
+            "Target scopeKey (required for handover/release; auto-resolves to current chat scope for background) / 目标空间 scopeKey",
           ),
           sessionId: strProp(
             "Target Worker sessionId for handover (optional; when prompt/repoPath/branch is given without sessionId, spawns a new Worker session; otherwise defaults to current session)",

@@ -308,6 +308,8 @@ export interface ActiveSessionTurn {
   startedAtMs: number;
   stepCount: number;
   lastTool?: string;
+  lastUserVisibleSendAtMs?: number;
+  lastNudgeAtMs?: number;
 }
 
 export interface ObservedNativeUsage {

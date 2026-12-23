@@ -57,6 +57,7 @@ import {
 import { attachPersistentOutputHook, deliverInboundReply } from "./turn-output.js";
 import {
   abortScopeTurn,
+  enqueueCoalescedSessionTurn,
   formatActiveSessionsMessage,
   formatScopeStatusMessage,
   listActiveSessionsSummary,
@@ -438,7 +439,7 @@ export async function dispatchInboundToBindings(
   };
 }
 
-/** Enqueues an inbound turn onto the binding session's strict FIFO queue. */
+/** Enqueues an inbound turn onto the binding session's FIFO queue (coalescing busy same-scope follow-ups). */
 export async function dispatchToSession(
   port: TurnDispatcherPort,
   binding: WorldBindingRecord,
@@ -447,9 +448,22 @@ export async function dispatchToSession(
   deliveryRecord: WorldDeliveryRecord,
   req: WorldIngestRequest,
 ): Promise<WorldOutboxReceipt[]> {
-  return runInSessionFifoQueue(port, binding.sessionId, () =>
-    executeSerializedSessionTurn(port, binding, frame, inputRecords, deliveryRecord, req),
-  );
+  return enqueueCoalescedSessionTurn(port, {
+    binding,
+    frame,
+    inputRecords,
+    deliveryRecord,
+    req,
+    executeTurn: (p) =>
+      executeSerializedSessionTurn(
+        port,
+        p.binding,
+        p.frame,
+        p.inputRecords,
+        p.deliveryRecord,
+        p.req,
+      ),
+  });
 }
 
 const DEFAULT_INTERIM_NARRATION_COOLDOWN_MS = 15_000;
@@ -689,6 +703,7 @@ export async function executeSerializedSessionTurn(
       cleanup("aborted");
     },
     startedAtMs: port.now(),
+    lastUserVisibleSendAtMs: port.now(),
     stepCount: 0,
   };
 
@@ -734,6 +749,7 @@ export async function executeSerializedSessionTurn(
   const cleanupWatcher = () => cleanup("aborted");
 
   const enqueueDelivery = (body: string, isInterimOpening = false) => {
+    activeTurn.lastUserVisibleSendAtMs = port.now();
     sendChain = sendChain.then(() =>
       deliverInboundReply({
         port,

@@ -11,22 +11,16 @@
  *
  * ZERO imports from `controller.ts`.
  */
-import { userText, type AmspRecord } from "@prismshadow/penguin-core";
-import type { MessagingHistory, WorldState } from "../storage/index.js";
 import {
-  buildGitHubScopeKey,
   normalizeWorldSessionGranularity,
   type WorldAccountRecord,
-  type WorldActivityEntry,
   type WorldBackMode,
   type WorldBindingRecord,
   type WorldOnMode,
   type WorldWorkerRunRecord,
-  type WorldWorkerRunStatus,
 } from "../shared/vocabulary.js";
 import {
   asNonEmptyString,
-  dispatchRunnerTask,
   firstString,
   isWorldPlatform,
   omitUndefined,
@@ -34,20 +28,8 @@ import {
   PLATFORM_LABELS,
   sanitizeSlug,
   sha256Hex,
-  toFallbackMarkdown,
-  WATCHER_SAFETY_TTL_MS,
   WorldControllerError,
-  type ActivityRecordInput,
   type ParsedScopeKey,
-  type WorldChannelEvent,
-  type WorldCreateSessionArgs,
-  type WorldDefaultProjectAgent,
-  type WorldProactiveSendArgs,
-  type WorldProactiveSendResult,
-  type WorldSessionChannelsPort,
-  type WorldSessionLookup,
-  type WorldSessionRecord,
-  type WorldTaskRunnerPort,
 } from "./runtime-bridge.js";
 import {
   createIsolatedGitWorktree,
@@ -58,20 +40,36 @@ import {
   sanitizeGitBranchName,
   type ExtractedPrUrl,
 } from "./worktree-git.js";
+import {
+  autoBindWorkerPrScope,
+  enrichWorkerRun,
+  getWorkerRun,
+  listWorkerRuns,
+  startWorkerTaskAndWatch,
+  type WorldWorkerRunView,
+  type WorktreeWorkersHost,
+} from "./worktree-watcher.js";
 
 export {
+  autoBindWorkerPrScope,
   createIsolatedGitWorktree,
+  enrichWorkerRun,
   extractPrUrlFromText,
+  getWorkerRun,
   GITHUB_PR_URL_RE,
+  listWorkerRuns,
   removeIsolatedGitWorktree,
   runGitCommand,
   sanitizeGitBranchName,
+  startWorkerTaskAndWatch,
   type ExtractedPrUrl,
+  type WorldWorkerRunView,
+  type WorktreeWorkersHost,
 };
 
 export interface WorldHandoverScopeArgs {
   scopeKey: string;
-  action?: "handover" | "release";
+  action?: "handover" | "release" | "background";
   release?: boolean;
   sessionId?: string;
   title?: string;
@@ -85,18 +83,15 @@ export interface WorldHandoverScopeArgs {
   repoPath?: string;
   branch?: string;
   notifyScopeKey?: string;
+  replyToMessageId?: string;
   parentSessionId?: string;
   cleanupWorktree?: boolean;
   forceNew?: boolean;
 }
 
-export interface WorldWorkerRunView extends WorldWorkerRunRecord {
-  pendingApprovalCount?: number;
-}
-
 export interface WorldHandoverScopeResult {
   ok: boolean;
-  action: "handover" | "release";
+  action: "handover" | "release" | "background";
   scopeKey: string;
   reusedExisting?: boolean;
   code?: "worker_already_running" | "worker_concurrency_limit";
@@ -117,299 +112,6 @@ export interface WorldHandoverScopeResult {
   dispatched?: boolean;
   cleanedWorktree?: boolean;
   [key: string]: unknown;
-}
-
-export interface WorktreeWorkersHost {
-  worldState: WorldState;
-  messagingHistory: MessagingHistory;
-  runner: WorldTaskRunnerPort;
-  channels: WorldSessionChannelsPort;
-  sessions?: WorldSessionLookup;
-  createSession?: (args: WorldCreateSessionArgs) => Promise<WorldSessionRecord>;
-  resolveDefaultProjectAgent?: (preferredAgentId?: string) => Promise<WorldDefaultProjectAgent | null>;
-  activeWatchers: Set<() => void>;
-  maxConcurrentWorkers: number;
-  getMaxConcurrentWorkers?: () => number;
-  sync: () => void;
-  recordActivity: (input: ActivityRecordInput) => WorldActivityEntry;
-  sendProactiveMessage: (args: WorldProactiveSendArgs) => Promise<WorldProactiveSendResult>;
-}
-
-export function enrichWorkerRun(
-  worldState: WorldState,
-  record: WorldWorkerRunRecord,
-): WorldWorkerRunView {
-  const pendingCount = worldState
-    .listApprovals("pending")
-    .filter((a) => a.sessionId === record.sessionId).length;
-  if (pendingCount > 0) {
-    return { ...record, status: "awaiting_human", pendingApprovalCount: pendingCount };
-  }
-  return { ...record };
-}
-
-export function listWorkerRuns(
-  worldState: WorldState,
-  filter?: { scopeKey?: string; status?: string },
-): WorldWorkerRunView[] {
-  const scopeKey = filter?.scopeKey?.trim() || undefined;
-  const status = filter?.status?.trim() || undefined;
-  const raw = worldState.listWorkerRuns({ ...(scopeKey ? { scopeKey } : {}) });
-  const enriched = raw.map((r) => enrichWorkerRun(worldState, r));
-  return status ? enriched.filter((r) => r.status === status) : enriched;
-}
-
-export function getWorkerRun(
-  worldState: WorldState,
-  sessionId: string,
-): WorldWorkerRunView | null {
-  const trimmed = sessionId.trim();
-  if (!trimmed) return null;
-  const raw = worldState.findWorkerRun(trimmed);
-  return raw ? enrichWorkerRun(worldState, raw) : null;
-}
-
-/** Auto-binds a newly opened GitHub PR scope directly to the creating Worker session. */
-export function autoBindWorkerPrScope(
-  host: WorktreeWorkersHost,
-  input: { owner: string; repo: string; prNumber: number; sessionId: string },
-): WorldBindingRecord | null {
-  const ghAccount = host.worldState.listAccounts().find((a) => a.enabled && a.platform === "github");
-  if (!ghAccount) return null;
-
-  const prScopeKey = buildGitHubScopeKey({
-    botId: ghAccount.botId,
-    owner: input.owner,
-    repo: input.repo,
-    resourceKind: "pr",
-    number: input.prNumber,
-  });
-  const accountSessionId =
-    ghAccount.accountSessionId ?? asNonEmptyString(ghAccount.config.accountSessionId);
-  const existingForPr = host.worldState.listBindings().filter((b) => b.scopeKey === prScopeKey);
-  const existingReusableName = existingForPr.find(
-    (b) => b.sessionId === input.sessionId || (!accountSessionId || b.sessionId !== accountSessionId),
-  )?.name;
-  for (const b of existingForPr) {
-    if (
-      b.name !== existingReusableName &&
-      accountSessionId &&
-      b.sessionId === accountSessionId &&
-      b.sessionId !== input.sessionId
-    ) {
-      host.worldState.deleteBinding(b.name);
-    }
-  }
-
-  const bindingName =
-    existingReusableName ??
-    sanitizeSlug(`worker-pr-${input.owner}-${input.repo}-${input.prNumber}-${input.sessionId.slice(-6)}`);
-  const binding = host.worldState.upsertBinding({
-    name: bindingName,
-    scopeKey: prScopeKey,
-    sessionId: input.sessionId,
-    botId: ghAccount.botId,
-    platform: "github",
-    chatKind: "group",
-    chatLabel: `${input.owner}/${input.repo}`,
-    topicLabel: `#${input.prNumber}`,
-    on: "all",
-    observe: false,
-    back: "reply",
-    emit: "final",
-    split: false,
-    markdown: true,
-    retainHistory: ghAccount.retainHistory,
-    allowProactiveTool: true,
-    enabled: true,
-  });
-  host.worldState.deleteDiscoveredScope(prScopeKey);
-  host.sync();
-  host.recordActivity({
-    kind: "isolation",
-    status: "ok",
-    platform: "github",
-    scopeKey: prScopeKey,
-    chatLabel: `${input.owner}/${input.repo}`,
-    sessionId: input.sessionId,
-    summary: `已自动将新创建的 PR ${input.owner}/${input.repo}#${input.prNumber} 直通绑定至 Worker 会话（${input.sessionId}）`,
-  });
-  return binding;
-}
-
-async function finalizeWorkerRun(args: {
-  host: WorktreeWorkersHost;
-  sessionId: string;
-  scopeKey: string;
-  notifyScopeKey?: string;
-  branch?: string;
-  failed: boolean;
-  errorDetail?: string;
-  capturedError: string | null;
-  lastAssistantText: string | null;
-  assistantTexts: string[];
-}): Promise<void> {
-  const { host, sessionId, scopeKey, notifyScopeKey, branch, failed, errorDetail, capturedError, lastAssistantText, assistantTexts } = args;
-  const pr = extractPrUrlFromText(assistantTexts.join("\n").trim());
-  const prUrl = pr?.url;
-  let prBound = false;
-  if (pr) {
-    try {
-      prBound = Boolean(autoBindWorkerPrScope(host, { owner: pr.owner, repo: pr.repo, prNumber: pr.prNumber, sessionId }));
-    } catch {
-      // Best-effort PR auto-binding; never crash worker completion.
-    }
-  }
-
-  const pendingApprovals = host.worldState.listApprovals("pending").filter((a) => a.sessionId === sessionId);
-  const status: WorldWorkerRunStatus = failed
-    ? "failed"
-    : pendingApprovals.length > 0
-      ? "awaiting_human"
-      : "completed";
-  const summary = failed
-    ? (errorDetail || capturedError || lastAssistantText || "Worker 任务执行失败。").slice(0, 600)
-    : (lastAssistantText || "Worker 任务已完成。").slice(0, 600);
-
-  host.worldState.upsertWorkerRun({ sessionId, scopeKey, status, summary, ...(prUrl ? { prUrl } : {}) });
-  host.recordActivity({
-    kind: "action",
-    status: failed ? "error" : status === "awaiting_human" ? "warning" : "ok",
-    scopeKey,
-    sessionId,
-    summary: failed
-      ? `Worker 会话（${sessionId}）执行失败`
-      : status === "awaiting_human"
-        ? `Worker 会话（${sessionId}）正在等待人工确认`
-        : `Worker 会话（${sessionId}）已完成任务${prUrl ? `并产出 ${prUrl}` : ""}`,
-    detail: summary.slice(0, 240),
-  });
-
-  if (!notifyScopeKey) return;
-  const header =
-    status === "failed"
-      ? "❌ Worker 任务执行失败"
-      : status === "awaiting_human"
-        ? "⚠️ Worker 任务等待人工确认"
-        : "✅ Worker 任务已完成";
-  const lines = [
-    header,
-    `会话：${sessionId}`,
-    ...(branch ? [`分支：${branch}`] : []),
-    ...(prUrl ? [`PR：${prUrl}${prBound ? "（已自动直通绑定 PR 评论）" : ""}`] : []),
-    `摘要：${summary.slice(0, 400)}`,
-  ];
-  try {
-    await host.sendProactiveMessage({ scopeKey: notifyScopeKey, text: lines.join("\n"), allowUnbound: true });
-  } catch {
-    // Best-effort milestone notification
-  }
-}
-
-/** Dispatches a prompt to a Worker session and watches its channel stream until completion/error. */
-export async function startWorkerTaskAndWatch(
-  host: WorktreeWorkersHost,
-  args: { sessionId: string; scopeKey: string; prompt: string; notifyScopeKey?: string; branch?: string },
-): Promise<void> {
-  const { sessionId, scopeKey, prompt, notifyScopeKey, branch } = args;
-  let settled = false;
-  let inCompaction = false;
-  let sawRunning = false;
-  let lastAssistantText: string | null = null;
-  const assistantTexts: string[] = [];
-  let capturedError: string | null = null;
-  let unsubscribe: (() => void) | null = null;
-  let safetyTimer: ReturnType<typeof setTimeout> | null = null;
-
-  const detach = () => {
-    if (safetyTimer) {
-      clearTimeout(safetyTimer);
-      safetyTimer = null;
-    }
-    if (unsubscribe) {
-      const unsub = unsubscribe;
-      unsubscribe = null;
-      host.activeWatchers.delete(detach);
-      try { unsub(); } catch { /* ignore */ }
-    }
-  };
-
-  const settle = async (failed: boolean, errorDetail?: string) => {
-    if (settled) return;
-    settled = true;
-    detach();
-    await finalizeWorkerRun({
-      host,
-      sessionId,
-      scopeKey,
-      ...(notifyScopeKey ? { notifyScopeKey } : {}),
-      ...(branch ? { branch } : {}),
-      failed,
-      ...(errorDetail ? { errorDetail } : {}),
-      capturedError,
-      lastAssistantText,
-      assistantTexts,
-    });
-  };
-
-  unsubscribe = host.channels.get(sessionId).subscribe((evt: WorldChannelEvent) => {
-    if (settled || typeof evt.data !== "string") return;
-    let data: unknown;
-    try {
-      data = JSON.parse(evt.data);
-    } catch {
-      return;
-    }
-
-    if (evt.event === "server_event") {
-      const ev = data as { type?: string; state?: string; message?: string; error?: string };
-      if (ev.type === "error") {
-        capturedError = asNonEmptyString(ev.message) ?? asNonEmptyString(ev.error) ?? "task_error";
-        void settle(true, capturedError);
-        return;
-      }
-      if (ev.type === "task_state" && typeof ev.state === "string") {
-        if (ev.state === "running") sawRunning = true;
-        else if (ev.state === "error" || ev.state === "failed") {
-          capturedError = asNonEmptyString(ev.message) ?? asNonEmptyString(ev.error) ?? "task_failed";
-          void settle(true, capturedError);
-        } else if (ev.state === "idle" && (sawRunning || lastAssistantText !== null || capturedError !== null)) {
-          void settle(capturedError !== null, capturedError ?? undefined);
-        }
-      }
-      return;
-    }
-
-    const msg = data as AmspRecord;
-    if (msg.origin !== undefined && msg.origin.length > 0) return;
-    const payload = msg.payload as { type?: string; role?: string; text?: string; message?: string };
-    if (msg.type === "event_msg") {
-      if (payload.type === "compaction_begin") inCompaction = true;
-      else if (payload.type === "compaction_end") inCompaction = false;
-      else if (payload.type === "error") {
-        capturedError = asNonEmptyString(payload.message) ?? asNonEmptyString(payload.text) ?? "event_error";
-      }
-      return;
-    }
-    if (msg.type !== "model_msg" || inCompaction) return;
-    if (payload.type === "text" && payload.role === "assistant" && typeof payload.text === "string") {
-      const body = toFallbackMarkdown(payload.text).trim();
-      if (body) {
-        lastAssistantText = body;
-        assistantTexts.push(body);
-      }
-    }
-  });
-
-  host.activeWatchers.add(detach);
-  safetyTimer = setTimeout(() => detach(), WATCHER_SAFETY_TTL_MS);
-
-  try {
-    await dispatchRunnerTask(host.runner, sessionId, [userText(prompt)], { queueIfBusy: true });
-  } catch (err) {
-    await settle(true, err instanceof Error ? err.message : String(err));
-    throw err;
-  }
 }
 
 // ---- Handover & Release Helpers ----
@@ -686,11 +388,13 @@ async function dispatchHandoverWorkerRun(
     scopeKey: string;
     parentSessionId?: string;
     notifyScopeKey?: string;
+    replyToMessageId?: string;
+    isBackgroundTask?: boolean;
     trimmedPrompt?: string;
     wt: { resolvedRepo: string; worktreePath: string; branch: string } | null;
   },
 ): Promise<{ worker: WorldWorkerRunRecord; dispatched: boolean }> {
-  const { targetSessionId, scopeKey, parentSessionId, notifyScopeKey, trimmedPrompt, wt } = params;
+  const { targetSessionId, scopeKey, parentSessionId, notifyScopeKey, replyToMessageId, isBackgroundTask, trimmedPrompt, wt } = params;
   const workerRun = host.worldState.upsertWorkerRun(
     omitUndefined({
       sessionId: targetSessionId,
@@ -712,6 +416,8 @@ async function dispatchHandoverWorkerRun(
         scopeKey,
         prompt: trimmedPrompt,
         notifyScopeKey,
+        replyToMessageId,
+        isBackgroundTask,
         branch: wt?.branch,
       }),
     );
@@ -720,6 +426,86 @@ async function dispatchHandoverWorkerRun(
     worker: getWorkerRun(host.worldState, targetSessionId) ?? workerRun,
     dispatched: Boolean(trimmedPrompt),
   };
+}
+
+async function runBackgroundWorkerScope(args: {
+  host: WorktreeWorkersHost;
+  req: WorldHandoverScopeArgs;
+  scopeKey: string;
+  parsed: ParsedScopeKey;
+  scopeBindings: WorldBindingRecord[];
+  account: WorldAccountRecord | undefined;
+  accountSessionId: string | undefined;
+}): Promise<WorldHandoverScopeResult> {
+  const { host, req, scopeKey, parsed, scopeBindings, account, accountSessionId } = args;
+  const rawPrompt = req.prompt?.trim();
+  if (!rawPrompt) {
+    throw new WorldControllerError(400, "missing_prompt", "background 模式缺少必填参数 prompt。");
+  }
+  const effectiveMax = host.getMaxConcurrentWorkers ? host.getMaxConcurrentWorkers() : host.maxConcurrentWorkers;
+  const runningWorkers = listWorkerRuns(host.worldState, { status: "running" });
+  if (runningWorkers.length >= effectiveMax) {
+    const summary = `当前运行中的后台 Worker 已达并发上限（${runningWorkers.length}/${effectiveMax}），请等待现有任务完成或先用 /stop 释放。`;
+    host.recordActivity({ kind: "isolation", status: "warning", platform: parsed.platform, scopeKey, summary });
+    return {
+      ok: false,
+      action: "background",
+      code: "worker_concurrency_limit",
+      scopeKey,
+      activeWorkerCount: runningWorkers.length,
+      maxConcurrentWorkers: effectiveMax,
+      activeWorkers: runningWorkers,
+      isPassThrough: false,
+      summary,
+    };
+  }
+  const { previousSessionId, chatLabel, topicLabel } = resolveHandoverLabels(
+    host, req, scopeKey, parsed, scopeBindings, accountSessionId,
+  );
+  const wt = req.repoPath?.trim() ? await createIsolatedGitWorktree(req.repoPath.trim(), req.branch) : null;
+  const bgReq: WorldHandoverScopeArgs = {
+    ...req,
+    title: req.title?.trim() || `后台任务 · ${chatLabel}${topicLabel ? ` / ${topicLabel}` : ""}`,
+  };
+  const targetSessionId = await provisionWorkerSession({
+    host, req: bgReq, parsed, account, chatLabel, topicLabel, worktreePath: wt?.worktreePath,
+  });
+  const notifyScopeKey = req.notifyScopeKey?.trim() || scopeKey;
+  const replyId = req.replyToMessageId?.trim();
+  const workerPrompt = [
+    `[World 后台独立任务] 来源空间：${notifyScopeKey}${replyId ? `（原消息 replyToMessageId: ${replyId}）` : ""}`,
+    "你正在隔离后台会话中执行耗时任务，群聊前台已释放可继续响应其他成员。若产出本机图片/文件请直接调用 world_send_message(scopeKey, replyToMessageId, attachments=[{filePath}], text) 投递后回复 NO_REPLY 避免重复发两遍；若仅返回文字结论，直接输出清晰简洁的最终结果即可，系统会自动发回原群。",
+    "",
+    rawPrompt,
+  ].join("\n");
+
+  const { worker, dispatched } = await dispatchHandoverWorkerRun(host, {
+    targetSessionId,
+    scopeKey,
+    parentSessionId: req.parentSessionId?.trim() || previousSessionId || undefined,
+    notifyScopeKey,
+    ...(replyId ? { replyToMessageId: replyId } : {}),
+    isBackgroundTask: true,
+    trimmedPrompt: workerPrompt,
+    wt,
+  });
+  const summary = `已为「${chatLabel}」派生后台独立任务（${targetSessionId}），原群前台绑定保持不变，群聊可立即继续正常对话；任务完成后将自动回推结果。`;
+  host.recordActivity({ kind: "isolation", status: "ok", platform: parsed.platform, scopeKey, chatLabel, sessionId: targetSessionId, summary });
+  return omitUndefined<WorldHandoverScopeResult>({
+    ok: true,
+    action: "background",
+    scopeKey,
+    sessionId: targetSessionId,
+    previousSessionId,
+    worker,
+    worktreePath: wt?.worktreePath,
+    branch: wt?.branch,
+    dispatched,
+    isPassThrough: false,
+    activeWorkerCount: listWorkerRuns(host.worldState, { status: "running" }).length,
+    maxConcurrentWorkers: effectiveMax,
+    summary,
+  });
 }
 
 function buildHandoverSummary(params: {
@@ -747,6 +533,9 @@ export async function handoverScope(
     resolveHandoverTargetContext(host, args);
   if (args.action === "release" || args.release === true) {
     return releaseWorkerScope(omitUndefined({ host, req: args, scopeKey, parsed, scopeBindings, accountSessionId }));
+  }
+  if (args.action === "background") {
+    return runBackgroundWorkerScope({ host, req: args, scopeKey, parsed, scopeBindings, account, accountSessionId });
   }
 
   const effectiveMax = host.getMaxConcurrentWorkers ? host.getMaxConcurrentWorkers() : host.maxConcurrentWorkers;

@@ -8,12 +8,16 @@
  * - Active session summary & IM status formatters (`listActiveSessionsSummary`,
  *   `formatScopeStatusMessage`, `formatActiveSessionsMessage`)
  */
+import type { AmspRecord } from "@prismshadow/penguin-core";
 import { computeScopeIsolation } from "../capabilities/index.js";
 import {
   normalizeWorldSessionGranularity,
   type WorldAccountRecord,
   type WorldBindingRecord,
+  type WorldDeliveryRecord,
+  type WorldOutboxReceipt,
   type WorldPlatform,
+  type WorldSenderTrustTier,
   type WorldStopTurnResult,
   type WorldWorkerRunRecord,
 } from "../shared/vocabulary.js";
@@ -23,10 +27,168 @@ import {
   parseScopeKey,
   PLATFORM_LABELS,
   prioritizeExactPassThroughBindings,
+  type ActiveSessionTurn,
+  type NormalizedFrame,
   type WorldActiveSessionsSummary,
   type WorldActiveSessionSummaryItem,
+  type WorldIngestRequest,
 } from "./runtime-bridge.js";
 import type { TurnDispatcherPort } from "./turn-progress.js";
+
+export const SILENT_TURN_NUDGE_THRESHOLD_MS = 40_000;
+
+export const SILENT_TURN_NUDGE_TEXT =
+  "[IM 内部提醒：距离上次在群里回应已超过 40 秒，请顺嘴用一句简短自然的口语向群里同步当前做到哪一步了，再继续后续工具调用。]";
+
+/** Returns a soft internal progress nudge when an active IM turn has been silent for >= 40s. */
+export function getSilentTurnNudge(
+  activeTurnsBySession: Map<string, ActiveSessionTurn>,
+  now: () => number,
+  sessionId?: string,
+  thresholdMs = SILENT_TURN_NUDGE_THRESHOLD_MS,
+): string | null {
+  if (!sessionId) return null;
+  const turn = activeTurnsBySession.get(sessionId);
+  if (!turn || turn.aborted) return null;
+  const nowMs = now();
+  const lastSpokeAt = turn.lastUserVisibleSendAtMs ?? turn.startedAtMs;
+  if (nowMs - lastSpokeAt < thresholdMs) return null;
+  if (turn.lastNudgeAtMs !== undefined && nowMs - turn.lastNudgeAtMs < thresholdMs) return null;
+  turn.lastNudgeAtMs = nowMs;
+  return SILENT_TURN_NUDGE_TEXT;
+}
+
+/** Updates an active turn's last user-visible reply timestamp so silent-work nudges stay accurate. */
+export function markTurnUserVisibleReply(
+  activeTurnsBySession: Map<string, ActiveSessionTurn>,
+  now: () => number,
+  sessionId?: string,
+  scopeKey?: string,
+): void {
+  if (!sessionId) return;
+  const turn = activeTurnsBySession.get(sessionId);
+  if (!turn || turn.aborted) return;
+  if (scopeKey && turn.scopeKey !== scopeKey) return;
+  turn.lastUserVisibleSendAtMs = now();
+}
+
+interface PendingCoalescedEntry {
+  binding: WorldBindingRecord;
+  latestFrame: NormalizedFrame;
+  latestDelivery: WorldDeliveryRecord;
+  latestReq: WorldIngestRequest;
+  initialRecords: AmspRecord[];
+  items: Array<{ senderLabel: string; text: string; eventId: string }>;
+  promise: Promise<WorldOutboxReceipt[]>;
+}
+
+const pendingCoalescedByChains = new WeakMap<
+  Map<string, Promise<void>>,
+  Map<string, PendingCoalescedEntry>
+>();
+
+function getCoalesceBucket(chains: Map<string, Promise<void>>): Map<string, PendingCoalescedEntry> {
+  let bucket = pendingCoalescedByChains.get(chains);
+  if (!bucket) {
+    bucket = new Map();
+    pendingCoalescedByChains.set(chains, bucket);
+  }
+  return bucket;
+}
+
+/**
+ * Enqueues a session turn onto the FIFO chain, coalescing consecutive busy-queued messages
+ * from the exact same `(sessionId, scopeKey, bindingName, senderTrustTier, senderId)` into 1 combined turn
+ * (never mixing different senders or `trusted_controller` / `untrusted_member`, so each user preserves
+ * exact `replyToMessageId` pairing while rapid follow-ups from the same user collapse cleanly).
+ */
+export function enqueueCoalescedSessionTurn(
+  port: TurnDispatcherPort,
+  args: {
+    binding: WorldBindingRecord;
+    frame: NormalizedFrame;
+    inputRecords: AmspRecord[];
+    deliveryRecord: WorldDeliveryRecord;
+    req: WorldIngestRequest;
+    executeTurn: (params: {
+      binding: WorldBindingRecord;
+      frame: NormalizedFrame;
+      inputRecords: AmspRecord[];
+      deliveryRecord: WorldDeliveryRecord;
+      req: WorldIngestRequest;
+    }) => Promise<WorldOutboxReceipt[]>;
+  },
+): Promise<WorldOutboxReceipt[]> {
+  const { binding, frame, inputRecords, deliveryRecord, req, executeTurn } = args;
+  const isBusy = port.sessionDispatchChains.has(binding.sessionId);
+  const tier: WorldSenderTrustTier = port.isTrustedController(
+    binding.platform,
+    binding.botId,
+    frame.senderId,
+  )
+    ? "trusted_controller"
+    : "untrusted_member";
+  const senderKey = frame.senderId?.trim() || "__anon__";
+  const coalesceKey = `${binding.sessionId}::${binding.scopeKey}::${binding.name}::${tier}::${senderKey}`;
+  const bucket = getCoalesceBucket(port.sessionDispatchChains);
+
+  if (isBusy) {
+    const waiting = bucket.get(coalesceKey);
+    if (waiting) {
+      const senderLabel = frame.senderLabel?.trim() || frame.senderId || "群友";
+      waiting.items.push({ senderLabel, text: frame.text, eventId: frame.eventId });
+      waiting.latestFrame = {
+        ...frame,
+        historyAttachments: [...waiting.latestFrame.historyAttachments, ...frame.historyAttachments].slice(-4),
+      };
+      waiting.latestDelivery = deliveryRecord;
+      waiting.latestReq = req;
+      port.transitionDelivery(
+        deliveryRecord,
+        "running_deferred",
+        `已与同群排队中的消息合并（共 ${waiting.items.length} 条），待当前轮完成后统一回复。`,
+      );
+      return waiting.promise;
+    }
+  }
+
+  const entry: PendingCoalescedEntry = {
+    binding,
+    latestFrame: frame,
+    latestDelivery: deliveryRecord,
+    latestReq: req,
+    initialRecords: inputRecords,
+    items: [{ senderLabel: frame.senderLabel?.trim() || frame.senderId || "群友", text: frame.text, eventId: frame.eventId }],
+    promise: Promise.resolve([]),
+  };
+
+  if (isBusy) bucket.set(coalesceKey, entry);
+
+  const runPromise = runInSessionFifoQueue(port, binding.sessionId, async () => {
+    if (bucket.get(coalesceKey) === entry) bucket.delete(coalesceKey);
+    let effectiveFrame = entry.latestFrame;
+    let effectiveRecords = entry.initialRecords;
+    if (entry.items.length > 1) {
+      const mergedText = [
+        `[排队期间合并收到的 ${entry.items.length} 条连续消息，请一并回应]`,
+        ...entry.items.map((it) => `- ${it.senderLabel}: ${it.text}`),
+      ].join("\n");
+      effectiveFrame = { ...entry.latestFrame, text: mergedText };
+      const rebuilt = await port.buildExternalInboundRecords(entry.binding, effectiveFrame);
+      if (rebuilt && rebuilt.length > 0) effectiveRecords = rebuilt;
+    }
+    return executeTurn({
+      binding: entry.binding,
+      frame: effectiveFrame,
+      inputRecords: effectiveRecords,
+      deliveryRecord: entry.latestDelivery,
+      req: entry.latestReq,
+    });
+  });
+
+  entry.promise = runPromise;
+  return runPromise;
+}
 
 /** Serializes async work per `sessionId` in strict FIFO order without jamming on prior errors. */
 export async function runInSessionFifoQueue<T>(

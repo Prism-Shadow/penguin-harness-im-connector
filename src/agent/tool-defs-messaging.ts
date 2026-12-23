@@ -22,6 +22,7 @@ import {
   READ_ONLY_WORLD_ACTIONS,
   resolveScopeTarget,
   resolveTriggerOrigin,
+  withSilentProgressNudge,
   type WorldAgentToolsDeps,
 } from "./tool-guard.js";
 
@@ -267,6 +268,10 @@ export function buildSendMessageTool(
           ...(replyToMessageId ? { replyToMessageId } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
         });
+        const isSameTriggerScope = Boolean(trigger.scopeKey && trigger.scopeKey === resolved.target.scopeKey);
+        if (result.ok && isSameTriggerScope) {
+          controller.markTurnUserVisibleReply?.(ctx.sessionId, resolved.target.scopeKey);
+        }
         return yield* emitJsonResult(execCtx, {
           ok: result.ok,
           scopeKey: resolved.target.scopeKey,
@@ -275,6 +280,11 @@ export function buildSendMessageTool(
           ...(attachments.length > 0 ? { attachmentCount: attachments.length } : {}),
           ...(result.code ? { code: result.code } : {}),
           reason: result.reason,
+          ...(result.ok && isSameTriggerScope
+            ? {
+                hint: "已直接投递至当前触发空间；若本轮结果已完整发出且无需额外说明，请直接回复 NO_REPLY 避免重复发两遍。",
+              }
+            : {}),
           ...(result.receipt ? { receipt: result.receipt } : {}),
           ...(result.delivery ? { delivery: result.delivery } : {}),
         });
@@ -382,18 +392,21 @@ export function buildCallActionTool(
           ...(actionArgs ? { args: actionArgs } : {}),
           ...(eventId ? { eventId } : {}),
         });
-        return yield* emitJsonResult(execCtx, {
-          ok: res.ok,
-          status: res.status,
-          action: res.action,
-          scopeKey: res.scopeKey,
-          chatLabel: resolved.target.chatLabel,
-          ...(res.viaTransport !== undefined ? { viaTransport: res.viaTransport } : {}),
-          ...(res.result ? { result: res.result } : {}),
-          ...(res.errorCode ? { errorCode: res.errorCode } : {}),
-          reason: res.reason,
-          ...(res.unlockHint ? { unlockHint: res.unlockHint } : {}),
-        });
+        return yield* emitJsonResult(
+          execCtx,
+          withSilentProgressNudge(controller, ctx.sessionId, {
+            ok: res.ok,
+            status: res.status,
+            action: res.action,
+            scopeKey: res.scopeKey,
+            chatLabel: resolved.target.chatLabel,
+            ...(res.viaTransport !== undefined ? { viaTransport: res.viaTransport } : {}),
+            ...(res.result ? { result: res.result } : {}),
+            ...(res.errorCode ? { errorCode: res.errorCode } : {}),
+            reason: res.reason,
+            ...(res.unlockHint ? { unlockHint: res.unlockHint } : {}),
+          }),
+        );
       } catch (err) {
         const info = extractErrorInfo(err);
         return yield* emitJsonResult(execCtx, {

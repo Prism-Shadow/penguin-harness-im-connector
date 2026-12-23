@@ -119,7 +119,7 @@ export interface WorldAgentScopeActionResult {
 }
 
 export interface WorldAgentHandoverScopeArgs {
-  action: "handover" | "release";
+  action: "handover" | "release" | "background";
   release?: boolean;
   scopeKey: string;
   sessionId?: string;
@@ -129,6 +129,7 @@ export interface WorldAgentHandoverScopeArgs {
   repoPath?: string;
   branch?: string;
   notifyScopeKey?: string;
+  replyToMessageId?: string;
   cleanupWorktree?: boolean;
   forceNew?: boolean;
   on?: WorldOnMode;
@@ -139,7 +140,7 @@ export interface WorldAgentHandoverScopeArgs {
 
 export interface WorldAgentHandoverScopeResult {
   ok: boolean;
-  action?: "handover" | "release";
+  action?: "handover" | "release" | "background";
   scopeKey?: string;
   binding?: WorldBindingRecord | null;
   workerRun?: WorldWorkerRunRecord | null;
@@ -375,6 +376,8 @@ export interface WorldAgentToolsController extends WorldControllerRound18Methods
   }): WorldTransportWatermarkRecord[] | Promise<WorldTransportWatermarkRecord[]>;
   getGlobalSettings?(): WorldGlobalSettings;
   patchGlobalSettings?(patch: PatchWorldGlobalSettingsInput): WorldGlobalSettings;
+  getSilentTurnNudge?(sessionId?: string): string | null;
+  markTurnUserVisibleReply?(sessionId?: string, scopeKey?: string): void;
   setAccountOfflineCatchUp?(
     accountName: string,
     mode: WorldOfflineCatchUpMode,

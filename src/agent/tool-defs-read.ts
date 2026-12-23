@@ -29,6 +29,7 @@ import {
   resolveScopeTarget,
   UNRETAINED_HISTORY_NOTICE,
   VALID_EXPLAIN_PRESETS,
+  withSilentProgressNudge,
   type WorldAgentToolsDeps,
 } from "./tool-guard.js";
 import {
@@ -504,7 +505,11 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
         const queried = await historyReader.call(controller, target.scopeKey, queryOpts);
         return yield* emitJsonResult(
           execCtx,
-          formatControllerHistoryPayload(target.scopeKey, target.chatLabel, queried),
+          withSilentProgressNudge(
+            controller,
+            ctx.sessionId,
+            formatControllerHistoryPayload(target.scopeKey, target.chatLabel, queried),
+          ),
         );
       }
 

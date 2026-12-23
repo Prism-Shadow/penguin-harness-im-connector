@@ -26,6 +26,13 @@ import type { NormalizedFrame } from "../src/engine/runtime-bridge.js";
 import { createTurnFeedbackGuard } from "../src/engine/turn-ack.js";
 import { executeSerializedSessionTurn } from "../src/engine/turn-dispatcher.js";
 import type { TurnDispatcherPort } from "../src/engine/turn-progress.js";
+import {
+  enqueueCoalescedSessionTurn,
+  getSilentTurnNudge,
+  markTurnUserVisibleReply,
+  SILENT_TURN_NUDGE_TEXT,
+} from "../src/engine/turn-queue.js";
+import { handoverScope } from "../src/engine/worktree-workers.js";
 import { worldRoutes } from "../src/server/routes/index.js";
 import { MessagingHistoryRepo, openWorldDb, WorldStateRepo } from "../src/storage/index.js";
 import { defangQQUrlsForSend, QQWorldTransport } from "../src/transports/qq/qq-transport.js";
@@ -566,18 +573,23 @@ describe("Round 38 C42: L3 capability queries, pre-tool opening flush & feedback
     const res1 = JSON.parse(out) as Record<string, unknown>;
     expect(res1.ok).toBe(true);
     expect(res1.attachmentCount).toBe(1);
+    expect(String(res1.hint)).toContain("NO_REPLY");
     expect(sentCalls[0]?.replyToMessageId).toBe("qq_in_ev_777");
     expect(sentCalls[0]?.attachments).toEqual([
       { kind: "image", filePath: pngFile },
     ]);
 
-    // Sending to a different scope must NOT auto-attach G1's replyToMessageId
-    for await (const _chunk of sendTool.execute(
+    // Sending to a different scope must NOT auto-attach G1's replyToMessageId or same-scope NO_REPLY hint
+    let outCross = "";
+    for await (const chunk of sendTool.execute(
       { scopeKey: "qq/1906706705/group/G2", text: "跨群播报" },
       { toolCallId: "tc_cross", signal: new AbortController().signal } as never,
     )) {
-      // consume
+      const rec = chunk as { payload?: { output?: string } };
+      if (typeof rec?.payload?.output === "string") outCross = rec.payload.output;
     }
+    const resCross = JSON.parse(outCross) as Record<string, unknown>;
+    expect(resCross.hint).toBeUndefined();
     expect(sentCalls[1]?.replyToMessageId).toBeUndefined();
   });
 });
@@ -812,5 +824,289 @@ describe("Trusted-Controller Auto-Approve Mode (trustedAutoApprove)", () => {
     expect(gatedSave.ok).toBe(true);
     expect(gatedSave.status).toBe("approval_required");
     expect(extMgr.findExtension("manual-check")).toBeNull();
+  });
+});
+
+describe("Round 40: Background Worker Offload, 40s Silent-Work Nudge & Busy Queue Coalescing", () => {
+  it("handoverScope action='background' spawns isolated worker without rebinding foreground chat and auto-delivers with replyToMessageId (skipping NO_REPLY)", async () => {
+    const tmpDir = makeTempDir("world-r40-bg-");
+    const handle = openWorldDb({ dataRoot: tmpDir, skipMigration: true });
+    const worldState = new WorldStateRepo(handle.db);
+    const messagingHistory = new MessagingHistoryRepo(handle.db);
+    cleanups.push(() => handle.close());
+
+    const fgScope = "qq/1906706705/group/G_BG";
+    worldState.upsertBinding({
+      name: "qq-fg-bind",
+      scopeKey: fgScope,
+      platform: "qq",
+      botId: "1906706705",
+      chatKind: "group",
+      chatLabel: "Full Stack",
+      sessionId: "sess-fg-main",
+      enabled: true,
+    });
+
+    const listenersBySession = new Map<string, Set<(evt: { event?: unknown; data?: unknown }) => void>>();
+    const emit = (sid: string, event: string, data: unknown) => {
+      for (const fn of listenersBySession.get(sid) ?? []) fn({ event, data: JSON.stringify(data) });
+    };
+    const proactiveSends: Array<Record<string, unknown>> = [];
+    let createdCount = 0;
+
+    const workerHost = {
+      worldState,
+      messagingHistory,
+      runner: {
+        statusOf: () => "idle",
+        startTask: async () => ({ sessionId: "bg", queued: false }),
+        keepLoaded: () => {},
+      },
+      channels: {
+        get: (sid: string) => ({
+          subscribe: (fn: (evt: { event?: unknown; data?: unknown }) => void) => {
+            if (!listenersBySession.has(sid)) listenersBySession.set(sid, new Set());
+            listenersBySession.get(sid)!.add(fn);
+            return () => listenersBySession.get(sid)?.delete(fn);
+          },
+        }),
+      },
+      activeWatchers: new Set<() => void>(),
+      maxConcurrentWorkers: 3,
+      now: () => Date.now(),
+      sync: () => {},
+      recordActivity: () => ({}) as never,
+      createSession: async () => {
+        createdCount += 1;
+        return { sessionId: `sess-bg-worker-${createdCount}` };
+      },
+      sendProactiveMessage: async (args: Record<string, unknown>) => {
+        proactiveSends.push(args);
+        return { ok: true, reason: "ok" };
+      },
+    };
+
+    // 1. Dispatch background task #1 (returns natural text -> auto-delivered with replyToMessageId)
+    const bg1 = await handoverScope(workerHost as never, {
+      action: "background",
+      scopeKey: fgScope,
+      parentSessionId: "sess-fg-main",
+      replyToMessageId: "qq_msg_bg_1",
+      prompt: "去 Discord 拉取记录并整理报告",
+    });
+    expect(bg1.ok).toBe(true);
+    expect(bg1.action).toBe("background");
+    expect(bg1.isPassThrough).toBe(false);
+    expect(bg1.sessionId).toBe("sess-bg-worker-1");
+    // Foreground binding MUST remain untouched on sess-fg-main!
+    expect(worldState.findBinding("qq-fg-bind")?.sessionId).toBe("sess-fg-main");
+
+    emit("sess-bg-worker-1", "server_event", { type: "task_state", state: "running" });
+    emit("sess-bg-worker-1", "amsp", {
+      type: "model_msg",
+      payload: { role: "assistant", type: "text", text: "Discord 频道分析报告已完成，核心结论如下…" },
+    });
+    emit("sess-bg-worker-1", "server_event", { type: "task_state", state: "idle" });
+    await new Promise((r) => setTimeout(r, 25));
+
+    expect(proactiveSends).toHaveLength(1);
+    expect(proactiveSends[0]?.scopeKey).toBe(fgScope);
+    expect(proactiveSends[0]?.replyToMessageId).toBe("qq_msg_bg_1");
+    expect(String(proactiveSends[0]?.text)).toContain("Discord 频道分析报告已完成");
+    expect(String(proactiveSends[0]?.text)).not.toContain("会话：sess-bg-worker-1");
+
+    // 2. Dispatch background task #2 that already sent via world_send_message and ends with NO_REPLY
+    const bg2 = await handoverScope(workerHost as never, {
+      action: "background",
+      scopeKey: fgScope,
+      parentSessionId: "sess-fg-main",
+      replyToMessageId: "qq_msg_bg_2",
+      prompt: "渲染图片并直接发送",
+    });
+    expect(bg2.ok).toBe(true);
+    emit("sess-bg-worker-2", "server_event", { type: "task_state", state: "running" });
+    emit("sess-bg-worker-2", "amsp", {
+      type: "model_msg",
+      payload: { role: "assistant", type: "text", text: "NO_REPLY" },
+    });
+    emit("sess-bg-worker-2", "server_event", { type: "task_state", state: "idle" });
+    await new Promise((r) => setTimeout(r, 25));
+    // Must NOT send a duplicate summary when worker ended with NO_REPLY
+    expect(proactiveSends).toHaveLength(1);
+  });
+
+  it("triggers 40s silent-work soft nudge, throttles repeats, and resets on user-visible reply", () => {
+    let fakeNow = 1_700_000_000_000;
+    const turns = new Map([
+      [
+        "sess-nudge",
+        {
+          scopeKey: "qq/1/group/g1",
+          sessionId: "sess-nudge",
+          aborted: false,
+          forceFinish: () => {},
+          startedAtMs: fakeNow,
+          lastUserVisibleSendAtMs: fakeNow,
+          stepCount: 0,
+        },
+      ],
+    ]);
+
+    // Before 40s -> null
+    fakeNow += 25_000;
+    expect(getSilentTurnNudge(turns, () => fakeNow, "sess-nudge")).toBeNull();
+
+    // At 45s -> nudge fires once
+    fakeNow += 20_000;
+    expect(getSilentTurnNudge(turns, () => fakeNow, "sess-nudge")).toBe(SILENT_TURN_NUDGE_TEXT);
+
+    // 10s later -> rate-limited
+    fakeNow += 10_000;
+    expect(getSilentTurnNudge(turns, () => fakeNow, "sess-nudge")).toBeNull();
+
+    // User-visible reply resets silence clock
+    markTurnUserVisibleReply(turns, () => fakeNow, "sess-nudge", "qq/1/group/g1");
+    fakeNow += 35_000;
+    expect(getSilentTurnNudge(turns, () => fakeNow, "sess-nudge")).toBeNull();
+
+    fakeNow += 10_000;
+    expect(getSilentTurnNudge(turns, () => fakeNow, "sess-nudge")).toBe(SILENT_TURN_NUDGE_TEXT);
+  });
+
+  it("coalesces busy same-scope same-tier follow-ups into 1 combined turn without ever mixing trust tiers", async () => {
+    const binding: WorldBindingRecord = {
+      name: "qq-coalesce",
+      scopeKey: "qq/bot1/group/g1",
+      platform: "qq",
+      botId: "bot1",
+      chatKind: "group",
+      chatLabel: "测试群",
+      sessionId: "sess-coal-1",
+      enabled: true,
+      observe: false,
+      retainHistory: false,
+      on: "mention",
+      back: "reply",
+      emit: "final",
+      split: false,
+      markdown: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const delivery: WorldDeliveryRecord = {
+      id: "d1",
+      bindingName: binding.name,
+      scopeKey: binding.scopeKey,
+      platform: "qq",
+      botId: "bot1",
+      chatLabel: "测试群",
+      sessionId: binding.sessionId,
+      eventId: "e1",
+      accountFingerprint: "fp",
+      state: "waiting",
+      stateLabel: "等待中",
+      reason: "init",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const chains = new Map<string, Promise<void>>();
+    const executedTexts: Array<{ text: string; eventId: string }> = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const port = {
+      sessionDispatchChains: chains,
+      adjustQueuedDispatchCount: () => {},
+      isTrustedController: (_p: string, _b: string, senderId?: string) => senderId === "owner_1",
+      transitionDelivery: () => {},
+      buildExternalInboundRecords: async (_b: WorldBindingRecord, f: { text: string }) => [
+        { type: "model_msg", payload: { role: "user", type: "text", text: f.text } },
+      ],
+    } as unknown as TurnDispatcherPort;
+
+    const makeFrame = (eventId: string, senderId: string, senderLabel: string, text: string): NormalizedFrame => ({
+      platform: "qq",
+      botId: "bot1",
+      chatKind: "group",
+      chatId: "g1",
+      chatLabel: "测试群",
+      eventId,
+      replyToMessageId: eventId,
+      senderId,
+      senderLabel,
+      text,
+      mentioned: true,
+      timestampMs: Date.now(),
+      attachments: [],
+      historyAttachments: [],
+      parts: [],
+      rawFrame: {},
+    });
+
+    const executeTurn = async (p: { frame: NormalizedFrame }) => {
+      executedTexts.push({ text: p.frame.text, eventId: p.frame.eventId });
+      if (executedTexts.length === 1) await firstGate;
+      return [];
+    };
+
+    // Turn 1 starts running and holds the session lock
+    const p1 = enqueueCoalescedSessionTurn(port, {
+      binding,
+      frame: makeFrame("e1", "owner_1", "主人", "第一条长任务"),
+      inputRecords: [],
+      deliveryRecord: delivery,
+      req: { platform: "qq", botId: "bot1", frame: {} },
+      executeTurn,
+    });
+    // Follow-up 2 & 3 from same trusted tier while busy -> MUST coalesce into ONE combined turn with latest eventId e3
+    const p2 = enqueueCoalescedSessionTurn(port, {
+      binding,
+      frame: makeFrame("e2", "owner_1", "主人", "补充1：加图表"),
+      inputRecords: [],
+      deliveryRecord: delivery,
+      req: { platform: "qq", botId: "bot1", frame: {} },
+      executeTurn,
+    });
+    const p3 = enqueueCoalescedSessionTurn(port, {
+      binding,
+      frame: makeFrame("e3", "owner_1", "主人", "补充2：换亮色"),
+      inputRecords: [],
+      deliveryRecord: delivery,
+      req: { platform: "qq", botId: "bot1", frame: {} },
+      executeTurn,
+    });
+    // Follow-up 4 & 5 from two DIFFERENT untrusted members -> MUST NOT mix with owner NOR with each other!
+    const p4 = enqueueCoalescedSessionTurn(port, {
+      binding,
+      frame: makeFrame("e4", "member_2", "路人A", "顺便帮我查天气"),
+      inputRecords: [],
+      deliveryRecord: delivery,
+      req: { platform: "qq", botId: "bot1", frame: {} },
+      executeTurn,
+    });
+    const p5 = enqueueCoalescedSessionTurn(port, {
+      binding,
+      frame: makeFrame("e5", "member_3", "路人B", "我问另一个问题"),
+      inputRecords: [],
+      deliveryRecord: delivery,
+      req: { platform: "qq", botId: "bot1", frame: {} },
+      executeTurn,
+    });
+
+    releaseFirst();
+    await Promise.all([p1, p2, p3, p4, p5]);
+
+    expect(executedTexts).toHaveLength(4);
+    expect(executedTexts[0]?.text).toBe("第一条长任务");
+    expect(executedTexts[1]?.eventId).toBe("e3");
+    expect(executedTexts[1]?.text).toContain("排队期间合并收到的 2 条连续消息");
+    expect(executedTexts[1]?.text).toContain("补充1：加图表");
+    expect(executedTexts[1]?.text).toContain("补充2：换亮色");
+    expect(executedTexts[2]?.text).toBe("顺便帮我查天气");
+    expect(executedTexts[2]?.eventId).toBe("e4");
+    expect(executedTexts[3]?.text).toBe("我问另一个问题");
+    expect(executedTexts[3]?.eventId).toBe("e5");
   });
 });

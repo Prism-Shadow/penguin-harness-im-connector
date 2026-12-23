@@ -648,6 +648,16 @@ export function* emitJsonResult(
   return { status };
 }
 
+/** Attaches a soft internal progress nudge when an active IM turn has been silent >= 40s. */
+export function withSilentProgressNudge(
+  controller: Pick<WorldAgentToolsController, "getSilentTurnNudge">,
+  sessionId: string | undefined,
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  const nudge = controller.getSilentTurnNudge?.(sessionId);
+  return nudge ? { ...payload, _imProgressNudge: nudge } : payload;
+}
+
 export const failFatal = (
   execCtx: ToolExecutionContext,
   code: string,
