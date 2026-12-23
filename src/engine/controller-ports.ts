@@ -401,6 +401,7 @@ export function buildTurnDispatcherPort(src: ControllerPortsSource): TurnDispatc
     activeInboundSessions: src.activeInboundSessions,
     activeTriggerBySession: src.activeTriggerBySession,
     activeTurnsBySession: src.activeTurnsBySession,
+    scopePlatformPermissions: src.scopePlatformPermissions,
     stopCallbackSessionAliases: src.stopCallbackSessionAliases,
     lastObservedUsageBySession: src.lastObservedUsageBySession,
     sessionDispatchChains: src.sessionDispatchChains,

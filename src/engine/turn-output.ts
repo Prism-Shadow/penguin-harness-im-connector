@@ -24,6 +24,7 @@ import {
   verifySendChecked,
   type ActiveSessionTurn,
   type NormalizedFrame,
+  type ScopePlatformPermissionState,
   type WorldChannelEvent,
   type WorldIngestRequest,
 } from "./runtime-bridge.js";
@@ -33,6 +34,105 @@ import type {
 } from "./turn-progress.js";
 
 // ---- Quadrant 4b: Inbound Turn Passive Reply ----
+
+type TurnDispatcherPortWithPermissions = TurnDispatcherPort & {
+  scopePlatformPermissions?: Map<string, ScopePlatformPermissionState>;
+};
+
+type ExpiredReplyFallbackDecision =
+  | { kind: "blocked"; state: "blocked_target_changed" | "reply_expired"; reason: string }
+  | { kind: "fallback"; binding: WorldBindingRecord };
+
+function resolveExpiredReplyFallback(args: {
+  port: TurnDispatcherPort;
+  fresh: WorldBindingRecord;
+  frame: NormalizedFrame;
+  deliveryRecord: WorldDeliveryRecord;
+  req: WorldIngestRequest;
+  runSessionId: string;
+  checkedReason: string;
+}): ExpiredReplyFallbackDecision {
+  const { port, fresh, frame, deliveryRecord, req, runSessionId, checkedReason } = args;
+  const reqWithOffline = req as WorldIngestRequest & { isOfflineCatchUp?: boolean };
+  const isOfflineCatchUp =
+    reqWithOffline.isOfflineCatchUp === true ||
+    req.metadata?.isOfflineCatchUp === true ||
+    frame.metadata?.isOfflineCatchUp === true ||
+    checkedReason.includes("stale_offline_reply_blocked");
+  if (isOfflineCatchUp) {
+    return { kind: "blocked", state: "reply_expired", reason: checkedReason };
+  }
+
+  // Respect explicit pre-expired TTL injection (e.g. replyTtlMs <= 0) used to enforce strict expiry.
+  if (typeof req.replyTtlMs === "number" && Number.isFinite(req.replyTtlMs) && req.replyTtlMs <= 0) {
+    return { kind: "blocked", state: "reply_expired", reason: checkedReason };
+  }
+
+  const latest = port.worldState.findBinding(fresh.name);
+  if (!latest || !latest.enabled || latest.sessionId !== runSessionId) {
+    return {
+      kind: "blocked",
+      state: "blocked_target_changed",
+      reason: "挂载会话已切换或规则已停用，旧会话迟到回复已拦截。",
+    };
+  }
+  if (latest.back === "off") {
+    return { kind: "blocked", state: "reply_expired", reason: checkedReason };
+  }
+
+  const scopePerms = (port as TurnDispatcherPortWithPermissions).scopePlatformPermissions?.get(
+    latest.scopeKey,
+  );
+  if (latest.allowProactiveTool === false || scopePerms?.proactiveSend === false) {
+    return { kind: "blocked", state: "reply_expired", reason: checkedReason };
+  }
+
+  const rechecked = verifySendChecked({
+    fresh: latest,
+    deliveryRecord,
+    currentFingerprint: port.computeAccountFingerprint(latest),
+    nowMs: port.now(),
+    ...(req.simulateTargetDrift ? { simulateTargetDrift: req.simulateTargetDrift } : {}),
+    checkReplyTtl: false,
+    source: "inbound_reply",
+  });
+  if (!rechecked.ok) {
+    return { kind: "blocked", state: rechecked.state, reason: rechecked.reason };
+  }
+
+  return { kind: "fallback", binding: latest };
+}
+
+function handleReplyPieceFailure(args: {
+  port: TurnDispatcherPort;
+  fresh: WorldBindingRecord;
+  deliveryRecord: WorldDeliveryRecord;
+  expiredReplyFallback: boolean;
+  errDetail: string;
+}): void {
+  const { port, fresh, deliveryRecord, expiredReplyFallback, errDetail } = args;
+  if (expiredReplyFallback) {
+    port.transitionDelivery(
+      deliveryRecord,
+      "reply_expired",
+      `被动回复窗口已过，且主动补发失败：${errDetail}`,
+      { chatLabel: fresh.chatLabel },
+    );
+    port.log(
+      `[world] expired-reply proactive fallback failed for binding=${fresh.name}: ${errDetail}`,
+    );
+    return;
+  }
+  port.transitionDelivery(
+    deliveryRecord,
+    "uncertain",
+    "外发通道返回不确定结果（网络超时或状态未知），已暂停且绝不自动重发，请人工核实。",
+    { chatLabel: fresh.chatLabel },
+  );
+  port.log(
+    `[world] uncertain delivery paused (no auto-retry) for binding=${fresh.name}: ${errDetail}`,
+  );
+}
 
 async function sendInboundReplyPieces(args: {
   port: TurnDispatcherPort;
@@ -46,6 +146,7 @@ async function sendInboundReplyPieces(args: {
   replyIdForOrigin?: string;
   effectiveMarkdown: boolean;
   renamedDisplayOnly: boolean;
+  expiredReplyFallback?: boolean;
   skipPlaceholderFinalize?: boolean;
 }): Promise<void> {
   const {
@@ -60,6 +161,7 @@ async function sendInboundReplyPieces(args: {
     replyIdForOrigin,
     effectiveMarkdown,
     renamedDisplayOnly,
+    expiredReplyFallback = false,
     skipPlaceholderFinalize,
   } = args;
 
@@ -76,6 +178,7 @@ async function sendInboundReplyPieces(args: {
     if (completedInPlace) return;
   }
 
+  let fallbackActivityRecorded = false;
   for (const piece of pieces) {
     try {
       if (req.simulateUncertainError === true) {
@@ -91,27 +194,47 @@ async function sendInboundReplyPieces(args: {
         markdown: effectiveMarkdown,
         throwOnAmbiguousError: true,
       });
+      if (expiredReplyFallback && r.transportDelivered === false) {
+        handleReplyPieceFailure({
+          port,
+          fresh,
+          deliveryRecord,
+          expiredReplyFallback: true,
+          errDetail: r.transportError || "platform_rejected",
+        });
+        return;
+      }
       delivered.push(r);
-      port.transitionDelivery(
-        deliveryRecord,
-        "delivered",
-        renamedDisplayOnly
+      const deliveredReason = expiredReplyFallback
+        ? "被动回复窗口已过，已自动降级为主动消息补发成功。"
+        : renamedDisplayOnly
           ? `群显示名已变更为「${fresh.chatLabel}」，账号指纹与目标路径复核通过，已成功投递。`
-          : "已完成账号指纹、目标路径与回复窗口复核并成功投递。",
-        { receiptId: r.id, chatLabel: fresh.chatLabel },
-      );
+          : "已完成账号指纹、目标路径与回复窗口复核并成功投递。";
+      port.transitionDelivery(deliveryRecord, "delivered", deliveredReason, {
+        receiptId: r.id,
+        chatLabel: fresh.chatLabel,
+      });
+      if (expiredReplyFallback && !fallbackActivityRecorded) {
+        fallbackActivityRecorded = true;
+        port.recordActivity({
+          kind: "delivery",
+          status: "info",
+          platform: fresh.platform,
+          scopeKey: fresh.scopeKey,
+          chatLabel: fresh.chatLabel,
+          sessionId: fresh.sessionId,
+          summary: `「${fresh.chatLabel}」被动回复窗口已过，已自动降级为主动消息补发成功`,
+          detail: "原消息被动回复窗口已超时，已剥离过期 replyToMessageId 并改用主动消息补发。",
+        });
+      }
     } catch (err) {
-      port.transitionDelivery(
+      handleReplyPieceFailure({
+        port,
+        fresh,
         deliveryRecord,
-        "uncertain",
-        "外发通道返回不确定结果（网络超时或状态未知），已暂停且绝不自动重发，请人工核实。",
-        { chatLabel: fresh.chatLabel },
-      );
-      port.log(
-        `[world] uncertain delivery paused (no auto-retry) for binding=${fresh.name}: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
+        expiredReplyFallback,
+        errDetail: err instanceof Error ? err.message : String(err),
+      });
       return;
     }
   }
@@ -165,6 +288,80 @@ export async function runExtBeforeSend(
     };
   }
   return { dropped: false, text: args.text, markdown: args.markdown };
+}
+
+async function applyInboundOutboundGuards(args: {
+  port: TurnDispatcherPort;
+  fresh: WorldBindingRecord;
+  frame: NormalizedFrame;
+  runSessionId: string;
+  placeholder: LiveEditPlaceholderController;
+  replyIdForOrigin?: string;
+  body: string;
+}): Promise<{ suppressed: true } | { suppressed: false; text: string; markdown: boolean }> {
+  const { port, fresh, frame, runSessionId, placeholder, replyIdForOrigin, body } = args;
+  const origin = {
+    scopeKey: fresh.scopeKey,
+    chatId: frame.chatId,
+    ...(frame.threadId ? { threadId: frame.threadId } : {}),
+    ...(replyIdForOrigin ? { replyToMessageId: replyIdForOrigin } : {}),
+    ...(frame.senderId ? { senderId: frame.senderId } : {}),
+  };
+
+  const outDecision = await port.evaluateOutboundFilters(
+    {
+      direction: "outbound",
+      source: "inbound_reply",
+      bindingName: fresh.name,
+      scopeKey: fresh.scopeKey,
+      platform: fresh.platform,
+      sessionId: runSessionId,
+      origin,
+      text: body,
+      markdown: fresh.markdown,
+    },
+    fresh,
+  );
+  if (outDecision.action === "drop") {
+    port.recordActivity({
+      kind: "delivery",
+      status: "info",
+      platform: fresh.platform,
+      scopeKey: fresh.scopeKey,
+      chatLabel: fresh.chatLabel,
+      sessionId: runSessionId,
+      summary: `「${fresh.chatLabel}」被动出站回复已被出站过滤器拦截`,
+      ...(outDecision.reason ? { detail: outDecision.reason } : {}),
+    });
+    await placeholder.finalizeSuppressed("outbound_drop");
+    return { suppressed: true };
+  }
+
+  let effectiveBody = outDecision.textOverride !== undefined ? outDecision.textOverride : body;
+  let effectiveMarkdown = outDecision.markdown !== undefined ? outDecision.markdown : fresh.markdown;
+
+  const extBefore = await runExtBeforeSend(port, {
+    fresh,
+    sessionId: runSessionId,
+    source: "inbound_reply",
+    text: effectiveBody,
+    markdown: effectiveMarkdown,
+    origin,
+    dropLabel: "被动出站回复",
+  });
+  if (extBefore.dropped) {
+    await placeholder.finalizeSuppressed("outbound_drop");
+    return { suppressed: true };
+  }
+  effectiveBody = extBefore.text;
+  effectiveMarkdown = extBefore.markdown;
+
+  if (!effectiveBody.trim() || isNoReplyText(effectiveBody)) {
+    await placeholder.finalizeSuppressed("no_reply");
+    return { suppressed: true };
+  }
+
+  return { suppressed: false, text: effectiveBody, markdown: effectiveMarkdown };
 }
 
 export async function deliverInboundReply(ctx: {
@@ -234,70 +431,16 @@ export async function deliverInboundReply(ctx: {
       ? (frame.replyToMessageId ?? frame.eventId)
       : undefined;
 
-  const outDecision = await port.evaluateOutboundFilters(
-    {
-      direction: "outbound",
-      source: "inbound_reply",
-      bindingName: fresh.name,
-      scopeKey: fresh.scopeKey,
-      platform: fresh.platform,
-      sessionId: runSessionId,
-      origin: {
-        scopeKey: fresh.scopeKey,
-        chatId: frame.chatId,
-        ...(frame.threadId ? { threadId: frame.threadId } : {}),
-        ...(replyIdForOrigin ? { replyToMessageId: replyIdForOrigin } : {}),
-        ...(frame.senderId ? { senderId: frame.senderId } : {}),
-      },
-      text: body,
-      markdown: fresh.markdown,
-    },
+  const guarded = await applyInboundOutboundGuards({
+    port,
     fresh,
-  );
-  if (outDecision.action === "drop") {
-    port.recordActivity({
-      kind: "delivery",
-      status: "info",
-      platform: fresh.platform,
-      scopeKey: fresh.scopeKey,
-      chatLabel: fresh.chatLabel,
-      sessionId: runSessionId,
-      summary: `「${fresh.chatLabel}」被动出站回复已被出站过滤器拦截`,
-      ...(outDecision.reason ? { detail: outDecision.reason } : {}),
-    });
-    await placeholder.finalizeSuppressed("outbound_drop");
-    return;
-  }
-
-  let effectiveBody = outDecision.textOverride !== undefined ? outDecision.textOverride : body;
-  let effectiveMarkdown = outDecision.markdown !== undefined ? outDecision.markdown : fresh.markdown;
-
-  const extBefore = await runExtBeforeSend(port, {
-    fresh,
-    sessionId: runSessionId,
-    source: "inbound_reply",
-    text: effectiveBody,
-    markdown: effectiveMarkdown,
-    origin: {
-      scopeKey: fresh.scopeKey,
-      chatId: frame.chatId,
-      ...(frame.threadId ? { threadId: frame.threadId } : {}),
-      ...(replyIdForOrigin ? { replyToMessageId: replyIdForOrigin } : {}),
-      ...(frame.senderId ? { senderId: frame.senderId } : {}),
-    },
-    dropLabel: "被动出站回复",
+    frame,
+    runSessionId,
+    placeholder,
+    ...(replyIdForOrigin ? { replyIdForOrigin } : {}),
+    body,
   });
-  if (extBefore.dropped) {
-    await placeholder.finalizeSuppressed("outbound_drop");
-    return;
-  }
-  effectiveBody = extBefore.text;
-  effectiveMarkdown = extBefore.markdown;
-
-  if (!effectiveBody.trim() || isNoReplyText(effectiveBody)) {
-    await placeholder.finalizeSuppressed("no_reply");
-    return;
-  }
+  if (guarded.suppressed) return;
 
   const checked = verifySendChecked({
     fresh,
@@ -307,28 +450,56 @@ export async function deliverInboundReply(ctx: {
     ...(req.simulateTargetDrift ? { simulateTargetDrift: req.simulateTargetDrift } : {}),
     checkReplyTtl: true,
   });
+
+  let effectiveFresh = fresh;
+  let effectiveReplyId = replyIdForOrigin;
+  let expiredReplyFallback = false;
+
   if (!checked.ok) {
-    port.transitionDelivery(deliveryRecord, checked.state, checked.reason, { chatLabel: fresh.chatLabel });
-    return;
+    if (checked.state !== "reply_expired") {
+      port.transitionDelivery(deliveryRecord, checked.state, checked.reason, {
+        chatLabel: fresh.chatLabel,
+      });
+      return;
+    }
+    const fallback = resolveExpiredReplyFallback({
+      port,
+      fresh,
+      frame,
+      deliveryRecord,
+      req,
+      runSessionId,
+      checkedReason: checked.reason,
+    });
+    if (fallback.kind === "blocked") {
+      port.transitionDelivery(deliveryRecord, fallback.state, fallback.reason, {
+        chatLabel: fresh.chatLabel,
+      });
+      return;
+    }
+    effectiveFresh = fallback.binding;
+    effectiveReplyId = undefined;
+    expiredReplyFallback = true;
   }
 
-  const renamedDisplayOnly = fresh.chatLabel !== binding.chatLabel;
-  if (!isInterimOpening && fresh.emit === "final") state.finalDelivered = true;
-  const pieces = fresh.split ? splitReplyLines(effectiveBody) : [effectiveBody];
+  const renamedDisplayOnly = effectiveFresh.chatLabel !== binding.chatLabel;
+  if (!isInterimOpening && effectiveFresh.emit === "final") state.finalDelivered = true;
+  const pieces = effectiveFresh.split ? splitReplyLines(guarded.text) : [guarded.text];
   const prevCount = delivered.length;
 
   await sendInboundReplyPieces({
     port,
-    fresh,
+    fresh: effectiveFresh,
     frame,
     deliveryRecord,
     req,
     placeholder,
     delivered,
     pieces,
-    ...(replyIdForOrigin ? { replyIdForOrigin } : {}),
-    effectiveMarkdown,
+    ...(effectiveReplyId ? { replyIdForOrigin: effectiveReplyId } : {}),
+    effectiveMarkdown: guarded.markdown,
     renamedDisplayOnly,
+    ...(expiredReplyFallback ? { expiredReplyFallback: true } : {}),
     ...(isInterimOpening ? { skipPlaceholderFinalize: true } : {}),
   });
   if (port.dispatchAfterSend) {

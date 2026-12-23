@@ -44,6 +44,7 @@ import {
   type DeliverOutboundArgs,
   type NormalizedFrame,
   type ObservedNativeUsage,
+  type ScopePlatformPermissionState,
   type WorldIngestRequest,
   type WorldSessionChannelsPort,
   type WorldTaskRunnerPort,
@@ -70,6 +71,7 @@ export interface TurnDispatcherPort {
   activeInboundSessions: Map<string, number>;
   activeTriggerBySession: Map<string, WorldSessionTriggerOrigin>;
   activeTurnsBySession: Map<string, ActiveSessionTurn>;
+  scopePlatformPermissions?: Map<string, ScopePlatformPermissionState>;
   stopCallbackSessionAliases: Map<string, string>;
   lastObservedUsageBySession: Map<string, ObservedNativeUsage>;
   sessionDispatchChains: Map<string, Promise<void>>;
