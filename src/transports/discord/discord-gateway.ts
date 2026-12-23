@@ -9,6 +9,7 @@ import type {
   WorldHistoryAttachment,
   WorldTransportStatusInfo,
 } from "../../shared/vocabulary.js";
+import { attachNormalizedButtonMeta } from "../interaction-normalizer.js";
 import {
   OFFICIAL_DISCORD_GATEWAY_URL,
   computeReconnectDelayMs,
@@ -707,17 +708,23 @@ export class DiscordGatewayClient {
       ...(resolved.threadName ? { thread_name: resolved.threadName } : {}),
     };
 
+    const baseFrame: Record<string, unknown> = {
+      t: "INTERACTION_CREATE",
+      d: enrichedD,
+      ...(payload.s !== undefined ? { s: payload.s } : {}),
+      ...slashExtras,
+    };
+    const frame = attachNormalizedButtonMeta("discord", this.host.botId, baseFrame, {
+      scopeKey: resolved.scopeKey,
+      ...(interactionId ? { interactionId } : {}),
+    });
+
     await this.host.callbacks.onInbound({
       platform: "discord",
       botId: this.host.botId,
       scopeKey: resolved.scopeKey,
       ...(interactionId ? { interactionId } : {}),
-      frame: {
-        t: "INTERACTION_CREATE",
-        d: enrichedD,
-        ...(payload.s !== undefined ? { s: payload.s } : {}),
-        ...slashExtras,
-      },
+      frame,
     });
   }
 

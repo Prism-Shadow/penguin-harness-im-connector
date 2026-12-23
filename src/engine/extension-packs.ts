@@ -189,7 +189,7 @@ const CTX_PRIMITIVES_CATALOG: WorldExtensionCapabilitiesReport["ctxPrimitives"] 
   {
     name: "ctx.action",
     signature: "ctx.action(scopeKey, actionName, args?)",
-    description: "调用在线平台真实原子动作（如 reaction.add、feishu.card.update；restricted 模式下禁止）。",
+    description: "调用在线平台真实原子动作（如 reaction.add、message.edit；restricted 模式下禁止）。",
   },
   {
     name: "ctx.session.run",

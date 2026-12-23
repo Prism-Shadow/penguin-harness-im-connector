@@ -32,7 +32,11 @@ import type {
   WorldPlatform,
 } from "../src/shared/vocabulary.js";
 import { MessagingHistoryRepo, openWorldDb, WorldStateRepo } from "../src/storage/index.js";
-import type { WorldTransportOutboundRequest } from "../src/transports/types.js";
+import {
+  attachNormalizedButtonMeta,
+  normalizePlatformButtonFrame,
+  type WorldTransportOutboundRequest,
+} from "../src/transports/index.js";
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const EXAMPLES_EXT_DIR = path.resolve(THIS_DIR, "..", "examples", "extensions");
@@ -838,5 +842,218 @@ describe("C14 Explain Pipeline Support for interaction/button & wext:", () => {
     );
     expect(missing.pipelineSteps![2]!.state).toBe("stopped");
     expect(missing.pipelineSteps![7]!.state).toBe("pending");
+  });
+});
+
+describe("C35 L2 Button Interaction Normalizer (normalizePlatformButtonFrame / attachNormalizedButtonMeta)", () => {
+  const nowMs = 1_770_000_123_000;
+
+  it("normalizes Telegram callback_query, Discord INTERACTION_CREATE, Feishu string/object action.value, and direct frames (prefix-agnostic)", () => {
+    const tg = normalizePlatformButtonFrame({
+      platform: "telegram",
+      botId: "tg_bot",
+      nowMs,
+      frame: {
+        update_id: 10,
+        callback_query: {
+          id: "cq_10",
+          data: "wstop:sess_99",
+          from: { id: 501, username: "alice_tg" },
+          message: { message_id: 700, message_thread_id: 12, chat: { id: -100123, type: "supergroup" } },
+        },
+      },
+    });
+    expect(tg).toEqual({
+      interactionId: "cq_10",
+      callbackData: "wstop:sess_99",
+      platform: "telegram",
+      botId: "tg_bot",
+      scopeKey: "telegram/tg_bot/group/-100123/topic/12",
+      chatId: "-100123",
+      chatKind: "group",
+      threadId: "12",
+      senderId: "501",
+      senderLabel: "alice_tg",
+      targetMessageId: "700",
+      callbackQueryId: "cq_10",
+      timestampMs: nowMs,
+    });
+
+    const dc = normalizePlatformButtonFrame({
+      platform: "discord",
+      botId: "dc_bot",
+      nowMs,
+      frame: {
+        t: "INTERACTION_CREATE",
+        d: {
+          id: "dc_i_1",
+          type: 3,
+          guild_id: "g_1",
+          channel_id: "ch_1",
+          thread_id: "th_9",
+          token: "tok_dc_1",
+          application_id: "app_dc_1",
+          data: { custom_id: "wapp:appr_1:approve" },
+          member: { user: { id: "u_1", global_name: "Bob" } },
+          message: { id: "m_1" },
+        },
+      },
+    });
+    expect(dc).toEqual({
+      interactionId: "dc_i_1",
+      callbackData: "wapp:appr_1:approve",
+      platform: "discord",
+      botId: "dc_bot",
+      scopeKey: "discord/dc_bot/group/ch_1/thread/th_9",
+      chatId: "ch_1",
+      chatKind: "group",
+      threadId: "th_9",
+      senderId: "u_1",
+      senderLabel: "Bob",
+      targetMessageId: "m_1",
+      interactionToken: "tok_dc_1",
+      applicationId: "app_dc_1",
+      timestampMs: nowMs,
+    });
+
+    // Discord slash command (type=2) must NOT be treated as a button
+    expect(
+      normalizePlatformButtonFrame({
+        platform: "discord",
+        botId: "dc_bot",
+        frame: { t: "INTERACTION_CREATE", d: { id: "dc_slash_1", type: 2, data: { name: "status" } } },
+      }),
+    ).toBeNull();
+
+    const fsObj = normalizePlatformButtonFrame({
+      platform: "feishu",
+      botId: "fs_bot",
+      nowMs,
+      frame: {
+        header: { event_id: "ev_fs_1", event_type: "card.action.trigger" },
+        event: {
+          token: "fs_tok_1",
+          operator: { open_id: "ou_1", name: "Carol" },
+          context: { open_chat_id: "oc_1", open_message_id: "om_1" },
+          action: { value: { callbackData: "wask:q_1:yes" } },
+        },
+      },
+    });
+    expect(fsObj).toEqual({
+      interactionId: "ev_fs_1",
+      callbackData: "wask:q_1:yes",
+      platform: "feishu",
+      botId: "fs_bot",
+      scopeKey: "feishu/fs_bot/group/oc_1",
+      chatId: "oc_1",
+      chatKind: "group",
+      senderId: "ou_1",
+      senderLabel: "Carol",
+      targetMessageId: "om_1",
+      interactionToken: "fs_tok_1",
+      timestampMs: nowMs,
+    });
+
+    const fsStr = normalizePlatformButtonFrame({
+      platform: "feishu",
+      botId: "fs_bot",
+      scopeKey: "feishu/fs_bot/private/oc_dm",
+      nowMs,
+      frame: {
+        header: { event_id: "ev_fs_2" },
+        event: { operator: { open_id: "ou_2" }, action: { value: "wext:demo:click_str" } },
+      },
+    });
+    expect(fsStr).toMatchObject({
+      interactionId: "ev_fs_2",
+      callbackData: "wext:demo:click_str",
+      scopeKey: "feishu/fs_bot/private/oc_dm",
+      chatId: "oc_dm",
+      chatKind: "private",
+      senderId: "ou_2",
+    });
+
+    const direct = normalizePlatformButtonFrame({
+      platform: "telegram",
+      botId: "tg_bot",
+      scopeKey: "telegram/tg_bot/group/-10077",
+      nowMs,
+      frame: {
+        type: "interaction.created",
+        interactionId: "dir_1",
+        callbackData: "wext:demo:direct_btn",
+        senderId: "u_dir",
+        targetMessageId: "msg_dir",
+      },
+    });
+    expect(direct).toMatchObject({
+      interactionId: "dir_1",
+      callbackData: "wext:demo:direct_btn",
+      scopeKey: "telegram/tg_bot/group/-10077",
+      chatId: "-10077",
+      senderId: "u_dir",
+      targetMessageId: "msg_dir",
+      timestampMs: nowMs,
+    });
+  });
+
+  it("attaches _worldButton while preserving raw platform fields and supports _worldButton fast-path passthrough", () => {
+    const rawTgFrame = {
+      update_id: 42,
+      callback_query: {
+        id: "cq_preserve_1",
+        data: "wext:demo:fast_path",
+        from: { id: 88, first_name: "Eve" },
+        message: { message_id: 999, chat: { id: -10088, type: "supergroup" } },
+      },
+    };
+    const enriched = attachNormalizedButtonMeta("telegram", "tg_bot", rawTgFrame, {
+      scopeKey: "telegram/tg_bot/group/-10088",
+      interactionId: "cq_preserve_1",
+      nowMs,
+    });
+
+    // All raw fields remain 100% intact for legacy approval/ask/stop parsers
+    expect(enriched.update_id).toBe(42);
+    expect(enriched.callback_query).toEqual(rawTgFrame.callback_query);
+    expect(enriched._worldButton).toMatchObject({
+      interactionId: "cq_preserve_1",
+      callbackData: "wext:demo:fast_path",
+      platform: "telegram",
+      botId: "tg_bot",
+      scopeKey: "telegram/tg_bot/group/-10088",
+      chatId: "-10088",
+      senderId: "88",
+      senderLabel: "Eve",
+      targetMessageId: "999",
+      callbackQueryId: "cq_preserve_1",
+    });
+
+    // Fast path: frame with ONLY _worldButton (no platform-private fields) works end-to-end
+    const fastOnlyFrame = { _worldButton: enriched._worldButton };
+    const passthrough = normalizePlatformButtonFrame({
+      platform: "telegram",
+      botId: "tg_bot",
+      frame: fastOnlyFrame,
+      nowMs,
+    });
+    expect(passthrough).toEqual(enriched._worldButton);
+
+    const extracted = extractExtensionButtonInteraction(
+      { platform: "telegram", botId: "tg_bot", frame: fastOnlyFrame },
+      nowMs,
+    );
+    expect(extracted).toMatchObject({
+      interactionId: "cq_preserve_1",
+      extName: "demo",
+      buttonId: "fast_path",
+      callbackData: "wext:demo:fast_path",
+      scopeKey: "telegram/tg_bot/group/-10088",
+      targetMessageId: "999",
+    });
+
+    // Non-button frames return the original object reference untouched
+    const plainMsg = { update_id: 43, message: { text: "hello" } };
+    expect(attachNormalizedButtonMeta("telegram", "tg_bot", plainMsg)).toBe(plainMsg);
   });
 });

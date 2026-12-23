@@ -14,6 +14,7 @@ import type {
   WorldHistoryAttachment,
   WorldTransportStatusInfo,
 } from "../../shared/vocabulary.js";
+import { attachNormalizedButtonMeta } from "../interaction-normalizer.js";
 import {
   OFFICIAL_API_BASE_URLS,
   TRANSPORT_STATE_LABELS,
@@ -682,13 +683,18 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
         ? await this.enricher.resolveGroupName(built.openChatId)
         : null;
 
+    const frame = attachNormalizedButtonMeta("feishu", this.botId, built.frame, {
+      scopeKey: built.scopeKey,
+      ...(built.interactionId ? { interactionId: built.interactionId } : {}),
+    });
+
     await this.opts.callbacks.onInbound({
       platform: "feishu",
       botId: this.botId,
       scopeKey: built.scopeKey,
       ...(chatName ? { chatLabel: chatName } : {}),
       ...(built.interactionId ? { interactionId: built.interactionId } : {}),
-      frame: built.frame,
+      frame,
     });
   }
 

@@ -10,6 +10,7 @@ import type {
   WorldQuotedMessage,
   WorldTransportStatusInfo,
 } from "../../shared/vocabulary.js";
+import { attachNormalizedButtonMeta } from "../interaction-normalizer.js";
 import {
   computeReconnectDelayMs,
   isRecord,
@@ -384,12 +385,17 @@ export class TelegramPollingController {
         .catch(() => {});
     }
 
+    const enrichedFrame = attachNormalizedButtonMeta("telegram", this.host.botId, update, {
+      scopeKey,
+      ...(cqId ? { interactionId: cqId } : {}),
+    });
+
     await this.host.callbacks.onInbound({
       platform: "telegram",
       botId: this.host.botId,
       scopeKey,
       ...(cqId ? { interactionId: cqId } : {}),
-      frame: update,
+      frame: enrichedFrame,
     });
   }
 

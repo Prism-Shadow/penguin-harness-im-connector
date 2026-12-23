@@ -1,20 +1,23 @@
 /**
- * Native `wext:` Extension Button Interaction Callback Router (C14).
+ * Native `wext:` Extension Button Interaction Callback Router (C14 / C35).
  *
- * Parses inbound interactive button callbacks across Telegram (`callback_query`),
- * Discord (`INTERACTION_CREATE`), Feishu interactive card actions, and direct
- * `interaction.created` frames strictly matching `wext:<extName>:<buttonId>`.
+ * Consumes platform-agnostic L2 `WorldNormalizedButtonFrame` payloads via
+ * `normalizePlatformButtonFrame` and filters strictly for `wext:<extName>:<buttonId>`.
  *
  * Routes directly to the target extension's `onEvent` hook (0 Token) without ever
  * shadowing built-in `wstop:`, `wapp:`, `wask:`, `wown:`, or `world_appr:` prefixes.
  *
  * Strict DAG: imports ONLY `node:crypto`, `../shared/vocabulary.js`, `../storage/index.js`,
- * `../transports/index.js`, `./extension-manager.js`, `./extension-pipeline.js`,
- * `./hook-filters.js`, and `./runtime-bridge.js`.
+ * `../transports/index.js`, `./extension-manager.js`, `./extension-governance.js`,
+ * `./extension-runtime-utils.js`, `./extension-interactive-helpers.js`,
+ * `./extension-pipeline.js`, and `./runtime-bridge.js`.
  */
 import { randomUUID } from "node:crypto";
 import type { WorldState } from "../storage/index.js";
-import type { WorldTransportSupervisor } from "../transports/index.js";
+import {
+  normalizePlatformButtonFrame,
+  type WorldTransportSupervisor,
+} from "../transports/index.js";
 import type {
   WorldActivityEntry,
   WorldBindingRecord,
@@ -38,13 +41,7 @@ import {
 } from "./extension-interactive-helpers.js";
 import { mapReplyButtons } from "./extension-pipeline.js";
 import {
-  asNonEmptyString,
-  asRecord,
-  asStringId,
-  buildPlatformSubScopeKey,
   extractBotId,
-  firstString,
-  isRecord,
   omitUndefined,
   parseScopeKey,
   safeActivityPreview,
@@ -104,265 +101,59 @@ export {
   parseWorldExtensionButtonId,
 };
 
-function buildButtonScopeKey(
-  platform: WorldPlatform,
-  botId: string,
-  chatKind: WorldChatKind,
-  chatId: string,
-  threadId?: string,
-): string {
-  if (platform === "telegram" || platform === "discord") {
-    return (
-      buildPlatformSubScopeKey(platform, botId, chatKind, chatId, threadId) ??
-      `${platform}/${botId}/${chatKind}/${chatId}`
-    );
-  }
-  return threadId
-    ? `${platform}/${botId}/${chatKind}/${chatId}/topic/${threadId}`
-    : `${platform}/${botId}/${chatKind}/${chatId}`;
-}
-
-function parseDirectExtensionButton(
-  req: WorldIngestRequest,
-  botId: string,
-  nowMs: number,
-): ParsedExtensionButtonInteraction | null {
-  const { frame, platform } = req;
-  const actionObj = isRecord(frame.action) ? frame.action : null;
-  const parsedCb = parseWextCallbackData(
-    firstString(
-      frame.callbackData,
-      frame.actionValue,
-      frame.buttonId,
-      frame.custom_id,
-      frame.data,
-      typeof frame.action === "string" ? frame.action : undefined,
-      actionObj ? firstString(actionObj.callbackData, actionObj.value) : undefined,
-    ),
-  );
-  if (!parsedCb) return null;
-
-  const rawScopeKey = firstString(req.scopeKey, frame.scopeKey);
-  const parsedScope = rawScopeKey ? parseScopeKey(rawScopeKey, platform, botId) : null;
-  const chatKind: WorldChatKind =
-    frame.chatKind === "private"
-      ? "private"
-      : frame.chatKind === "group"
-        ? "group"
-        : (parsedScope?.chatKind ?? "group");
-  const chatId = firstString(asStringId(frame.chatId), parsedScope?.chatId) ?? "direct";
-  const threadId = firstString(asStringId(frame.threadId), parsedScope?.threadId);
-  const scopeKey = rawScopeKey ?? buildButtonScopeKey(platform, botId, chatKind, chatId, threadId);
-  const senderId = firstString(asStringId(frame.senderId), asStringId(frame.operatorId));
-  const timestampMs =
-    typeof frame.timestampMs === "number" && Number.isFinite(frame.timestampMs)
-      ? frame.timestampMs
-      : nowMs;
-
-  return omitUndefined<ParsedExtensionButtonInteraction>({
-    interactionId: firstString(frame.interactionId, req.interactionId) ?? `ext_btn_${randomUUID().slice(0, 10)}`,
-    extName: parsedCb.extName,
-    buttonId: parsedCb.buttonId,
-    callbackData: parsedCb.callbackData,
-    platform,
-    botId,
-    scopeKey,
-    chatId,
-    chatKind,
-    threadId,
-    senderId,
-    senderLabel: firstString(frame.senderLabel, frame.sender, senderId),
-    targetMessageId: firstString(asStringId(frame.targetMessageId), asStringId(frame.messageId)),
-    callbackQueryId: asStringId(frame.callbackQueryId),
-    interactionToken: firstString(asNonEmptyString(frame.interactionToken), asNonEmptyString(frame.token)),
-    applicationId: firstString(asStringId(frame.applicationId), asStringId(frame.application_id)),
-    timestampMs,
-  });
-}
-
-function parseTelegramExtensionButton(
-  req: WorldIngestRequest,
-  cq: Record<string, unknown>,
-  botId: string,
-  nowMs: number,
-): ParsedExtensionButtonInteraction | null {
-  const parsedCb = parseWextCallbackData(cq.data);
-  if (!parsedCb) return null;
-
-  const from = asRecord(cq.from);
-  const msg = asRecord(cq.message);
-  const chat = asRecord(msg.chat);
-  const parsedScope = req.scopeKey ? parseScopeKey(req.scopeKey, "telegram", botId) : null;
-  const senderId = asStringId(from.id);
-  const chatKind: WorldChatKind =
-    chat.type === "private"
-      ? "private"
-      : chat.type
-        ? "group"
-        : (parsedScope?.chatKind ?? "group");
-  const chatId = asStringId(chat.id) ?? parsedScope?.chatId ?? "0";
-  const threadId = asStringId(msg.message_thread_id) ?? parsedScope?.threadId;
-  const callbackQueryId = asStringId(cq.id);
-  const scopeKey =
-    req.scopeKey ??
-    buildPlatformSubScopeKey("telegram", botId, chatKind, chatId, threadId) ??
-    `telegram/${botId}/${chatKind}/${chatId}`;
-
-  return omitUndefined<ParsedExtensionButtonInteraction>({
-    interactionId: callbackQueryId ?? asNonEmptyString(req.interactionId) ?? `tg_ext_${randomUUID().slice(0, 10)}`,
-    extName: parsedCb.extName,
-    buttonId: parsedCb.buttonId,
-    callbackData: parsedCb.callbackData,
-    platform: "telegram",
-    botId,
-    scopeKey,
-    chatId,
-    chatKind,
-    threadId,
-    senderId,
-    senderLabel: firstString(from.first_name, from.username, senderId),
-    targetMessageId: asStringId(msg.message_id),
-    callbackQueryId,
-    timestampMs: nowMs,
-  });
-}
-
-function parseDiscordExtensionButton(
-  req: WorldIngestRequest,
-  botId: string,
-  nowMs: number,
-): ParsedExtensionButtonInteraction | null {
-  const { frame } = req;
-  const d = isRecord(frame.d) ? frame.d : frame;
-  const data = asRecord(d.data);
-  const parsedCb = parseWextCallbackData(data.custom_id);
-  if (!parsedCb) return null;
-
-  const actor = isRecord(d.member) && isRecord(d.member.user) ? d.member.user : asRecord(d.user);
-  const parsedScope = req.scopeKey ? parseScopeKey(req.scopeKey, "discord", botId) : null;
-  const senderId = asStringId(actor.id);
-  const chatKind: WorldChatKind =
-    d.guild_id != null ? "group" : (parsedScope?.chatKind ?? "private");
-  const chatId = asStringId(d.channel_id) ?? parsedScope?.chatId ?? "0";
-  const threadId = asStringId(d.thread_id) ?? parsedScope?.threadId;
-  const msg = asRecord(d.message);
-  const scopeKey =
-    req.scopeKey ??
-    buildPlatformSubScopeKey("discord", botId, chatKind, chatId, threadId) ??
-    `discord/${botId}/${chatKind}/${chatId}`;
-
-  return omitUndefined<ParsedExtensionButtonInteraction>({
-    interactionId: firstString(asStringId(d.id), req.interactionId) ?? `dc_ext_${randomUUID().slice(0, 10)}`,
-    extName: parsedCb.extName,
-    buttonId: parsedCb.buttonId,
-    callbackData: parsedCb.callbackData,
-    platform: "discord",
-    botId,
-    scopeKey,
-    chatId,
-    chatKind,
-    threadId,
-    senderId,
-    senderLabel: firstString(actor.global_name, actor.username, senderId),
-    targetMessageId: asStringId(msg.id),
-    interactionToken: firstString(asNonEmptyString(d.token), asNonEmptyString(frame.interactionToken)),
-    applicationId: firstString(asStringId(d.application_id), asStringId(frame.applicationId)),
-    timestampMs: nowMs,
-  });
-}
-
-function parseFeishuExtensionButton(
-  req: WorldIngestRequest,
-  botId: string,
-  nowMs: number,
-): ParsedExtensionButtonInteraction | null {
-  const { frame } = req;
-  const header = asRecord(frame.header);
-  const event = isRecord(frame.event) ? frame.event : frame;
-  const action = asRecord(event.action);
-  const rawActionVal = action.value;
-  const valueObj = isRecord(rawActionVal) ? rawActionVal : {};
-  const metadata = asRecord(frame.metadata);
-  const rawCb =
-    typeof rawActionVal === "string"
-      ? rawActionVal
-      : firstString(valueObj.callbackData, valueObj.value, valueObj.data, metadata.callbackData);
-  const parsedCb = parseWextCallbackData(rawCb);
-  if (!parsedCb) return null;
-
-  const operator = asRecord(event.operator);
-  const context = asRecord(event.context);
-  const senderId = firstString(operator.open_id, operator.user_id, event.open_id, frame.senderId);
-  const rawScopeKey = firstString(req.scopeKey, valueObj.scopeKey);
-  const parsedScope = rawScopeKey ? parseScopeKey(rawScopeKey, "feishu", botId) : null;
-  const chatKind: WorldChatKind =
-    valueObj.chatKind === "private"
-      ? "private"
-      : valueObj.chatKind === "group"
-        ? "group"
-        : (parsedScope?.chatKind ?? "group");
-  const chatId =
-    firstString(
-      context.open_chat_id,
-      event.open_chat_id,
-      event.chat_id,
-      valueObj.chatId,
-      parsedScope?.chatId,
-    ) ?? "0";
-  const threadId = firstString(valueObj.threadId, parsedScope?.threadId);
-  const scopeKey = rawScopeKey ?? buildButtonScopeKey("feishu", botId, chatKind, chatId, threadId);
-  const targetMessageId = firstString(
-    context.open_message_id,
-    event.open_message_id,
-    valueObj.messageId,
-  );
-
-  return omitUndefined<ParsedExtensionButtonInteraction>({
-    interactionId:
-      firstString(header.event_id, valueObj.interactionId, event.token, req.interactionId, targetMessageId) ??
-      `fs_ext_${randomUUID().slice(0, 10)}`,
-    extName: parsedCb.extName,
-    buttonId: parsedCb.buttonId,
-    callbackData: parsedCb.callbackData,
-    platform: "feishu",
-    botId,
-    scopeKey,
-    chatId,
-    chatKind,
-    threadId,
-    senderId,
-    senderLabel: firstString(operator.name, operator.open_id, operator.user_id, senderId),
-    targetMessageId,
-    interactionToken: asNonEmptyString(event.token),
-    timestampMs: nowMs,
-  });
-}
-
 /**
- * Extracts a strictly `wext:<extName>:<buttonId>` button interaction from direct,
- * Telegram `callback_query`, Discord `INTERACTION_CREATE`, or Feishu card action frames.
+ * Extracts a strictly `wext:<extName>:<buttonId>` button interaction from a
+ * platform-agnostic L2 `WorldNormalizedButtonFrame` (fast-path `_worldButton` or raw fallback).
  */
 export function extractExtensionButtonInteraction(
   req: WorldIngestRequest,
   nowMs = Date.now(),
 ): ParsedExtensionButtonInteraction | null {
-  const { frame, platform } = req;
   const botId = extractBotId(req);
+  const normalized = normalizePlatformButtonFrame({
+    platform: req.platform,
+    botId,
+    frame: req.frame,
+    ...(req.scopeKey ? { scopeKey: req.scopeKey } : {}),
+    ...(req.interactionId ? { interactionId: req.interactionId } : {}),
+    nowMs,
+  });
+  if (!normalized) return null;
 
-  if (frame.type === "interaction.created") {
-    const direct = parseDirectExtensionButton(req, botId, nowMs);
-    if (direct) return direct;
-  }
-  if (platform === "telegram" && isRecord(frame.callback_query)) {
-    return parseTelegramExtensionButton(req, frame.callback_query, botId, nowMs);
-  }
-  if (platform === "discord" && asNonEmptyString(frame.t) === "INTERACTION_CREATE") {
-    return parseDiscordExtensionButton(req, botId, nowMs);
-  }
-  if (platform === "feishu") {
-    return parseFeishuExtensionButton(req, botId, nowMs);
-  }
-  return null;
+  const parsedCb = parseWextCallbackData(normalized.callbackData);
+  if (!parsedCb) return null;
+
+  const parsedScope = normalized.scopeKey
+    ? parseScopeKey(normalized.scopeKey, normalized.platform, normalized.botId)
+    : null;
+  const chatKind: WorldChatKind = normalized.chatKind ?? parsedScope?.chatKind ?? "group";
+  const chatId = normalized.chatId ?? parsedScope?.chatId ?? "0";
+  const threadId = normalized.threadId ?? parsedScope?.threadId;
+  const scopeKey =
+    normalized.scopeKey ??
+    (threadId
+      ? `${normalized.platform}/${normalized.botId}/${chatKind}/${chatId}/topic/${threadId}`
+      : `${normalized.platform}/${normalized.botId}/${chatKind}/${chatId}`);
+
+  return omitUndefined<ParsedExtensionButtonInteraction>({
+    interactionId: normalized.interactionId ?? `ext_btn_${randomUUID().slice(0, 10)}`,
+    extName: parsedCb.extName,
+    buttonId: parsedCb.buttonId,
+    callbackData: parsedCb.callbackData,
+    platform: normalized.platform,
+    botId: normalized.botId,
+    scopeKey,
+    chatId,
+    chatKind,
+    threadId,
+    senderId: normalized.senderId,
+    senderLabel: normalized.senderLabel,
+    targetMessageId: normalized.targetMessageId,
+    callbackQueryId: normalized.callbackQueryId,
+    interactionToken: normalized.interactionToken,
+    applicationId: normalized.applicationId,
+    timestampMs: normalized.timestampMs ?? nowMs,
+  });
 }
 
 function buildButtonDeliveryBinding(
