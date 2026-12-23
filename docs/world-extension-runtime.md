@@ -1,6 +1,6 @@
 # World 常驻扩展运行时架构规范
 
-> 本文档是 [world-product-modeling.md](file:///c:/Millennium/penguin-harness-im-connector/docs/world-product-modeling.md) 的专题配套规范，定义 World 如何在 **确定性 IM Bot 工作流（Workflow）** 与 **Penguin Agent Loop（LLM 推理）** 之间建立一层零依赖、可热演进、可安全分享的常驻扩展运行时。
+> 本文档是 [world-product-modeling.md](./world-product-modeling.md) 的专题配套规范，定义 World 如何在 **确定性 IM Bot 工作流（Workflow）** 与 **Penguin Agent Loop（LLM 推理）** 之间建立一层零依赖、可热演进、可安全分享的常驻扩展运行时。
 >
 > **阅读定位**：本文只约定核心模型、能力契约、安全红线与分层约束，不绑定具体代码实现细节。
 

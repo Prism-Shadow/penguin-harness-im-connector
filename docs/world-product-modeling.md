@@ -65,7 +65,7 @@ flowchart TD
 
 ### 2. 双端可编程切点与常驻扩展层
 
-内核不预设具体业务条件，而是沿用统一的安全与隔离原则开放两档可编程能力（完整协议与生命周期规范见独立文档 [world-extension-runtime.md](file:///c:/Millennium/penguin-harness-im-connector/docs/world-extension-runtime.md)）：
+内核不预设具体业务条件，而是沿用统一的安全与隔离原则开放两档可编程能力（完整协议与生命周期规范见独立文档 [world-extension-runtime.md](./world-extension-runtime.md)）：
 
 - **常驻扩展运行时（推荐主路径）**：以单进程常驻 Worker 承接事件监听、斜杠指令、原生交互按钮、定时巡检、隔离 `Session` 编排与双端拦截；支持 Level 1 单文件与 Level 2 分层目录包、按群 `scopePolicy` 启停、热重载、3 连败自动熔断回滚与社区包安全导入导出。
 - **兼容型无状态过滤脚本（Legacy Hook Filter）**：继续 100% 向下兼容既有 stdin/stdout 子进程入站/出站过滤脚本（概率抽样、连发防抖、出站脱敏与草稿拦截），共享同一套失败兜底原则：
@@ -88,7 +88,7 @@ flowchart TD
   - 高危审批（跨群共享、单群重开、外发文件、合并 GitHub PR、外部聊天触发修改/导入可执行扩展）仅接受 **桌面待处理中心** 或 **授权操作人私聊确认**，群内任何 `/confirm` 一律拒绝。
 - **代码爆炸半径分层（Layer 0 vs Layer 1）**：
   - **Layer 0 不可自改控制面**：六平台长连接、凭据保险库、系统保留指令（`/stop /confirm /approve /reject`）、`sendChecked`、审批与熔断回滚永远不可被扩展或对话自修改；
-  - **Layer 1 可热演进扩展层**：本机受信任扩展运行在零凭据轻量 Worker（`standard`）；陌生社区导入扩展强制经零执行静态体检，默认落入独立 **受限硬隔离 Worker（`restricted`：OS 文件/进程权限限制 + 进程内网络全局封口）** 与 **0 群软着陆**（详见 [world-extension-runtime.md](file:///c:/Millennium/penguin-harness-im-connector/docs/world-extension-runtime.md)）。
+  - **Layer 1 可热演进扩展层**：本机受信任扩展运行在零凭据轻量 Worker（`standard`）；陌生社区导入扩展强制经零执行静态体检，默认落入独立 **受限硬隔离 Worker（`restricted`：OS 文件/进程权限限制 + 进程内网络全局封口）** 与 **0 群软着陆**（详见 [world-extension-runtime.md](./world-extension-runtime.md)）。
 
 ### 3. 任务过程反馈、打断与交互控制
 - **过程反馈（`turnProgressMode`）**：账号级三档——`reaction`（默认：`👀` → `✅`）、`live_edit`（原地刷新进度占位消息/卡片并附 `⏹ 停止` 按钮，被拦截或 `NO_REPLY` 时自动撤回占位不留幽灵文本）、`off`。
@@ -180,7 +180,7 @@ flowchart TD
 普通本地目录即可完成完整版本演进（处于 Git 仓库时自动附带 commit/branch 元信息）：
 
 1. **轻量过滤规则层（兼容型 Hook Filter）**：SQLite 滚动保留 20 版内容快照，支持真实消息 Dry-Run 干跑、3 连败自动熔断回滚与热切换，零影响在跑 Session。
-2. **常驻扩展运行时层（单文件 & 分层插件包）**：单扩展代际热重载、20 版 SQLite 快照与 3 连败熔断、按群 `scopePolicy` 实时生效、受限硬隔离运行以及零隐私 `.wext.json`/`.zip` 导入导出与覆盖 Diff 审阅（详见 [world-extension-runtime.md](file:///c:/Millennium/penguin-harness-im-connector/docs/world-extension-runtime.md)）。
+2. **常驻扩展运行时层（单文件 & 分层插件包）**：单扩展代际热重载、20 版 SQLite 快照与 3 连败熔断、按群 `scopePolicy` 实时生效、受限硬隔离运行以及零隐私 `.wext.json`/`.zip` 导入导出与覆盖 Diff 审阅（详见 [world-extension-runtime.md](./world-extension-runtime.md)）。
 3. **重度插件本体层（`@penguinharness/world` 本体升级）**：依赖宿主 `library/plugin` 通用 `.tgz` 快照（滚动 10 版）与同 PID 进程内 ESM 代际热重载，加载或自检失败自动回滚，非 World 会话保持在线零中断。
 
 ### 2. 笔记本离线恢复与「开机消息洪峰（Offline Catch-Up）」治理
