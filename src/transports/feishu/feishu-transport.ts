@@ -35,13 +35,13 @@ import {
 import {
   callFeishuAction,
   downloadFeishuAttachment,
-  fetchFeishuHistory,
   sendFeishuMessage,
   type FeishuApiHost,
   type FeishuApiJsonResponse,
 } from "./feishu-api.js";
 import {
   FeishuInboundEnricher,
+  fetchFeishuHistory,
   resolveInboundFeishuAttachments,
 } from "./feishu-enrichment.js";
 import {

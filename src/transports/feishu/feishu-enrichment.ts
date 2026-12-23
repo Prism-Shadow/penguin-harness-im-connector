@@ -13,7 +13,13 @@ import type {
   WorldHistoryMessage,
   WorldQuotedMessage,
 } from "../../shared/vocabulary.js";
-import { isRecord, type WorldTransportMediaStager } from "../types.js";
+import {
+  isRecord,
+  redactSecrets,
+  sanitizeErrorText,
+  type WorldTransportHistoryResult,
+  type WorldTransportMediaStager,
+} from "../types.js";
 import {
   downloadFeishuAttachment,
   extractFeishuHistoryText,
@@ -587,5 +593,62 @@ export class FeishuInboundEnricher {
     }
     if (lines.length === 0) return null;
     return fitMergeForwardBudget(lines, MAX_MERGE_FORWARD_CHARS);
+  }
+}
+
+/** Fetches remote chat or thread history messages from Feishu IM API and enriches bot & member display names. */
+export async function fetchFeishuHistory(
+  host: FeishuApiHost,
+  req: {
+    scopeKey: string;
+    chatId: string;
+    chatKind: WorldChatKind;
+    threadId?: string;
+    limit: number;
+    afterMessageId?: string;
+  },
+): Promise<WorldTransportHistoryResult> {
+  const pageSize = Math.max(1, Math.min(50, Math.floor(req.limit || 20)));
+  const containerType = req.threadId ? "thread" : "chat";
+  const containerId = req.threadId ?? req.chatId;
+  try {
+    const res = await host.apiJson<{ items?: unknown[] }>(
+      "GET",
+      `/open-apis/im/v1/messages?container_id_type=${containerType}&container_id=${encodeURIComponent(containerId)}&sort_type=ByCreateTimeDesc&page_size=${pageSize}`,
+    );
+    if (!res.ok) {
+      return {
+        ok: false,
+        supported: true,
+        source: "none",
+        messages: [],
+        errorCode: `feishu_history_${res.code ?? res.status}`,
+        notice: redactSecrets(res.msg ?? `拉取飞书远端历史失败 (HTTP ${res.status})`, host.secrets),
+      };
+    }
+    const rawItems = Array.isArray(res.data?.items) ? res.data.items : [];
+    const mapped = await enrichFeishuHistoryItems(
+      host,
+      req.scopeKey,
+      req.chatKind,
+      req.chatId,
+      rawItems,
+    );
+    mapped.sort((a, b) => a.createdAtMs - b.createdAtMs);
+    const afterId = req.afterMessageId?.trim();
+    const filtered =
+      afterId && mapped.some((m) => m.eventId === afterId)
+        ? mapped.slice(mapped.findIndex((m) => m.eventId === afterId) + 1)
+        : mapped;
+    return { ok: true, supported: true, source: "remote", messages: filtered };
+  } catch (err) {
+    return {
+      ok: false,
+      supported: true,
+      source: "none",
+      messages: [],
+      errorCode: "transport_error",
+      notice: sanitizeErrorText(err, host.secrets),
+    };
   }
 }
