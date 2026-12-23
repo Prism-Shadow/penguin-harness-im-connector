@@ -26,8 +26,13 @@ import {
   type DeferredScopeMessageItem,
 } from "./hook-filters.js";
 import {
+  platformSupportsLiveEdit,
+  platformSupportsTurnReactions,
+} from "../capabilities/index.js";
+import {
   asNonEmptyString,
   dispatchRunnerTask,
+  isNoReplyText,
   PLATFORM_LABELS,
   prioritizeExactPassThroughBindings,
   safeActivityPreview,
@@ -39,6 +44,7 @@ import {
   type WorldIngestRequest,
   type WorldIngestResult,
 } from "./runtime-bridge.js";
+import { createTurnFeedbackGuard } from "./turn-ack.js";
 import {
   createLiveEditPlaceholderController,
   deduplicateBindingsByScopeSession,
@@ -452,15 +458,47 @@ function subscribeTurnChannelEvents(args: {
   runSessionId: string;
   activeTurn: ActiveSessionTurn;
   delivered: WorldOutboxReceipt[];
+  supportsLiveEdit: boolean;
   isSettled: () => boolean;
-  onProgressStep: (toolName: string) => void;
+  onProgressStep: (toolName: string, isToolCall: boolean) => void;
+  onFlushOpeningReply: (body: string) => void;
   onEnqueueDelivery: (body: string) => void;
   onIdle: () => void;
 }): () => void {
-  const { port, binding, deliveryRecord, runSessionId, activeTurn, delivered, isSettled, onProgressStep, onEnqueueDelivery, onIdle } = args;
+  const {
+    port,
+    binding,
+    deliveryRecord,
+    runSessionId,
+    activeTurn,
+    delivered,
+    supportsLiveEdit,
+    isSettled,
+    onProgressStep,
+    onFlushOpeningReply,
+    onEnqueueDelivery,
+    onIdle,
+  } = args;
   let inCompaction = false;
   let sawRunning = false;
   let heldReply: string | null = null;
+  let openingFlushed = false;
+
+  const flushOpeningBeforeTool = () => {
+    if (
+      openingFlushed ||
+      supportsLiveEdit ||
+      heldReply === null ||
+      activeTurn.aborted ||
+      isNoReplyText(heldReply)
+    ) {
+      return;
+    }
+    const opening = heldReply;
+    heldReply = null;
+    openingFlushed = true;
+    onFlushOpeningReply(opening);
+  };
 
   return port.channels.get(runSessionId).subscribe((evt: WorldChannelEvent) => {
     if (isSettled()) return;
@@ -477,8 +515,10 @@ function subscribeTurnChannelEvents(args: {
       if (ev.usage !== undefined) recordObservedUsage(port.lastObservedUsageBySession, port.now, runSessionId, ev.usage);
       else if (ev.type === "usage") recordObservedUsage(port.lastObservedUsageBySession, port.now, runSessionId, ev);
       if (ev.type === "tool_call" || ev.type === "tool_start" || ev.type === "status") {
+        const isToolCall = ev.type !== "status";
+        if (isToolCall) flushOpeningBeforeTool();
         const toolLabel = asNonEmptyString(ev.tool) ?? asNonEmptyString(ev.toolName) ?? asNonEmptyString(ev.name) ?? asNonEmptyString(ev.status);
-        if (toolLabel) onProgressStep(toolLabel);
+        if (toolLabel) onProgressStep(toolLabel, isToolCall);
         return;
       }
       if (ev.type === "task_state" && typeof ev.state === "string") {
@@ -504,15 +544,18 @@ function subscribeTurnChannelEvents(args: {
       if (payload.type === "compaction_begin") inCompaction = true;
       else if (payload.type === "compaction_end") inCompaction = false;
       else if (payload.type === "tool_call" || payload.type === "tool_start" || payload.type === "tool_use" || payload.type === "status") {
+        const isToolCall = payload.type !== "status";
+        if (isToolCall) flushOpeningBeforeTool();
         const toolLabel = asNonEmptyString(payload.name) ?? asNonEmptyString(payload.tool) ?? asNonEmptyString(payload.toolName) ?? asNonEmptyString(payload.label);
-        if (toolLabel) onProgressStep(toolLabel);
+        if (toolLabel) onProgressStep(toolLabel, isToolCall);
       }
       return;
     }
     if (msg.type !== "model_msg" || inCompaction) return;
     if (payload.type === "tool_call" || payload.type === "tool_use") {
+      flushOpeningBeforeTool();
       const toolLabel = asNonEmptyString(payload.name) ?? asNonEmptyString(payload.tool_name) ?? asNonEmptyString(payload.toolName);
-      if (toolLabel) onProgressStep(toolLabel);
+      if (toolLabel) onProgressStep(toolLabel, true);
       return;
     }
     if (payload.type === "text" && payload.role === "assistant" && typeof payload.text === "string") {
@@ -584,9 +627,10 @@ export async function executeSerializedSessionTurn(
   const delivered: WorldOutboxReceipt[] = [];
   const turnProgressMode = port.getAccountTurnProgressMode(binding.platform, binding.botId);
   const reactionTargetId = (frame.replyToMessageId ?? frame.eventId)?.trim() || undefined;
+  const supportsReactions = platformSupportsTurnReactions(binding.platform);
   const supportsLiveEdit =
     turnProgressMode === "live_edit" &&
-    (binding.platform === "telegram" || binding.platform === "discord" || binding.platform === "feishu") &&
+    platformSupportsLiveEdit(binding.platform) &&
     binding.back !== "off" &&
     Boolean(port.transportSupervisor.getTransport(binding.platform, binding.botId));
 
@@ -625,8 +669,22 @@ export async function executeSerializedSessionTurn(
     stepCount: 0,
   };
 
+  const feedbackGuard = createTurnFeedbackGuard({
+    port,
+    binding,
+    frame,
+    activeTurn,
+    turnProgressMode,
+    supportsLiveEdit,
+    isSettled: () => settled,
+    enqueueFeedbackSend: (task) => {
+      sendChain = sendChain.then(task);
+    },
+  });
+
   const cleanup = (finishMode: "completed" | "aborted" | "error" | "timeout" = "completed") => {
     releaseTracking();
+    feedbackGuard.stop();
     if (safetyTimer) {
       clearTimeout(safetyTimer);
       safetyTimer = null;
@@ -640,7 +698,13 @@ export async function executeSerializedSessionTurn(
     if (!settled) {
       settled = true;
       placeholder.finalizeOnCleanup(activeTurn.aborted, finishMode);
-      if (turnProgressMode === "reaction" && reactionTargetId && !activeTurn.aborted && finishMode === "completed") {
+      if (
+        turnProgressMode === "reaction" &&
+        supportsReactions &&
+        reactionTargetId &&
+        !activeTurn.aborted &&
+        finishMode === "completed"
+      ) {
         fireTurnProgressReaction(port, binding, frame, reactionTargetId, "✅");
       }
       resolveDone(delivered);
@@ -648,7 +712,8 @@ export async function executeSerializedSessionTurn(
   };
   const cleanupWatcher = () => cleanup("aborted");
 
-  const enqueueDelivery = (body: string) => {
+  const enqueueDelivery = (body: string, isInterimOpening = false) => {
+    feedbackGuard.markUserVisibleReplySent();
     sendChain = sendChain.then(() =>
       deliverInboundReply({
         port,
@@ -662,6 +727,7 @@ export async function executeSerializedSessionTurn(
         delivered,
         state: deliveryState,
         body,
+        ...(isInterimOpening ? { isInterimOpening: true } : {}),
       }),
     );
   };
@@ -673,15 +739,18 @@ export async function executeSerializedSessionTurn(
     runSessionId,
     activeTurn,
     delivered,
+    supportsLiveEdit,
     isSettled: () => settled,
-    onProgressStep: (toolName) => {
+    onProgressStep: (toolName, isToolCall) => {
       activeTurn.stepCount += 1;
       activeTurn.lastTool = toolName;
       if (!activeTurn.aborted) {
+        if (isToolCall) feedbackGuard.onToolStep();
         placeholder.updateProgressStep(activeTurn.stepCount, toolName, activeTurn.startedAtMs);
       }
     },
-    onEnqueueDelivery: enqueueDelivery,
+    onFlushOpeningReply: (opening) => enqueueDelivery(opening, true),
+    onEnqueueDelivery: (body) => enqueueDelivery(body, false),
     onIdle: () => {
       void sendChain.finally(() => cleanup(activeTurn.aborted ? "aborted" : "completed"));
     },
@@ -690,9 +759,10 @@ export async function executeSerializedSessionTurn(
   port.activeWatchers.add(cleanupWatcher);
   safetyTimer = setTimeout(() => cleanup("timeout"), WATCHER_SAFETY_TTL_MS);
   releaseTracking = registerActiveInboundTracking(port, binding, frame, activeTurn);
+  feedbackGuard.start();
 
   try {
-    if (turnProgressMode === "reaction" && reactionTargetId) {
+    if (turnProgressMode === "reaction" && supportsReactions && reactionTargetId) {
       fireTurnProgressReaction(port, binding, frame, reactionTargetId, "👀");
     } else if (supportsLiveEdit) {
       await placeholder.sendInitial();

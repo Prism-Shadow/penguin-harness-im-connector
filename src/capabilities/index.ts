@@ -45,4 +45,7 @@ export {
 export {
   platformSupportsInteractiveButtons,
   platformSupportsCommandMenuSync,
+  platformSupportsTurnReactions,
+  platformSupportsLiveEdit,
+  getPlatformPassiveReplyWindowMs,
 } from "./capability-matrix-helpers.js";

@@ -15,6 +15,14 @@ const RUNTIME_COMMAND_MENU_SYNC_PLATFORMS: ReadonlySet<WorldPlatform> = new Set<
 ]);
 
 /**
+ * Platforms with a hard short passive-reply window on originating message IDs
+ * (e.g. QQ Open Platform v2 `msg_id` expires 5 minutes after inbound receipt).
+ */
+const SHORT_PASSIVE_REPLY_WINDOW_MS: Readonly<Partial<Record<WorldPlatform, number>>> = {
+  qq: 5 * 60_000,
+};
+
+/**
  * Single L3 source of truth for whether a platform supports native interactive
  * buttons / card action callbacks (derived from the platform's L3 manifest).
  */
@@ -35,6 +43,34 @@ export function platformSupportsCommandMenuSync(platform: WorldPlatform): boolea
     return true;
   }
   return RUNTIME_COMMAND_MENU_SYNC_PLATFORMS.has(platform);
+}
+
+/**
+ * Single L3 source of truth for whether a platform supports native turn-progress
+ * emoji reactions (`👀` / `✅`) on inbound messages.
+ */
+export function platformSupportsTurnReactions(platform: WorldPlatform): boolean {
+  return getPlatformManifest(platform).platformSpecificActions.includes("reaction.add");
+}
+
+/**
+ * Single L3 source of truth for whether a platform supports in-place editing of
+ * a live progress placeholder message/card (`live_edit` mode).
+ */
+export function platformSupportsLiveEdit(platform: WorldPlatform): boolean {
+  return getPlatformManifest(platform).platformSpecificActions.some(
+    (action) => action.endsWith(".message.edit") || action === "feishu.card.update",
+  );
+}
+
+/**
+ * Returns the platform's strict short passive-reply window in milliseconds when
+ * the platform hard-expires passive `replyToMessageId` tokens within minutes
+ * (e.g. QQ = 5 min), or `null` when no short cutoff applies.
+ */
+export function getPlatformPassiveReplyWindowMs(platform: WorldPlatform): number | null {
+  const ttl = SHORT_PASSIVE_REPLY_WINDOW_MS[platform];
+  return typeof ttl === "number" && ttl > 0 ? ttl : null;
 }
 
 const CAPABILITY_STATUS_LABELS: Readonly<Record<WorldScopeCapabilityItem["status"], string>> = {

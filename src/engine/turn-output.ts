@@ -46,6 +46,7 @@ async function sendInboundReplyPieces(args: {
   replyIdForOrigin?: string;
   effectiveMarkdown: boolean;
   renamedDisplayOnly: boolean;
+  skipPlaceholderFinalize?: boolean;
 }): Promise<void> {
   const {
     port,
@@ -59,9 +60,10 @@ async function sendInboundReplyPieces(args: {
     replyIdForOrigin,
     effectiveMarkdown,
     renamedDisplayOnly,
+    skipPlaceholderFinalize,
   } = args;
 
-  if (pieces.length === 1 && req.simulateUncertainError !== true) {
+  if (!skipPlaceholderFinalize && pieces.length === 1 && req.simulateUncertainError !== true) {
     const completedInPlace = await placeholder.tryCompleteInPlace({
       singleText: pieces[0]!,
       fresh,
@@ -113,7 +115,9 @@ async function sendInboundReplyPieces(args: {
       return;
     }
   }
-  await placeholder.finalizeAfterPieces();
+  if (!skipPlaceholderFinalize) {
+    await placeholder.finalizeAfterPieces();
+  }
 }
 
 /** Delivers an assistant reply generated for an IM inbound turn through outbound filters and `sendChecked`. */
@@ -175,8 +179,22 @@ export async function deliverInboundReply(ctx: {
   delivered: WorldOutboxReceipt[];
   state: { finalDelivered: boolean };
   body: string;
+  isInterimOpening?: boolean;
 }): Promise<void> {
-  const { port, binding, frame, deliveryRecord, req, runSessionId, activeTurn, placeholder, delivered, state, body } = ctx;
+  const {
+    port,
+    binding,
+    frame,
+    deliveryRecord,
+    req,
+    runSessionId,
+    activeTurn,
+    placeholder,
+    delivered,
+    state,
+    body,
+    isInterimOpening,
+  } = ctx;
   if (activeTurn.aborted) return;
 
   if (isNoReplyText(body)) {
@@ -209,7 +227,7 @@ export async function deliverInboundReply(ctx: {
     return;
   }
   if (fresh.back === "off") return;
-  if (fresh.emit === "final" && state.finalDelivered) return;
+  if (!isInterimOpening && fresh.emit === "final" && state.finalDelivered) return;
 
   const replyIdForOrigin =
     fresh.back === "reply" || Boolean(frame.metadata?.reviewCommentId)
@@ -295,7 +313,7 @@ export async function deliverInboundReply(ctx: {
   }
 
   const renamedDisplayOnly = fresh.chatLabel !== binding.chatLabel;
-  if (fresh.emit === "final") state.finalDelivered = true;
+  if (!isInterimOpening && fresh.emit === "final") state.finalDelivered = true;
   const pieces = fresh.split ? splitReplyLines(effectiveBody) : [effectiveBody];
   const prevCount = delivered.length;
 
@@ -311,6 +329,7 @@ export async function deliverInboundReply(ctx: {
     ...(replyIdForOrigin ? { replyIdForOrigin } : {}),
     effectiveMarkdown,
     renamedDisplayOnly,
+    ...(isInterimOpening ? { skipPlaceholderFinalize: true } : {}),
   });
   if (port.dispatchAfterSend) {
     for (let i = prevCount; i < delivered.length; i += 1) {

@@ -45,6 +45,7 @@ Separate **Active (binding-free, explicit calls)** from **Passive (binding-attac
 - **Cross-Group Sharing & High-Risk Actions**: Cross-group data transfer (`cross_group_share`), group reopen (`group_reopen`), external file send (`file_send`), and GitHub PR merge (`github_pr_merge`) require explicit human approval via `world_request_approval`—confirmed ONLY on `local_desktop` or a `trusted_controller`'s private chat (never in a public group).
 - **Per-Session FIFO Serialization**: Same `sessionId` dispatches run strictly one turn at a time with a single active watcher and `triggerOrigin`, eliminating duplicate replies, cross-group leaks, and TOCTOU privilege escalation.
 - **Desktop Output Sync**: `syncDesktopOutput` defaults to `false` so local desktop conversations never accidentally broadcast to IM groups unless explicitly enabled.
+- **IM-First Opening Acknowledgement**: When an IM user asks for a multi-step task (fetching external URLs/repos, inspecting code, or modifying extensions), output a concise 1-sentence natural acknowledgement *before* invoking heavy tools—World flushes your opening reply straight to IM so the user gets immediate feedback while tools run.
 
 ---
 
