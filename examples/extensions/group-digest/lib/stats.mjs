@@ -8,6 +8,15 @@ const SELF_REPLY_RE = /^(?:📊\s*群聊梳理完成|🎨\s*已零\s*Token\s*重
 const URL_RE = /https?:\/\/[^\s<>()]+/gi;
 const QUESTION_END_RE = /[?？]\s*$/;
 const QUESTION_HINT_RE = /(?:请问|怎么|谁知道|报错|为什么|为啥|求助|怎么办|帮看看|卡住|有没有人)/;
+const BOT_PLACEHOLDER_RE = /^(?:机器人回复|AI\s*助手|bot:\S+)$/i;
+
+export function cleanBotLabel(rawBotLabel, fallback = "AI 助手") {
+  const raw = String(rawBotLabel || "").trim();
+  if (!raw) return fallback;
+  const cleaned = raw.replace(/\s*[(（][^()（）]+[)）]\s*$/, "").trim();
+  if (!cleaned || BOT_PLACEHOLDER_RE.test(cleaned)) return fallback;
+  return cleaned;
+}
 
 export const VALID_THEMES = new Set(["clean", "warm", "dark"]);
 
@@ -50,12 +59,16 @@ export function filterDigestMessages(rawMessages) {
   });
 }
 
-function resolveSpeakerName(m) {
-  const label = typeof m.senderLabel === "string" ? m.senderLabel.trim() : "";
+function resolveSpeakerName(m, botName) {
+  const label = typeof m?.senderLabel === "string" ? m.senderLabel.trim() : "";
+  const id = typeof m?.senderId === "string" ? m.senderId.trim() : "";
+  if (m?.direction === "outbound" || id.startsWith("bot:") || BOT_PLACEHOLDER_RE.test(label)) {
+    if (label && !BOT_PLACEHOLDER_RE.test(label)) return cleanBotLabel(label);
+    return cleanBotLabel(botName, "AI 助手");
+  }
   if (label) return label;
-  const id = typeof m.senderId === "string" ? m.senderId.trim() : "";
   if (id) return id;
-  return m.direction === "outbound" ? "AI 助手" : "群成员";
+  return "群成员";
 }
 
 function isLikelyQuestion(text) {
@@ -66,7 +79,8 @@ function isLikelyQuestion(text) {
  * Deterministic 0-Token group statistics computation:
  * messageCount, activeSpeakers, topSpeakers, hourlyHistogram, linkCount, unansweredQuestions.
  */
-export function computeGroupStats(rawMessages) {
+export function computeGroupStats(rawMessages, opts = {}) {
+  const botName = opts?.botName;
   const messages = filterDigestMessages(rawMessages);
   const speakerCounts = new Map();
   const hourlyHistogram = Array.from({ length: 24 }, () => 0);
@@ -75,7 +89,7 @@ export function computeGroupStats(rawMessages) {
   let maxTs = -Infinity;
 
   for (const m of messages) {
-    const speaker = resolveSpeakerName(m);
+    const speaker = resolveSpeakerName(m, botName);
     speakerCounts.set(speaker, (speakerCounts.get(speaker) || 0) + 1);
 
     const ts = typeof m.createdAtMs === "number" && Number.isFinite(m.createdAtMs) ? m.createdAtMs : 0;
@@ -110,17 +124,17 @@ export function computeGroupStats(rawMessages) {
     }
   }
 
-  // Heuristic: question messages where no different speaker responds within the next 2 messages
-  // or the question appears at the tail without resolution keywords.
+  // Heuristic: question messages from human members where no different speaker responds within the next 3 messages.
   const unansweredQuestions = [];
   for (let i = 0; i < messages.length; i += 1) {
     const m = messages[i];
+    if (m.direction === "outbound" || String(m.senderId || "").startsWith("bot:")) continue;
     const body = String(m.body || "").trim();
     if (!isLikelyQuestion(body)) continue;
-    const asker = resolveSpeakerName(m);
+    const asker = resolveSpeakerName(m, botName);
     const lookahead = messages.slice(i + 1, i + 4);
     const hasDifferentResponder = lookahead.some((next) => {
-      const nextSpeaker = resolveSpeakerName(next);
+      const nextSpeaker = resolveSpeakerName(next, botName);
       const nextBody = String(next.body || "").trim();
       return nextSpeaker !== asker && !isLikelyQuestion(nextBody) && nextBody.length >= 6;
     });
