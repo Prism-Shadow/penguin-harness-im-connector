@@ -1,0 +1,135 @@
+/**
+ * Platform-agnostic Bot Display Name Resolution & History Speaker-Label Enrichment.
+ *
+ * Zero circular dependencies: imports ONLY `../shared/vocabulary.js` and `../storage/index.js`.
+ */
+import type { WorldHistoryMessage, WorldPlatform } from "../shared/vocabulary.js";
+import type { WorldState } from "../storage/index.js";
+
+export const DEFAULT_BOT_FALLBACK_LABEL = "机器人回复";
+
+const PLACEHOLDER_BOT_LABELS = new Set<string>([DEFAULT_BOT_FALLBACK_LABEL, "AI 助手"]);
+
+const TRAILING_ACCOUNT_ID_SUFFIX_RE = /\s*\((?:ou_|cli_|app_)?[A-Za-z0-9_.:-]{4,}\)\s*$/;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Cleans a raw bot label by stripping trailing parenthetical account/ID suffixes
+ * (e.g. `"阿卡林酱 (1906706705)"` -> `"阿卡林酱"`, `"Penguin World Bot (ou_585bf241...)"` -> `"Penguin World Bot"`),
+ * while preserving clean handles/names like `"@HelianNuits_Bot"` or `"Lolouch · Vi · Britiania"`.
+ * Returns `undefined` when empty or a generic placeholder (`"机器人回复"` / `"AI 助手"`).
+ */
+export function cleanBotDisplayName(rawLabel?: string, botId?: string): string | undefined {
+  if (typeof rawLabel !== "string") return undefined;
+  let cleaned = rawLabel.trim();
+  if (!cleaned) return undefined;
+
+  const trimmedBotId = typeof botId === "string" ? botId.trim() : "";
+  if (trimmedBotId) {
+    const exactBotIdSuffixRe = new RegExp(`\\s*\\(${escapeRegExp(trimmedBotId)}\\)\\s*$`);
+    cleaned = cleaned.replace(exactBotIdSuffixRe, "").trim();
+  }
+  cleaned = cleaned.replace(TRAILING_ACCOUNT_ID_SUFFIX_RE, "").trim();
+
+  if (!cleaned || PLACEHOLDER_BOT_LABELS.has(cleaned)) {
+    return undefined;
+  }
+  return cleaned;
+}
+
+/**
+ * Resolves the human-readable display name for `(platform, botId)` from `worldState` accounts,
+ * falling back to `DEFAULT_BOT_FALLBACK_LABEL` (`"机器人回复"`) when no clean name is available.
+ */
+export function resolveBotDisplayName(
+  worldState: WorldState | undefined,
+  platform: WorldPlatform,
+  botId: string,
+): string {
+  if (!worldState || typeof worldState.listAccounts !== "function") {
+    return DEFAULT_BOT_FALLBACK_LABEL;
+  }
+  const accounts = worldState.listAccounts();
+  const account =
+    accounts.find((a) => a.enabled && a.platform === platform && a.botId === botId) ??
+    accounts.find((a) => a.platform === platform && a.botId === botId);
+  if (!account) return DEFAULT_BOT_FALLBACK_LABEL;
+
+  const cfg = account.config;
+  const candidates: unknown[] = [
+    account.botLabel,
+    cfg?.botLabel,
+    cfg?.selfName,
+    cfg?.username,
+    account.name,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw !== "string") continue;
+    const cleaned = cleanBotDisplayName(raw, botId);
+    if (cleaned) return cleaned;
+  }
+  return DEFAULT_BOT_FALLBACK_LABEL;
+}
+
+/**
+ * Platform-agnostically enriches history message speaker labels:
+ * - Replaces missing or generic placeholder labels (`"机器人回复"`, `"AI 助手"`) on outbound / `bot:` messages
+ *   with the resolved bot display name when available.
+ * - Fills missing inbound `senderLabel` values from `world_recent_speakers` (preferring same `scopeKey`,
+ *   then account-wide `(platform, botId)` fallback).
+ */
+export function enrichHistoryMessagesSpeakerLabels(
+  worldState: WorldState,
+  scopeKey: string,
+  platform: WorldPlatform,
+  botId: string,
+  messages: WorldHistoryMessage[],
+): WorldHistoryMessage[] {
+  if (messages.length === 0) return messages;
+  const botDisplayName = resolveBotDisplayName(worldState, platform, botId);
+
+  let speakerMap: Map<string, string> | null = null;
+  const getSpeakerMap = (): Map<string, string> => {
+    if (speakerMap) return speakerMap;
+    speakerMap = new Map();
+    if (typeof worldState?.listRecentSpeakers !== "function") return speakerMap;
+    const speakers = worldState.listRecentSpeakers({ platform, botId });
+    for (const s of speakers) {
+      const label = s.senderLabel?.trim();
+      if (s.scopeKey === scopeKey && label && !speakerMap.has(s.senderId)) {
+        speakerMap.set(s.senderId, label);
+      }
+    }
+    for (const s of speakers) {
+      const label = s.senderLabel?.trim();
+      if (label && !speakerMap.has(s.senderId)) {
+        speakerMap.set(s.senderId, label);
+      }
+    }
+    return speakerMap;
+  };
+
+  return messages.map((m) => {
+    const existingLabel = m.senderLabel?.trim() ?? "";
+    const isBotMessage = m.direction === "outbound" || m.senderId.startsWith("bot:");
+    if (isBotMessage) {
+      if (
+        (!existingLabel || PLACEHOLDER_BOT_LABELS.has(existingLabel)) &&
+        botDisplayName !== DEFAULT_BOT_FALLBACK_LABEL
+      ) {
+        return { ...m, senderLabel: botDisplayName };
+      }
+      return m;
+    }
+    if (!existingLabel) {
+      const mappedLabel = getSpeakerMap().get(m.senderId);
+      if (mappedLabel) {
+        return { ...m, senderLabel: mappedLabel };
+      }
+    }
+    return m;
+  });
+}

@@ -1,0 +1,60 @@
+{
+  "name": "group-digest",
+  "title": "群聊梳理与分析",
+  "version": "1.0.0",
+  "description": "梳理近期群聊话题、结论与待办，将数据落盘为 JSON/MD 并按需渲染多主题 HTML 视图（数据与呈现解耦）。",
+  "entry": "index.mjs",
+  "packageKind": "directory",
+  "hooks": ["onCommand", "onEvent", "onSchedule"],
+  "commands": [
+    {
+      "name": "群梳理",
+      "aliases": ["digest", "summary", "群分析"],
+      "usage": "/群梳理 [小时数] [--html]",
+      "description": "梳理近期群聊话题、结论与待办，落盘 JSON/MD 并按需生成 HTML 视图",
+      "permission": "anyone"
+    }
+  ],
+  "schedules": [
+    {
+      "id": "daily-digest",
+      "cron": "0 22 * * *",
+      "description": "每晚 22:00 自动梳理群聊重点"
+    }
+  ],
+  "configSchema": [
+    {
+      "key": "defaultHours",
+      "label": "默认回看小时数",
+      "type": "number",
+      "description": "未指定小时数时默认回看的聊天时间窗口（1–168 小时）",
+      "default": 24,
+      "min": 1,
+      "max": 168
+    },
+    {
+      "key": "minMessages",
+      "label": "最少消息触发阈值",
+      "type": "number",
+      "description": "时间窗口内有效消息数少于该值时直接零 Token 返回，不唤醒 AI",
+      "default": 3,
+      "min": 1,
+      "max": 50
+    },
+    {
+      "key": "theme",
+      "label": "HTML 视图主题",
+      "type": "select",
+      "description": "HTML 报告预设主题：clean（极简笔记）、warm（暖色手账）、dark（暗色终端）",
+      "options": ["clean", "warm", "dark"],
+      "default": "clean"
+    },
+    {
+      "key": "autoScheduleEnabled",
+      "label": "开启每日定时自动梳理",
+      "type": "boolean",
+      "description": "开启后将在每日 22:00 自动梳理近期群聊并主动推送到本群",
+      "default": false
+    }
+  ]
+}

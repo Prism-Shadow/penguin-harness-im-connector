@@ -1,0 +1,355 @@
+/**
+ * World Extension Natural-Language Proxy Runner & Cache-Friendly Hint Tracker (C38).
+ *
+ * Strict DAG: imports ONLY `node:crypto`, `../shared/vocabulary.js`, `../storage/index.js`,
+ * `./command-registry.js`, `./extension-governance.js`, `./extension-manager.js`,
+ * `./extension-pipeline.js`, and `./runtime-bridge.js`.
+ */
+import { createHash, randomUUID } from "node:crypto";
+import type { WorldState } from "../storage/index.js";
+import type {
+  WorldActivityEntry, WorldBindingRecord, WorldChatKind, WorldEvent,
+  WorldExtensionDecision, WorldExtensionRecord, WorldExtensionReplyFile,
+  WorldExtensionRunInput, WorldExtensionRunResult, WorldOutboundButton,
+  WorldOutboxReceipt, WorldParsedCommandCall, WorldRegisteredCommandInfo, WorldSenderTrustTier,
+} from "../shared/vocabulary.js";
+import type { WorldCommandRegistry } from "./command-registry.js";
+import { buildRuntimeLogEntry, matchesExtensionScope } from "./extension-governance.js";
+import type { WorldExtensionManager } from "./extension-manager.js";
+import { mapReplyButtons } from "./extension-pipeline.js";
+import {
+  isWorldPlatform, parseScopeKey, safeActivityPreview,
+  type ActivityRecordInput, type DeliverOutboundArgs, type ParsedScopeKey, type WorldProactiveSendAttachment,
+} from "./runtime-bridge.js";
+
+const DELIVERED_NO_REPLY_HINT = "已直接投递至目标空间，若无需补充说明请直接回复 NO_REPLY 避免重复发送。";
+const MAX_HINT_TRACKER_ENTRIES = 500;
+const MAX_HINT_COMMANDS = 12;
+
+export interface ExtensionRunnerHost {
+  worldState: WorldState;
+  extensionManager: WorldExtensionManager;
+  now: () => number;
+  recordActivity: (input: ActivityRecordInput) => WorldActivityEntry;
+  deliverOutbound: (args: DeliverOutboundArgs) => Promise<WorldOutboxReceipt>;
+}
+
+function buildNormalizedCommandText(input: WorldExtensionRunInput): string | null {
+  const rawFull = typeof input.commandText === "string" ? input.commandText.trim() : "";
+  if (rawFull) return rawFull.startsWith("/") ? rawFull : `/${rawFull}`;
+  const rawCmd = typeof input.command === "string" ? input.command.trim().replace(/^\/+/, "") : "";
+  if (!rawCmd) return null;
+  const rawArgs = typeof input.args === "string" ? input.args.trim() : "";
+  return rawArgs ? `/${rawCmd} ${rawArgs}` : `/${rawCmd}`;
+}
+
+function parseConcreteScopeKey(rawScopeKey: string): { scopeKey: string; parsed: ParsedScopeKey } | null {
+  const scopeKey = typeof rawScopeKey === "string" ? rawScopeKey.trim() : "";
+  if (!scopeKey || scopeKey === "*" || scopeKey.includes("*")) return null;
+  const parts = scopeKey.split("/").filter(Boolean);
+  const prefix = parts[0];
+  if (!isWorldPlatform(prefix) || parts.length < 3) return null;
+  const parsed = parseScopeKey(scopeKey, prefix);
+  return parsed.chatId ? { scopeKey, parsed } : null;
+}
+
+function buildSyntheticRunBinding(scopeKey: string, parsed: ParsedScopeKey, nowMs: number): WorldBindingRecord {
+  const nowIso = new Date(nowMs).toISOString();
+  return {
+    name: `extension-run:${parsed.platform}:${parsed.botId}`, scopeKey, sessionId: "world_extension",
+    botId: parsed.botId, platform: parsed.platform, chatKind: parsed.chatKind, chatLabel: parsed.chatId,
+    on: "all", observe: false, back: "reply", emit: "final", split: false, markdown: true,
+    retainHistory: false, enabled: true, createdAt: nowIso, updatedAt: nowIso,
+  };
+}
+
+function mapResultFiles(
+  rawFiles?: readonly WorldExtensionReplyFile[],
+  resolved?: readonly WorldProactiveSendAttachment[],
+): WorldExtensionRunResult["files"] {
+  if (resolved && resolved.length > 0) {
+    return resolved.map((att, idx) => {
+      const raw = rawFiles?.[idx];
+      return {
+        ...(att.fileName ?? raw?.name ? { name: att.fileName ?? raw?.name } : {}),
+        ...(raw?.dataFile ? { dataFile: raw.dataFile } : {}),
+        ...(att.filePath ? { filePath: att.filePath } : {}),
+        ...(att.mimeType ?? raw?.mimeType ? { mimeType: att.mimeType ?? raw?.mimeType } : {}),
+      };
+    });
+  }
+  return rawFiles?.length
+    ? rawFiles.map((f) => ({
+        ...(f.name ? { name: f.name } : {}), ...(f.dataFile ? { dataFile: f.dataFile } : {}),
+        ...(f.path ? { filePath: f.path } : {}), ...(f.mimeType ? { mimeType: f.mimeType } : {}),
+      }))
+    : undefined;
+}
+
+function failRunResult(
+  scopeKey: string, errorCode: string, error: string,
+  extra?: { extName?: string; command?: string; durationMs?: number },
+): WorldExtensionRunResult {
+  return {
+    ok: false, ...(extra?.extName ? { extName: extra.extName } : {}), ...(extra?.command ? { command: extra.command } : {}),
+    scopeKey, durationMs: extra?.durationMs ?? 0, delivered: false, errorCode, error,
+  };
+}
+
+function resolveTargetExtensionAndSpec(
+  manager: WorldExtensionManager, registry: WorldCommandRegistry, scopeKey: string,
+  spec: WorldRegisteredCommandInfo, call: WorldParsedCommandCall, requestedName?: string,
+): { ext: WorldExtensionRecord; spec: WorldRegisteredCommandInfo } | { error: WorldExtensionRunResult } {
+  let resolvedSpec = spec;
+  const reqName = requestedName?.trim();
+  if (reqName && resolvedSpec.extensionName !== reqName) {
+    const disambiguated = registry.listCommands(scopeKey).find(
+      (c) => c.source === "extension" && c.extensionName === reqName && (c.name === call.name || c.aliases.includes(call.name)),
+    );
+    if (!disambiguated) {
+      return { error: failRunResult(scopeKey, "extension_command_mismatch", `扩展「${reqName}」未在当前空间注册指令 /${call.rawVerb}。`, { extName: reqName, command: resolvedSpec.name }) };
+    }
+    resolvedSpec = disambiguated;
+  }
+  const extName = resolvedSpec.extensionName;
+  const ext = extName ? manager.findExtension(extName) : null;
+  if (!ext || !ext.enabled || ext.status === "tripped" || ext.status === "disabled") {
+    return { error: failRunResult(scopeKey, "extension_unavailable", `扩展「${extName ?? "unknown"}」当前未启用或已熔断，无法执行指令。`, { ...(extName ? { extName } : {}), command: resolvedSpec.name }) };
+  }
+  if (!matchesExtensionScope(ext, scopeKey)) {
+    return { error: failRunResult(scopeKey, "scope_not_allowed", `扩展「${ext.name}」作用域策略不允许在当前空间执行。`, { extName: ext.name, command: resolvedSpec.name }) };
+  }
+  return { ext, spec: resolvedSpec };
+}
+
+async function handleBuiltinHelpCommand(
+  host: ExtensionRunnerHost, registry: WorldCommandRegistry, scopeKey: string,
+  parsed: ParsedScopeKey, primary: WorldBindingRecord | undefined, deliver: boolean,
+): Promise<WorldExtensionRunResult> {
+  const startedAt = Date.now();
+  const text = registry.formatHelpMessage(scopeKey);
+  if (!deliver) {
+    return { ok: true, command: "help", scopeKey, action: "reply", text, markdown: true, durationMs: 0, delivered: false };
+  }
+  const binding = primary ?? buildSyntheticRunBinding(scopeKey, parsed, host.now());
+  const receipt = await host.deliverOutbound({
+    binding, chatId: parsed.chatId, ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
+    text, markdown: true, activitySummary: `已代执行 /help 指令（${binding.chatLabel}）`,
+  });
+  return {
+    ok: true, command: "help", scopeKey, action: "reply", text, markdown: true,
+    durationMs: Math.max(0, Date.now() - startedAt), delivered: true, receiptId: receipt.id, hint: DELIVERED_NO_REPLY_HINT,
+  };
+}
+
+async function finalizeCommandDecision(args: {
+  host: ExtensionRunnerHost; ext: WorldExtensionRecord; commandName: string; scopeKey: string;
+  parsed: ParsedScopeKey; primary?: WorldBindingRecord; decision: WorldExtensionDecision;
+  durationMs: number; deliver: boolean;
+}): Promise<WorldExtensionRunResult> {
+  const { host, ext, commandName, scopeKey, parsed, primary, decision, durationMs, deliver } = args;
+  const isReply = decision.action === "reply";
+  const markdown = isReply ? (decision.markdown ?? primary?.markdown ?? true) : undefined;
+  const buttons: WorldOutboundButton[][] | undefined = isReply ? mapReplyButtons(ext.name, decision.buttons, parsed.platform) : undefined;
+  const attachments = isReply && decision.files?.length ? host.extensionManager.resolveReplyAttachments(ext.name, decision.files) : undefined;
+  const files = isReply ? mapResultFiles(decision.files, attachments) : undefined;
+
+  if (deliver && isReply) {
+    const binding = primary ?? buildSyntheticRunBinding(scopeKey, parsed, host.now());
+    const receipt = await host.deliverOutbound({
+      binding, chatId: parsed.chatId, ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
+      text: decision.text, markdown: markdown ?? true,
+      ...(attachments && attachments.length > 0 ? { attachments } : {}), ...(buttons ? { buttons } : {}),
+      activitySummary: `AI 代执行扩展「${ext.name}」指令 /${commandName} 并已直投`,
+    });
+    host.recordActivity({
+      kind: "extension", status: "ok", platform: parsed.platform, scopeKey, chatLabel: binding.chatLabel,
+      ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+      summary: `AI 自然语言代执行扩展「${ext.name}」/${commandName}（已直投）`,
+      ...(safeActivityPreview(decision.text) ? { detail: safeActivityPreview(decision.text) } : {}),
+    });
+    return {
+      ok: true, extName: ext.name, command: commandName, scopeKey, action: "reply", text: decision.text,
+      ...(markdown !== undefined ? { markdown } : {}), ...(files ? { files } : {}), ...(buttons ? { buttons } : {}),
+      durationMs, delivered: true, receiptId: receipt.id, hint: DELIVERED_NO_REPLY_HINT,
+    };
+  }
+
+  host.recordActivity({
+    kind: "extension", status: "ok", platform: parsed.platform, scopeKey,
+    ...(primary?.chatLabel ? { chatLabel: primary.chatLabel } : {}),
+    ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+    summary: `AI 自然语言代执行扩展「${ext.name}」/${commandName}`,
+    ...(isReply && safeActivityPreview(decision.text) ? { detail: safeActivityPreview(decision.text) } : {}),
+  });
+  return {
+    ok: true, extName: ext.name, command: commandName, scopeKey, action: decision.action,
+    ...(isReply ? { text: decision.text, ...(markdown !== undefined ? { markdown } : {}) } : {}),
+    ...(files ? { files } : {}), ...(buttons ? { buttons } : {}), durationMs, delivered: false,
+  };
+}
+
+/**
+ * Executes an enabled extension slash command by natural-language / agent intent with
+ * real caller identity preservation, scope & permission checks, runtime log persistence,
+ * and optional direct outbound delivery.
+ */
+export async function runExtensionCommandByIntent(
+  host: ExtensionRunnerHost,
+  input: WorldExtensionRunInput,
+): Promise<WorldExtensionRunResult> {
+  const rawScope = typeof input.scopeKey === "string" ? input.scopeKey.trim() : "";
+  const cmdText = buildNormalizedCommandText(input);
+  if (!cmdText) return failRunResult(rawScope, "missing_command", "请提供 commandText（如 /群梳理 48）或 command 参数。");
+
+  const parsedScope = parseConcreteScopeKey(rawScope);
+  if (!parsedScope) return failRunResult(rawScope, "invalid_scope_key", "请提供具体的目标 scopeKey（不支持空值或通配符 *）。");
+  const { scopeKey, parsed } = parsedScope;
+  const primary = host.worldState.listBindings().find((b) => b.enabled && b.scopeKey === scopeKey);
+  const manager = host.extensionManager;
+  const registry = manager.getCommandRegistry();
+
+  const match = registry.resolveCommand(cmdText, scopeKey);
+  if (!match) return failRunResult(scopeKey, "command_not_found", '当前空间未找到匹配的已启用扩展指令，请先调用 world_extension(action="commands", scopeKey) 查看可用指令。');
+  if (match.spec.source === "builtin") {
+    if (match.spec.name === "help") return await handleBuiltinHelpCommand(host, registry, scopeKey, parsed, primary, input.deliver === true);
+    return failRunResult(scopeKey, "reserved_control_command", "控制面保留指令不可通过扩展代执行，请使用对应的 World 控制工具或让用户直接发送指令。", { command: match.spec.name });
+  }
+
+  const resolved = resolveTargetExtensionAndSpec(manager, registry, scopeKey, match.spec, match.call, input.name);
+  if ("error" in resolved) return resolved.error;
+  const { ext, spec } = resolved;
+
+  const chatKind: WorldChatKind = primary?.chatKind ?? parsed.chatKind;
+  const senderTrustTier: WorldSenderTrustTier = input.senderTrustTier ?? "untrusted_member";
+  const isTrustedOwner = senderTrustTier === "local_desktop" || senderTrustTier === "trusted_controller";
+  if (!registry.checkPermission(spec, chatKind, isTrustedOwner).allowed) {
+    return failRunResult(scopeKey, "permission_denied", "当前发起者无权执行该指令（需要可信管理员或私聊权限）。", { extName: ext.name, command: spec.name });
+  }
+
+  const nowMs = host.now();
+  const senderId = input.senderId?.trim() || undefined;
+  const senderLabel = input.senderLabel?.trim() || undefined;
+  const event: WorldEvent = {
+    kind: "message", subType: "slash", eventId: `extrun_${nowMs.toString(36)}_${randomUUID().slice(0, 8)}`,
+    platform: parsed.platform, botId: primary?.botId ?? parsed.botId, scopeKey, chatId: parsed.chatId, chatKind,
+    ...(primary?.chatLabel ? { chatLabel: primary.chatLabel } : {}), ...(primary?.topicLabel ? { topicLabel: primary.topicLabel } : {}),
+    ...(parsed.threadId ? { threadId: parsed.threadId } : {}), ...(senderId ? { senderId } : {}), ...(senderLabel ? { senderLabel } : {}),
+    senderTrustTier, mentioned: true, text: cmdText, timestamp: new Date(nowMs).toISOString(), rawMeta: { invokedByAgent: true },
+  };
+  const cmdPayload = {
+    command: {
+      ...match.call, command: match.call.name, rawCommand: `/${match.call.rawVerb}`, scopeKey,
+      platform: parsed.platform, chatKind, chatId: parsed.chatId,
+      ...(parsed.threadId ? { threadId: parsed.threadId } : {}), ...(primary?.chatLabel ? { chatLabel: primary.chatLabel } : {}),
+      ...(senderId ? { senderId } : {}), ...(senderLabel ? { senderLabel } : {}), senderTrustTier,
+    },
+    event,
+  };
+
+  const startedAt = Date.now();
+  try {
+    const invokeRes = await manager.getHostForMode(ext.mode).invoke({
+      name: ext.name, hook: "onCommand", payload: cmdPayload, mode: ext.mode, scopeKey, filePath: ext.filePath,
+    });
+    host.worldState.appendExtensionLog(buildRuntimeLogEntry({
+      extName: ext.name, hook: "onCommand", scopeKey, nowMs: host.now(), durationMs: invokeRes.durationMs,
+      sessionRuns: invokeRes.sessionRuns ?? 0, decision: invokeRes.decision, logs: invokeRes.logs,
+      ...(invokeRes.repliedText !== undefined ? { repliedText: invokeRes.repliedText } : {}),
+      ...(invokeRes.handoffPrompt !== undefined ? { handoffPrompt: invokeRes.handoffPrompt } : {}),
+    }));
+    return await finalizeCommandDecision({
+      host, ext, commandName: spec.name, scopeKey, parsed, ...(primary ? { primary } : {}),
+      decision: invokeRes.decision, durationMs: invokeRes.durationMs, deliver: input.deliver === true,
+    });
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    const errSessions = (err as { sessionRuns?: number } | null)?.sessionRuns ?? 0;
+    const durationMs = Math.max(0, Date.now() - startedAt);
+    host.worldState.appendExtensionLog(buildRuntimeLogEntry({
+      extName: ext.name, hook: "onCommand", scopeKey, nowMs: host.now(), durationMs, sessionRuns: errSessions, error: errMsg,
+    }));
+    host.recordActivity({
+      kind: "extension", status: "warning", platform: parsed.platform, scopeKey,
+      ...(primary?.chatLabel ? { chatLabel: primary.chatLabel } : {}), ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+      summary: `AI 代执行扩展「${ext.name}」/${spec.name} 异常`, detail: errMsg.slice(0, 240),
+    });
+    return failRunResult(scopeKey, "extension_execution_error", errMsg, { extName: ext.name, command: spec.name, durationMs });
+  }
+}
+
+// ---- Prompt-Cache-Friendly Per-Session Incremental Hint Tracker ----
+
+function compareCodepoint(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export const IM_COLLAB_GUIDANCE =
+  "IM协作准则：1) 简单闲聊直接回答；凡是需要先调工具查/拉/改的多步任务，第一步先调用 world_send_message(text='...') 简短告诉群友你准备查/做什么，切勿闷声连调工具不回应；2) 预计耗时数十秒至数分钟的重活（跨平台拉取+渲染、大改插件、批量合并 PR），优先调用 world_handover_scope(action='background', prompt='...') 甩给后台并立刻回复释放前台锁；3) 发送本机图片/文件必须调用 world_send_message(attachments=[{filePath}])（勿用 Markdown 本地图片链接），若已通过 world_send_message 发完最终结论请回 NO_REPLY 避免重复发两遍。";
+
+/** Tracks per-`(sessionId, scopeKey)` extension command digests & once-per-session IM guidance (zero cache churn). */
+export class SessionExtensionHintTracker {
+  private readonly lastDigestByKey = new Map<string, string>();
+  private readonly seenGuidanceKeys = new Set<string>();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries = MAX_HINT_TRACKER_ENTRIES) {
+    this.maxEntries = Math.max(16, Math.floor(maxEntries));
+  }
+
+  getImCollabGuidanceOnce(sessionId: string, scopeKey: string): string | null {
+    const key = `${sessionId}::${scopeKey}`;
+    if (this.seenGuidanceKeys.has(key)) return null;
+    if (this.seenGuidanceKeys.size >= this.maxEntries) {
+      const oldest = this.seenGuidanceKeys.values().next().value;
+      if (oldest !== undefined) this.seenGuidanceKeys.delete(oldest);
+    }
+    this.seenGuidanceKeys.add(key);
+    return IM_COLLAB_GUIDANCE;
+  }
+
+  getHintIfChanged(sessionId: string, scopeKey: string, registry: WorldCommandRegistry): string | null {
+    const key = `${sessionId}::${scopeKey}`;
+    const extCommands = registry
+      .listCommands(scopeKey)
+      .filter((c) => c.source === "extension")
+      .sort((a, b) => compareCodepoint(a.name, b.name) || compareCodepoint(a.extensionName ?? "", b.extensionName ?? ""));
+
+    if (extCommands.length === 0) {
+      if (this.lastDigestByKey.get(key)) this.lastDigestByKey.set(key, "");
+      return null;
+    }
+
+    const canonical = extCommands.map((c) => `${c.extensionName ?? ""}\t${c.name}\t${c.description ?? ""}`).join("\n");
+    const digest = createHash("sha256").update(canonical).digest("hex").slice(0, 16);
+    if (this.lastDigestByKey.get(key) === digest) return null;
+
+    if (!this.lastDigestByKey.has(key) && this.lastDigestByKey.size >= this.maxEntries) {
+      const oldest = this.lastDigestByKey.keys().next().value;
+      if (oldest !== undefined) this.lastDigestByKey.delete(oldest);
+    }
+    this.lastDigestByKey.set(key, digest);
+
+    const items = extCommands.slice(0, MAX_HINT_COMMANDS).map((c) => {
+      const desc = c.description?.trim().replace(/\s+/g, " ");
+      return `/${c.name}${desc ? `(${desc.slice(0, 18)})` : ""}`;
+    });
+    const more = extCommands.length > MAX_HINT_COMMANDS ? `等共${extCommands.length}项` : "";
+    return `[本群可用扩展指令：${items.join("、")}${more} —— 当用户用自然语言请求上述能力时，请直接调用 world_extension(action="run", commandText="/...", deliver=true) 代执行，勿自己编造替代]`;
+  }
+
+  clearSession(sessionId: string): void {
+    const prefix = `${sessionId}::`;
+    for (const key of [...this.lastDigestByKey.keys()]) {
+      if (key.startsWith(prefix)) this.lastDigestByKey.delete(key);
+    }
+    for (const key of [...this.seenGuidanceKeys]) {
+      if (key.startsWith(prefix)) this.seenGuidanceKeys.delete(key);
+    }
+  }
+
+  clear(): void {
+    this.lastDigestByKey.clear();
+    this.seenGuidanceKeys.clear();
+  }
+}

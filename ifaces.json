@@ -1,0 +1,2797 @@
+{
+ "hash": "6e27b45fcbf341f2e5ccbd8fa87011c598a555c53b563b9f1e681a74775785cd",
+ "ifaces": {
+  "@penguinharness/world#WorldPlugin": {
+   "name": "WorldPlugin",
+   "methods": {},
+   "slots": {}
+  },
+  "@penguinharness/world#WorldProjectDefaultModel": {
+   "name": "WorldProjectDefaultModel",
+   "methods": {
+    "getDefaultModelRef": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": [
+        "undefined",
+        "|",
+        {
+         "provider": "string",
+         "model_id": "string"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "slots": {}
+  },
+  "@prismshadow/penguin-library-http#ChannelApi": {
+   "name": "ChannelApi",
+   "methods": {
+    "publish": {
+     "params": [
+      {
+       "data": "unknown"
+      },
+      {
+       "data": "string|undefined"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "@prismshadow/penguin-library-http#ChannelEvent"
+      }
+     }
+    },
+    "sendTo": {
+     "params": [
+      {
+       "fn": {
+        "params": [
+         {
+          "data": {
+           "$ref": "@prismshadow/penguin-library-http#ChannelEvent"
+          }
+         }
+        ],
+        "returns": {
+         "void": true
+        }
+       }
+      },
+      {
+       "data": "unknown"
+      },
+      {
+       "data": "string|undefined"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "@prismshadow/penguin-library-http#ChannelEvent"
+      }
+     }
+    },
+    "subscribe": {
+     "params": [
+      {
+       "fn": {
+        "params": [
+         {
+          "data": {
+           "$ref": "@prismshadow/penguin-library-http#ChannelEvent"
+          }
+         }
+        ],
+        "returns": {
+         "void": true
+        }
+       }
+      }
+     ],
+     "returns": {
+      "fn": {
+       "params": [],
+       "returns": {
+        "void": true
+       }
+      }
+     }
+    },
+    "replayAfter": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "hit": "boolean",
+       "events": {
+        "$ref": "typescript#Array<ChannelEvent>"
+       }
+      }
+     }
+    }
+   },
+   "fields": {
+    "lastEventId": {
+     "data": "string"
+    }
+   },
+   "slots": {}
+  },
+  "@prismshadow/penguin-library-http#Channels": {
+   "name": "Channels",
+   "methods": {
+    "get": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "iface": "@prismshadow/penguin-library-http#ChannelApi"
+     }
+    },
+    "peek": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "maybe": {
+       "iface": "@prismshadow/penguin-library-http#ChannelApi"
+      }
+     }
+    },
+    "broadcast": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "unknown"
+      },
+      {
+       "data": "string|undefined"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "dispose": {
+     "params": [],
+     "returns": {
+      "void": true
+     }
+    },
+    "setActivityProbe": {
+     "params": [
+      {
+       "fn": {
+        "params": [
+         {
+          "data": "string"
+         }
+        ],
+        "returns": {
+         "data": "boolean"
+        }
+       }
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    }
+   },
+   "slots": {}
+  },
+  "@prismshadow/penguin-library-http#Log": {
+   "name": "Log",
+   "methods": {
+    "line": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    }
+   },
+   "slots": {}
+  },
+  "@prismshadow/penguin-library-http#Paths": {
+   "name": "Paths",
+   "methods": {},
+   "fields": {
+    "root": {
+     "data": "string"
+    }
+   },
+   "slots": {}
+  },
+  "@prismshadow/penguin-library-platform#SessionServiceIface": {
+   "name": "SessionServiceIface",
+   "methods": {
+    "toInfo": {
+     "params": [
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-session#SessionRow"
+       }
+      },
+      {
+       "data": "boolean"
+      },
+      {
+       "maybe": {
+        "map": [
+         {
+          "data": "string"
+         },
+         {
+          "data": "string"
+         }
+        ]
+       }
+      },
+      {
+       "data": [
+        {
+         "$ref": "@prismshadow/penguin-library-session#ListingView"
+        },
+        "|",
+        "undefined"
+       ]
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-session#SessionInfo"
+       }
+      }
+     }
+    },
+    "hasTrace": {
+     "params": [
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-session#SessionRow"
+       }
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": "boolean"
+      }
+     }
+    },
+    "listingOf": {
+     "params": [
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-session#SessionRow"
+       }
+      },
+      {
+       "data": [
+        {
+         "$ref": "@prismshadow/penguin-library-session#ListingView"
+        },
+        "|",
+        "undefined"
+       ]
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": "null|'archived'|'active'"
+      }
+     }
+    },
+    "listSessions": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      },
+      {
+       "data": [
+        {
+         "paging?": {
+          "$ref": "@prismshadow/penguin-library-session#SessionListPaging"
+         },
+         "order?": {
+          "$ref": "@prismshadow/penguin-library-session#SessionListOrder"
+         },
+         "category?": {
+          "$ref": "@prismshadow/penguin-library-session#SessionCategory"
+         },
+         "workspaceGroup?": "string",
+         "withCounts?": "boolean",
+         "excludeOrg?": "boolean",
+         "view?": {
+          "$ref": "@prismshadow/penguin-library-session#ListingView"
+         }
+        },
+        "|",
+        "undefined"
+       ]
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": {
+        "sessions": {
+         "$ref": "typescript#Array<SessionInfo>"
+        },
+        "counts?": {
+         "$ref": "@prismshadow/penguin-library-session#SessionCategoryCounts"
+        },
+        "workspaceCounts?": {
+         "$ref": "typescript#Record<string,SessionCategoryCounts>"
+        },
+        "workspaceLatest?": {
+         "$ref": "typescript#Record<string,string>"
+        },
+        "workspaceLatestActive?": {
+         "$ref": "typescript#Record<string,string>"
+        }
+       }
+      }
+     }
+    },
+    "archivedRows": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      },
+      {
+       "data": [
+        {
+         "$ref": "@prismshadow/penguin-library-session#ListingView"
+        },
+        "|",
+        "undefined"
+       ]
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": {
+        "$ref": "typescript#Array<ArchivedRow>"
+       }
+      }
+     }
+    },
+    "activeRows": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      },
+      {
+       "data": [
+        {
+         "$ref": "@prismshadow/penguin-library-session#ListingView"
+        },
+        "|",
+        "undefined"
+       ]
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": {
+        "$ref": "typescript#Array<SessionRow>"
+       }
+      }
+     }
+    },
+    "sessionStats": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      },
+      {
+       "data": "number"
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": {
+        "sessionCount": "number",
+        "activity": {
+         "$ref": "typescript#Array<number>"
+        }
+       }
+      }
+     }
+    },
+    "adoptUnmanagedTraceSessions": {
+     "params": [],
+     "returns": {
+      "promise": {
+       "data": "number"
+      }
+     }
+    },
+    "createSession": {
+     "params": [
+      {
+       "data": {
+        "projectId": "string",
+        "agentId": "string",
+        "modelId?": "string",
+        "provider?": "string",
+        "workspace?": "string",
+        "thinkingLevel?": {
+         "$ref": "@prismshadow/amsp#ThinkingLevelName"
+        },
+        "approvalMode?": {
+         "$ref": "@prismshadow/penguin-library-session#ApprovalMode"
+        },
+        "sandbox?": {
+         "$ref": "typescript#Partial<SessionSandbox>"
+        },
+        "isAdmin?": "boolean",
+        "source?": {
+         "$ref": "@prismshadow/amsp#SessionSource"
+        },
+        "client?": "'api'|'cli'|'workbench'|'web'|'org'"
+       }
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-session#SessionInfo"
+       }
+      }
+     }
+    },
+    "defaultSandbox": {
+     "params": [],
+     "returns": {
+      "data": {
+       "$ref": "@prismshadow/penguin-core#SandboxSettings"
+      }
+     }
+    },
+    "pickSandbox": {
+     "params": [
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-session#SessionRow"
+       }
+      },
+      {
+       "data": {
+        "$ref": "typescript#Partial<SessionSandbox>"
+       }
+      },
+      {
+       "data": "boolean"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "@prismshadow/penguin-core#SandboxSettings"
+      }
+     }
+    },
+    "updateSandbox": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-core#SandboxSettings"
+       }
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "latestTracePath": {
+     "params": [
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-session#SessionRow"
+       }
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": "undefined|string"
+      }
+     }
+    }
+   },
+   "slots": {}
+  },
+  "@prismshadow/penguin-library-platform#Sessions": {
+   "name": "Sessions",
+   "methods": {
+    "statusOf": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "@prismshadow/penguin-library-session#SessionStatus"
+      }
+     }
+    },
+    "isQuiescent": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": "boolean"
+     }
+    },
+    "watchQuiescence": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "fn": {
+        "params": [
+         {
+          "data": {
+           "$ref": "@prismshadow/penguin-library-platform#QuiescenceEvent"
+          }
+         }
+        ],
+        "returns": {
+         "void": true
+        }
+       }
+      }
+     ],
+     "returns": {
+      "fn": {
+       "params": [],
+       "returns": {
+        "void": true
+       }
+      }
+     }
+    },
+    "endQuiescenceWaits": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": "boolean"
+     }
+    },
+    "pendingApprovalCount": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": "number"
+     }
+    },
+    "pendingApprovals": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<PendingApproval>"
+      }
+     }
+    },
+    "pendingFollowUpCount": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": "number"
+     }
+    },
+    "pendingSteeringOf": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<PendingSteeringInfo>"
+      }
+     }
+    },
+    "subagentsOf": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<BackgroundSubagentInfo>"
+      }
+     }
+    },
+    "sendToSubagent": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      },
+      {
+       "data": {
+        "$ref": "typescript#Array<AmspRecord<AmspPayload>>"
+       }
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": {
+        "$ref": "@prismshadow/penguin-core#SubagentMessageOutcome"
+       }
+      }
+     }
+    },
+    "abortSubagentRun": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": "boolean"
+      }
+     }
+    },
+    "pendingFollowUpsOf": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<PendingFollowUpInfo>"
+      }
+     }
+    },
+    "liveFragments": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<AmspRecord<AmspPayload>>"
+      }
+     }
+    },
+    "liveRun": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": [
+       "null",
+       "|",
+       {
+        "$ref": "@prismshadow/penguin-library-session#LiveRun"
+       }
+      ]
+     }
+    },
+    "pendingInputs": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<AmspRecord<AmspPayload>>"
+      }
+     }
+    },
+    "pendingBootstrap": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<AmspRecord<AmspPayload>>"
+      }
+     }
+    },
+    "activeCountForAgent": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": "number"
+     }
+    },
+    "invalidateAgentRuntimes": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "invalidateProjectRuntimes": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "assertCanAcceptTask": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": [
+        {
+         "queueIfBusy?": "boolean",
+         "interrupt?": "boolean",
+         "steerIfBusy?": "boolean"
+        },
+        "|",
+        "undefined"
+       ]
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "startTask": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": {
+        "$ref": "typescript#Array<AmspRecord<AmspPayload>>"
+       }
+      },
+      {
+       "data": [
+        {
+         "queueIfBusy?": "boolean",
+         "interrupt?": "boolean",
+         "steerIfBusy?": "boolean",
+         "recall?": {
+          "$ref": "@prismshadow/penguin-library-session#RecallStore"
+         },
+         "promptHooks?": {
+          "$ref": "typescript#ReadonlyArray<string>"
+         },
+         "driver?": "string"
+        },
+        "|",
+        "undefined"
+       ]
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": {
+        "sessionId": "string",
+        "queued": "boolean",
+        "steered?": "boolean"
+       }
+      }
+     }
+    },
+    "retryTask": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string|undefined"
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": {
+        "sessionId": "string"
+       }
+      }
+     }
+    },
+    "startGoal": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": {
+        "messages": {
+         "$ref": "typescript#Array<AmspRecord<AmspPayload>>"
+        },
+        "objective": "string",
+        "budget": "number"
+       }
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": {
+        "sessionId": "string"
+       }
+      }
+     }
+    },
+    "startCompact": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": {
+        "sessionId": "string"
+       }
+      }
+     }
+    },
+    "startSwitch": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-session#ModelRefDto"
+       }
+      },
+      {
+       "data": "boolean|undefined"
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": {
+        "sessionId": "string",
+        "switched": "boolean"
+       }
+      }
+     }
+    },
+    "onModelChanged": {
+     "params": [
+      {
+       "fn": {
+        "params": [
+         {
+          "data": "string"
+         },
+         {
+          "data": {
+           "$ref": "@prismshadow/penguin-library-session#ModelRefDto"
+          }
+         }
+        ],
+        "returns": {
+         "void": true
+        }
+       }
+      }
+     ],
+     "returns": {
+      "fn": {
+       "params": [],
+       "returns": {
+        "void": true
+       }
+      }
+     }
+    },
+    "decideApproval": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      },
+      {
+       "data": "'allow'|'deny'"
+      }
+     ],
+     "returns": {
+      "data": "boolean"
+     }
+    },
+    "steer": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": {
+        "$ref": "typescript#Array<AmspRecord<AmspPayload>>"
+       }
+      },
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-session#RecallStore"
+       }
+      },
+      {
+       "data": "string|undefined"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "recallSteering": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "@prismshadow/penguin-library-session#RecallStore"
+      }
+     }
+    },
+    "recallFollowUp": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "recall": {
+        "$ref": "@prismshadow/penguin-library-session#RecallStore"
+       }
+      }
+     }
+    },
+    "interruptQueued": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": [
+        {
+         "followUpId": "string"
+        },
+        "|",
+        {
+         "steerId": "string"
+        }
+       ]
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "retryNow": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": "boolean"
+     }
+    },
+    "abortTask": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": "boolean"
+     }
+    },
+    "listProcesses": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<BackgroundCommandInfo>"
+      }
+     }
+    },
+    "listToolCalls": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<ToolCallListing>"
+      }
+     }
+    },
+    "probeProcessServices": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "promise": {
+       "void": true
+      }
+     }
+    },
+    "killProcess": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": "boolean"
+     }
+    },
+    "removeProcess": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": "'running'|'removed'|'not_found'"
+     }
+    },
+    "abortProject": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "array": {
+       "promise": {
+        "void": true
+       }
+      }
+     }
+    },
+    "beginAgentDeletion": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "array": {
+       "promise": {
+        "void": true
+       }
+      }
+     }
+    },
+    "endAgentDeletion": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "beginSessionDeletion": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "array": {
+       "promise": {
+        "void": true
+       }
+      }
+     }
+    },
+    "endSessionDeletion": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "atIdleBoundary": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "fn": {
+        "params": [],
+        "returns": {
+         "promise": {
+          "data": "unknown"
+         }
+        }
+       }
+      }
+     ],
+     "returns": {
+      "promise": {
+       "data": "unknown"
+      }
+     }
+    },
+    "shutdown": {
+     "params": [
+      {
+       "data": "number|undefined"
+      }
+     ],
+     "returns": {
+      "promise": {
+       "void": true
+      }
+     }
+    },
+    "detach": {
+     "params": [],
+     "returns": {
+      "void": true
+     }
+    },
+    "runningSessionIds": {
+     "params": [],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<string>"
+      }
+     }
+    },
+    "sweepIdle": {
+     "params": [
+      {
+       "data": "number|undefined"
+      },
+      {
+       "data": "number|undefined"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "keepLoaded": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "boolean"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "preload": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "promise": {
+       "void": true
+      }
+     }
+    }
+   },
+   "slots": {}
+  },
+  "@prismshadow/penguin-library-project#AgentIndex": {
+   "name": "AgentIndex",
+   "methods": {
+    "insertOrIgnore": {
+     "params": [
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-project#AgentRow"
+       }
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "exists": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": "boolean"
+     }
+    },
+    "list": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<AgentRow>"
+      }
+     }
+    },
+    "delete": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "deleteByProject": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    }
+   },
+   "slots": {}
+  },
+  "@prismshadow/penguin-library-project#Projects": {
+   "name": "Projects",
+   "methods": {
+    "insert": {
+     "params": [
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-project#ProjectRow"
+       }
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "findById": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": [
+       "null",
+       "|",
+       {
+        "$ref": "@prismshadow/penguin-library-project#ProjectRow"
+       }
+      ]
+     }
+    },
+    "listAll": {
+     "params": [],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<ProjectRow>"
+      }
+     }
+    },
+    "listAccessible": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<AccessibleProjectRow>"
+      }
+     }
+    },
+    "listByOwner": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<ProjectRow>"
+      }
+     }
+    },
+    "delete": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    }
+   },
+   "slots": {}
+  },
+  "@prismshadow/penguin-library-session#SessionIndex": {
+   "name": "SessionIndex",
+   "methods": {
+    "insert": {
+     "params": [
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-session#SessionRow"
+       }
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "insertOrIgnore": {
+     "params": [
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-session#SessionRow"
+       }
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "insertFork": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-session#SessionRow"
+       }
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "@prismshadow/penguin-library-session#SessionRow"
+      }
+     }
+    },
+    "markOrgClient": {
+     "params": [
+      {
+       "data": {
+        "$ref": "typescript#ReadonlyArray<string>"
+       }
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "markHasTrace": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "markDriven": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "touchLastActive": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "findById": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": [
+       "null",
+       "|",
+       {
+        "$ref": "@prismshadow/penguin-library-session#SessionRow"
+       }
+      ]
+     }
+    },
+    "listByAgent": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<SessionRow>"
+      }
+     }
+    },
+    "listByProject": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<SessionRow>"
+      }
+     }
+    },
+    "findBySuffix": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "data": {
+       "$ref": "typescript#Array<SessionRow>"
+      }
+     }
+    },
+    "updateApprovalMode": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-library-session#ApprovalMode"
+       }
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "updateSandbox": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": {
+        "$ref": "@prismshadow/penguin-core#SandboxSettings"
+       }
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "updateThinkingLevel": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": {
+        "$ref": "@prismshadow/amsp#ThinkingLevelName"
+       }
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "updateTitle": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "updateTitleIfNull": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "updateModel": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "setListing": {
+     "params": [
+      {
+       "data": {
+        "$ref": "typescript#ReadonlyArray<string>"
+       }
+      },
+      {
+       "data": "'archived'|'kept'"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "replaceId": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "deleteByAgent": {
+     "params": [
+      {
+       "data": "string"
+      },
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "deleteByProject": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    },
+    "deleteById": {
+     "params": [
+      {
+       "data": "string"
+      }
+     ],
+     "returns": {
+      "void": true
+     }
+    }
+   },
+   "slots": {}
+  }
+ },
+ "types": {
+  "@prismshadow/amsp#AbortPayload": {
+   "type": "'abort'",
+   "reason?": "string|null",
+   "error_code?": {
+    "$ref": "@prismshadow/amsp#ErrorCode"
+   },
+   "error_message?": "string"
+  },
+  "@prismshadow/amsp#AmspPayload": [
+   [
+    [
+     [
+      [
+       [
+        [
+         [
+          [
+           [
+            [
+             [
+              [
+               [
+                [
+                 [
+                  [
+                   [
+                    [
+                     [
+                      [
+                       [
+                        [
+                         [
+                          [
+                           [
+                            {
+                             "$ref": "@prismshadow/amsp#ToolCallPayload"
+                            },
+                            "|",
+                            {
+                             "$ref": "@prismshadow/amsp#SessionMetaPayload"
+                            }
+                           ],
+                           "|",
+                           {
+                            "$ref": "@prismshadow/amsp#TextPayload"
+                           }
+                          ],
+                          "|",
+                          {
+                           "$ref": "@prismshadow/amsp#ImageUrlPayload"
+                          }
+                         ],
+                         "|",
+                         {
+                          "$ref": "@prismshadow/amsp#InlineDataPayload"
+                         }
+                        ],
+                        "|",
+                        {
+                         "$ref": "@prismshadow/amsp#ThinkingPayload"
+                        }
+                       ],
+                       "|",
+                       {
+                        "$ref": "@prismshadow/amsp#InlineThinkingPayload"
+                       }
+                      ],
+                      "|",
+                      {
+                       "$ref": "@prismshadow/amsp#ToolCallOutputPayload"
+                      }
+                     ],
+                     "|",
+                     {
+                      "$ref": "@prismshadow/amsp#PartialTextPayload"
+                     }
+                    ],
+                    "|",
+                    {
+                     "$ref": "@prismshadow/amsp#PartialThinkingPayload"
+                    }
+                   ],
+                   "|",
+                   {
+                    "$ref": "@prismshadow/amsp#PartialToolCallPayload"
+                   }
+                  ],
+                  "|",
+                  {
+                   "$ref": "@prismshadow/amsp#PartialToolCallOutputPayload"
+                  }
+                 ],
+                 "|",
+                 {
+                  "$ref": "@prismshadow/amsp#ApprovalDecisionPayload"
+                 }
+                ],
+                "|",
+                {
+                 "$ref": "@prismshadow/amsp#AbortPayload"
+                }
+               ],
+               "|",
+               {
+                "$ref": "@prismshadow/amsp#TaskBeginPayload"
+               }
+              ],
+              "|",
+              {
+               "$ref": "@prismshadow/amsp#TaskEndPayload"
+              }
+             ],
+             "|",
+             {
+              "$ref": "@prismshadow/amsp#SessionUpdatePayload"
+             }
+            ],
+            "|",
+            {
+             "$ref": "@prismshadow/amsp#RequestBeginPayload"
+            }
+           ],
+           "|",
+           {
+            "$ref": "@prismshadow/amsp#RequestEndPayload"
+           }
+          ],
+          "|",
+          {
+           "$ref": "@prismshadow/amsp#TokenUsagePayload"
+          }
+         ],
+         "|",
+         {
+          "$ref": "@prismshadow/amsp#CompactionBeginPayload"
+         }
+        ],
+        "|",
+        {
+         "$ref": "@prismshadow/amsp#CompactionEndPayload"
+        }
+       ],
+       "|",
+       {
+        "$ref": "@prismshadow/amsp#HookPayload"
+       }
+      ],
+      "|",
+      {
+       "$ref": "@prismshadow/amsp#SubagentPayload"
+      }
+     ],
+     "|",
+     {
+      "$ref": "@prismshadow/amsp#ToolListReadyPayload"
+     }
+    ],
+    "|",
+    {
+     "$ref": "@prismshadow/amsp#McpConnectBeginPayload"
+    }
+   ],
+   "|",
+   {
+    "$ref": "@prismshadow/amsp#McpConnectEndPayload"
+   }
+  ],
+  "@prismshadow/amsp#AmspRecord<AmspPayload>": {
+   "timestamp": "string",
+   "type": {
+    "$ref": "@prismshadow/amsp#AmspRecordType"
+   },
+   "payload": {
+    "$ref": "@prismshadow/amsp#AmspPayload"
+   },
+   "origin?": {
+    "$ref": "typescript#Array<string>"
+   }
+  },
+  "@prismshadow/amsp#AmspRecord<ToolCallPayload>": {
+   "timestamp": "string",
+   "type": {
+    "$ref": "@prismshadow/amsp#AmspRecordType"
+   },
+   "payload": {
+    "$ref": "@prismshadow/amsp#ToolCallPayload"
+   },
+   "origin?": {
+    "$ref": "typescript#Array<string>"
+   }
+  },
+  "@prismshadow/amsp#AmspRecordType": "'session_meta'|'model_msg'|'event_msg'",
+  "@prismshadow/amsp#ApprovalDecision": "'allow'|'deny'|'forbidden'",
+  "@prismshadow/amsp#ApprovalDecisionPayload": {
+   "type": "'approval_decision'",
+   "decision": {
+    "$ref": "@prismshadow/amsp#ApprovalDecision"
+   },
+   "tool_call_id": "string"
+  },
+  "@prismshadow/amsp#CompactionBeginPayload": {
+   "type": "'compaction_begin'",
+   "reason": {
+    "$ref": "@prismshadow/amsp#CompactionReason"
+   },
+   "mode": {
+    "$ref": "@prismshadow/amsp#CompactionMode"
+   },
+   "context": "number",
+   "turns": "number"
+  },
+  "@prismshadow/amsp#CompactionEndPayload": {
+   "type": "'compaction_end'",
+   "reason": {
+    "$ref": "@prismshadow/amsp#CompactionReason"
+   },
+   "mode": {
+    "$ref": "@prismshadow/amsp#CompactionMode"
+   },
+   "status": {
+    "$ref": "@prismshadow/amsp#StopReason"
+   },
+   "handoff?": {
+    "$ref": "@prismshadow/amsp#CompactionHandoff"
+   },
+   "attempt?": "number",
+   "retry_in_ms?": "number",
+   "error_code?": {
+    "$ref": "@prismshadow/amsp#ErrorCode"
+   },
+   "error_message?": "string"
+  },
+  "@prismshadow/amsp#CompactionHandoff": {
+   "text": "string",
+   "trace_path?": "string"
+  },
+  "@prismshadow/amsp#CompactionMode": "'summarize'|'discard'",
+  "@prismshadow/amsp#CompactionReason": "'context'|'turns'|'manual'",
+  "@prismshadow/amsp#ErrorCode": "'user_abort'|'backoff_interrupted'|'compaction_interrupted'|'server_shutdown'|'max_turns'|'timeout'|'network'|'rate_limited'|'malformed'|'output_truncated'|'auth'|'rejected'|'denied'|'image_rejected'|'unsupported'|'invalid_input'|'connect_failed'|'mcp_needs_setup'|'mcp_sign_in_required'",
+  "@prismshadow/amsp#Fidelity": {
+   "[string]": "unknown"
+  },
+  "@prismshadow/amsp#HookDecision": "'stop'|'allow'|'deny'|'continue'",
+  "@prismshadow/amsp#HookPayload": {
+   "type": "'hook'",
+   "hook": "'stop'|'pre_tool_use'|'user_prompt'",
+   "name": "string",
+   "decision?": {
+    "$ref": "@prismshadow/amsp#HookDecision"
+   },
+   "reason?": "string",
+   "output?": {
+    "$ref": "typescript#Record<string,string | number | boolean>"
+   }
+  },
+  "@prismshadow/amsp#ImageUrlPayload": {
+   "type": "'image_url'",
+   "role": "'user'",
+   "image_url": "string"
+  },
+  "@prismshadow/amsp#InlineDataPayload": {
+   "type": "'inline_data'",
+   "role": {
+    "$ref": "@prismshadow/amsp#Role"
+   },
+   "data": "string",
+   "mime_type": "string",
+   "fidelity?": {
+    "$ref": "@prismshadow/amsp#Fidelity"
+   }
+  },
+  "@prismshadow/amsp#InlineThinkingPayload": {
+   "type": "'inline_thinking'",
+   "role": "'assistant'",
+   "data": "string",
+   "mime_type": "string",
+   "fidelity?": {
+    "$ref": "@prismshadow/amsp#Fidelity"
+   }
+  },
+  "@prismshadow/amsp#McpConnectBeginPayload": {
+   "type": "'mcp_connect_begin'",
+   "servers": {
+    "$ref": "typescript#Array<string>"
+   }
+  },
+  "@prismshadow/amsp#McpConnectEndPayload": {
+   "type": "'mcp_connect_end'",
+   "status": {
+    "$ref": "@prismshadow/amsp#StopReason"
+   },
+   "results": {
+    "$ref": "typescript#Array<McpServerConnectResult>"
+   },
+   "error_code?": {
+    "$ref": "@prismshadow/amsp#ErrorCode"
+   },
+   "error_message?": "string"
+  },
+  "@prismshadow/amsp#McpServerConnectResult": {
+   "server": "string",
+   "transport": "'stdio'|'http'|'sse'",
+   "status": {
+    "$ref": "@prismshadow/amsp#StopReason"
+   },
+   "duration_ms": "number",
+   "tools?": "number",
+   "error_code?": {
+    "$ref": "@prismshadow/amsp#ErrorCode"
+   },
+   "error_message?": "string"
+  },
+  "@prismshadow/amsp#ModalityCounts": {
+   "text": "number",
+   "image": "number",
+   "video": "number",
+   "audio": "number",
+   "tool": "number"
+  },
+  "@prismshadow/amsp#PartialTextPayload": {
+   "type": "'partial_text'",
+   "role": "'assistant'",
+   "event_type": {
+    "$ref": "@prismshadow/amsp#StreamEventType"
+   },
+   "text": "string"
+  },
+  "@prismshadow/amsp#PartialThinkingPayload": {
+   "type": "'partial_thinking'",
+   "role": "'assistant'",
+   "event_type": {
+    "$ref": "@prismshadow/amsp#StreamEventType"
+   },
+   "thinking": "string"
+  },
+  "@prismshadow/amsp#PartialToolCallOutputPayload": {
+   "type": "'partial_tool_call_output'",
+   "role": "'user'",
+   "event_type": {
+    "$ref": "@prismshadow/amsp#StreamEventType"
+   },
+   "output": "string",
+   "images?": {
+    "$ref": "typescript#Array<string>"
+   },
+   "tool_call_id": "string"
+  },
+  "@prismshadow/amsp#PartialToolCallPayload": {
+   "type": "'partial_tool_call'",
+   "role": "'assistant'",
+   "event_type": {
+    "$ref": "@prismshadow/amsp#StreamEventType"
+   },
+   "name": "string",
+   "arguments": "string",
+   "tool_call_id": "string"
+  },
+  "@prismshadow/amsp#RequestBeginPayload": {
+   "type": "'request_begin'",
+   "thinking_level?": {
+    "$ref": "@prismshadow/amsp#ThinkingLevelName"
+   }
+  },
+  "@prismshadow/amsp#RequestEndPayload": {
+   "type": "'request_end'",
+   "status": {
+    "$ref": "@prismshadow/amsp#StopReason"
+   },
+   "attempt?": "number",
+   "retry_in_ms?": "number",
+   "error_code?": {
+    "$ref": "@prismshadow/amsp#ErrorCode"
+   },
+   "error_message?": "string"
+  },
+  "@prismshadow/amsp#Role": "'assistant'|'user'",
+  "@prismshadow/amsp#SessionMetaPayload": {
+   "session_id": "string",
+   "provider": "string",
+   "model_id": "string",
+   "model_context_window": "string|number",
+   "system_prompt": "string",
+   "agent_state": "string",
+   "workspace": "string",
+   "source": {
+    "$ref": "@prismshadow/amsp#SessionSource"
+   }
+  },
+  "@prismshadow/amsp#SessionSource": "'user'|'api'|'schedule'|'subagent'|'cli'|'company'|'workbench'|string",
+  "@prismshadow/amsp#SessionUpdatePayload": {
+   "type": "'session_update'",
+   "provider?": "string",
+   "model_id?": "string"
+  },
+  "@prismshadow/amsp#StopReason": "'completed'|'aborted'|'fatal'|'retryable'",
+  "@prismshadow/amsp#StreamEventType": "'start'|'delta'|'stop'",
+  "@prismshadow/amsp#SubagentPayload": {
+   "type": "'subagent'",
+   "session_id": "string"
+  },
+  "@prismshadow/amsp#TaskBeginPayload": {
+   "type": "'task_begin'"
+  },
+  "@prismshadow/amsp#TaskEndPayload": {
+   "type": "'task_end'"
+  },
+  "@prismshadow/amsp#TextPayload": {
+   "type": "'text'",
+   "role": {
+    "$ref": "@prismshadow/amsp#Role"
+   },
+   "text": "string",
+   "sender?": {
+    "$ref": "@prismshadow/amsp#TextSender"
+   },
+   "fidelity?": {
+    "$ref": "@prismshadow/amsp#Fidelity"
+   }
+  },
+  "@prismshadow/amsp#TextSender": "'user'|'parent_agent'|'harness'|'server'",
+  "@prismshadow/amsp#ThinkingLevelName": "'none'|'low'|'medium'|'high'|'xhigh'|'max'",
+  "@prismshadow/amsp#ThinkingPayload": {
+   "type": "'thinking'",
+   "role": "'assistant'",
+   "started_at?": "string",
+   "thinking": "string",
+   "fidelity?": {
+    "$ref": "@prismshadow/amsp#Fidelity"
+   }
+  },
+  "@prismshadow/amsp#TokenCounts": {
+   "cache_read": "number",
+   "cache_write": "number",
+   "output": "number",
+   "total": "number",
+   "modalities?": {
+    "$ref": "@prismshadow/amsp#TokenModalities"
+   }
+  },
+  "@prismshadow/amsp#TokenModalities": {
+   "cache_read": {
+    "$ref": "@prismshadow/amsp#ModalityCounts"
+   },
+   "cache_write": {
+    "$ref": "@prismshadow/amsp#ModalityCounts"
+   },
+   "output": {
+    "$ref": "@prismshadow/amsp#ModalityCounts"
+   }
+  },
+  "@prismshadow/amsp#TokenUsagePayload": {
+   "type": "'token_usage'",
+   "session": {
+    "$ref": "@prismshadow/amsp#TokenCounts"
+   },
+   "request": {
+    "$ref": "@prismshadow/amsp#TokenCounts"
+   }
+  },
+  "@prismshadow/amsp#ToolCallOutputPayload": {
+   "type": "'tool_call_output'",
+   "role": "'user'",
+   "output": "string",
+   "images?": {
+    "$ref": "typescript#Array<string>"
+   },
+   "tool_call_id": "string",
+   "status": {
+    "$ref": "@prismshadow/amsp#ToolStatus"
+   }
+  },
+  "@prismshadow/amsp#ToolCallPayload": {
+   "type": "'tool_call'",
+   "role": "'assistant'",
+   "started_at?": "string",
+   "name": "string",
+   "arguments": "string",
+   "tool_call_id": "string",
+   "fidelity?": {
+    "$ref": "@prismshadow/amsp#Fidelity"
+   }
+  },
+  "@prismshadow/amsp#ToolDefinition": {
+   "name": "string",
+   "description": "string",
+   "parameters?": {
+    "$ref": "typescript#Record<string,unknown>"
+   }
+  },
+  "@prismshadow/amsp#ToolListReadyPayload": {
+   "type": "'tool_list_ready'",
+   "tools": {
+    "$ref": "typescript#Array<ToolDefinition>"
+   }
+  },
+  "@prismshadow/amsp#ToolStatus": "'completed'|'aborted'|'fatal'",
+  "@prismshadow/penguin-core#ApprovalReason": {
+   "kind": "'policy'",
+   "rule": "string"
+  },
+  "@prismshadow/penguin-core#BackgroundCommandInfo": {
+   "processId": "string",
+   "pid": "null|number",
+   "cmd": "string",
+   "cwd": "string",
+   "startedAt": "number",
+   "running": "boolean",
+   "serviceUrl?": "string"
+  },
+  "@prismshadow/penguin-core#BackgroundSubagentInfo": {
+   "sessionId": "string",
+   "subagentId": "null|string",
+   "running": "boolean"
+  },
+  "@prismshadow/penguin-core#SandboxMode": "'read-only'|'workspace-write'|'danger-full-access'",
+  "@prismshadow/penguin-core#SandboxNetwork": "'none'|'local'",
+  "@prismshadow/penguin-core#SandboxSettings": {
+   "mode": {
+    "$ref": "@prismshadow/penguin-core#SandboxMode"
+   },
+   "network?": {
+    "$ref": "@prismshadow/penguin-core#SandboxNetwork"
+   },
+   "maskPaths?": {
+    "$ref": "typescript#Array<string>"
+   },
+   "writableTemp?": "boolean"
+  },
+  "@prismshadow/penguin-core#SubagentMessageOutcome": "'steered'|'started'|'resumed'|'busy'|'gone'",
+  "@prismshadow/penguin-core#ToolCallListing": {
+   "toolCallId": "string",
+   "name": "string",
+   "startedAtMs": "number",
+   "detail?": "string",
+   "description?": "string",
+   "pid?": "number|null",
+   "subagentSessionId?": "string"
+  },
+  "@prismshadow/penguin-library-http#ChannelEvent": {
+   "id": "string",
+   "event?": "string",
+   "data": "string"
+  },
+  "@prismshadow/penguin-library-platform#QuiescenceEvent": "'ping'|'end'",
+  "@prismshadow/penguin-library-project#AccessibleProjectRow": {
+   "role": {
+    "$ref": "@prismshadow/penguin-library-project#ProjectRole"
+   },
+   "projectId": "string",
+   "ownerUserId": "string",
+   "createdAt": "string"
+  },
+  "@prismshadow/penguin-library-project#AgentRow": {
+   "projectId": "string",
+   "agentId": "string",
+   "createdAt": "string"
+  },
+  "@prismshadow/penguin-library-project#ProjectRole": "'owner'|'member'",
+  "@prismshadow/penguin-library-project#ProjectRow": {
+   "projectId": "string",
+   "ownerUserId": "string",
+   "createdAt": "string"
+  },
+  "@prismshadow/penguin-library-session#ActivityCursor": {
+   "lastActiveAt": "string",
+   "sessionId": "string"
+  },
+  "@prismshadow/penguin-library-session#ApprovalMode": "'allow-all'|'deny-all'|'read-only'|'always-ask'",
+  "@prismshadow/penguin-library-session#ArchivedRow": {
+   "row": {
+    "$ref": "@prismshadow/penguin-library-session#SessionRow"
+   },
+   "source?": {
+    "$ref": "@prismshadow/amsp#SessionSource"
+   },
+   "hasTrace": "boolean"
+  },
+  "@prismshadow/penguin-library-session#ListingView": {
+   "adoptedAt?": "string"
+  },
+  "@prismshadow/penguin-library-session#LiveRun": {
+   "records": {
+    "$ref": "typescript#Array<AmspRecord<AmspPayload>>"
+   },
+   "omitted": "number",
+   "starts": {
+    "$ref": "typescript#Array<RunStart>"
+   }
+  },
+  "@prismshadow/penguin-library-session#ModelRefDto": {
+   "provider": "string",
+   "modelId": "string"
+  },
+  "@prismshadow/penguin-library-session#PendingApproval": {
+   "toolCall": {
+    "$ref": "@prismshadow/amsp#AmspRecord<ToolCallPayload>"
+   },
+   "origin?": {
+    "$ref": "typescript#Array<string>"
+   },
+   "reason?": {
+    "$ref": "@prismshadow/penguin-core#ApprovalReason"
+   }
+  },
+  "@prismshadow/penguin-library-session#PendingFollowUpInfo": {
+   "id": "string",
+   "text": "string",
+   "images": "number",
+   "audio?": "number",
+   "files": "number",
+   "interrupt?": "true"
+  },
+  "@prismshadow/penguin-library-session#PendingSteeringInfo": {
+   "id": "string",
+   "text": "string",
+   "images": "number",
+   "audio?": "number",
+   "files": "number"
+  },
+  "@prismshadow/penguin-library-session#RecallStore": {
+   "text": "string",
+   "images": {
+    "$ref": "typescript#Array<string>"
+   },
+   "audio?": {
+    "$ref": "typescript#Array<string>"
+   },
+   "files": {
+    "$ref": "typescript#Array<RecallableFile>"
+   }
+  },
+  "@prismshadow/penguin-library-session#RecallableFile": {
+   "fileName": "string",
+   "path": "string",
+   "mime": "string"
+  },
+  "@prismshadow/penguin-library-session#RunStart": {
+   "id": "string",
+   "timestamp": "string",
+   "digest": "string"
+  },
+  "@prismshadow/penguin-library-session#SessionBackgroundTasks": {
+   "processes": "number",
+   "subagents": "number"
+  },
+  "@prismshadow/penguin-library-session#SessionCategory": "'archived'|'active'",
+  "@prismshadow/penguin-library-session#SessionCategoryCounts": {
+   "archived": "number",
+   "active": "number"
+  },
+  "@prismshadow/penguin-library-session#SessionInfo": {
+   "sessionId": "string",
+   "projectId": "string",
+   "agentId": "string",
+   "provider": "string",
+   "pendingModel?": {
+    "$ref": "@prismshadow/penguin-library-session#ModelRefDto"
+   },
+   "modelSwitchFailure?": [
+    {
+     "$ref": "@prismshadow/penguin-library-session#ModelRefDto"
+    },
+    "&",
+    {
+     "id": "string"
+    }
+   ],
+   "modelId": "string",
+   "workspace": "string",
+   "approvalMode": {
+    "$ref": "@prismshadow/penguin-library-session#ApprovalMode"
+   },
+   "sandbox": {
+    "$ref": "@prismshadow/penguin-library-session#SessionSandbox"
+   },
+   "thinkingLevel?": {
+    "$ref": "@prismshadow/amsp#ThinkingLevelName"
+   },
+   "title?": "string",
+   "source?": {
+    "$ref": "@prismshadow/amsp#SessionSource"
+   },
+   "createdAt": "string",
+   "lastActiveAt": "string",
+   "status": {
+    "$ref": "@prismshadow/penguin-library-session#SessionStatus"
+   },
+   "pendingApprovalCount": "number",
+   "pendingFollowUpCount": "number",
+   "hasTrace": "boolean",
+   "archived": "boolean",
+   "tracePath?": "string",
+   "orgId?": "string",
+   "client?": "'api'|'cli'|'workbench'|'web'|'org'",
+   "backgroundTasks?": {
+    "$ref": "@prismshadow/penguin-library-session#SessionBackgroundTasks"
+   }
+  },
+  "@prismshadow/penguin-library-session#SessionListOrder": "'created'|'activity'",
+  "@prismshadow/penguin-library-session#SessionListPaging": [
+   {
+    "offset": "number",
+    "limit": "number"
+   },
+   "|",
+   {
+    "before": {
+     "$ref": "@prismshadow/penguin-library-session#ActivityCursor"
+    },
+    "limit": "number"
+   }
+  ],
+  "@prismshadow/penguin-library-session#SessionRow": {
+   "sessionId": "string",
+   "projectId": "string",
+   "agentId": "string",
+   "provider": "string",
+   "modelId": "string",
+   "workspace": "string",
+   "approvalMode": {
+    "$ref": "@prismshadow/penguin-library-session#ApprovalMode"
+   },
+   "thinkingLevel?": [
+    {
+     "$ref": "@prismshadow/amsp#ThinkingLevelName"
+    },
+    "|",
+    "null"
+   ],
+   "title": "null|string",
+   "archivedAt?": "string|null",
+   "keptAt?": "string|null",
+   "client?": "'api'|'cli'|'workbench'|'web'|'org'|null",
+   "hasTrace?": "boolean",
+   "lastActiveAt": "string",
+   "createdAt": "string",
+   "sandbox?": [
+    {
+     "$ref": "@prismshadow/penguin-core#SandboxSettings"
+    },
+    "|",
+    "null"
+   ]
+  },
+  "@prismshadow/penguin-library-session#SessionSandbox": {
+   "mode": {
+    "$ref": "@prismshadow/penguin-library-session#SessionSandboxMode"
+   },
+   "network": {
+    "$ref": "@prismshadow/penguin-library-session#SessionSandboxNetwork"
+   },
+   "confinementSupported?": "boolean",
+   "noNetworkSupported?": "boolean",
+   "localNetworkSupported?": "boolean",
+   "maskPathsSupported?": "boolean",
+   "masksPaths?": "boolean",
+   "backendsInUse?": {
+    "$ref": "typescript#Array<string>"
+   },
+   "unavailableBackends?": {
+    "$ref": "typescript#Array<UnavailableSandboxBackend>"
+   },
+   "presets?": {
+    "$ref": "typescript#Array<SessionSandboxPreset>"
+   },
+   "advanced?": "boolean",
+   "defaultApprovalMode?": {
+    "$ref": "@prismshadow/penguin-library-session#ApprovalMode"
+   },
+   "switchOn?": "boolean"
+  },
+  "@prismshadow/penguin-library-session#SessionSandboxMode": "'read-only'|'workspace-write'|'danger-full-access'",
+  "@prismshadow/penguin-library-session#SessionSandboxNetwork": "'none'|'local'|'open'",
+  "@prismshadow/penguin-library-session#SessionSandboxPreset": {
+   "id": "string",
+   "name": "string",
+   "nameZh?": "string",
+   "enabled": "boolean",
+   "mode": {
+    "$ref": "@prismshadow/penguin-library-session#SessionSandboxMode"
+   },
+   "network": {
+    "$ref": "@prismshadow/penguin-library-session#SessionSandboxNetwork"
+   },
+   "approvalMode": {
+    "$ref": "@prismshadow/penguin-library-session#ApprovalMode"
+   },
+   "aboveCeiling?": "true"
+  },
+  "@prismshadow/penguin-library-session#SessionStatus": "'idle'|'running'|'compacting'",
+  "@prismshadow/penguin-library-session#UnavailableSandboxBackend": {
+   "name": "string",
+   "reason": "string"
+  },
+  "typescript#Array<AccessibleProjectRow>": [
+   {
+    "$ref": "@prismshadow/penguin-library-project#AccessibleProjectRow"
+   },
+   "[]"
+  ],
+  "typescript#Array<AgentRow>": [
+   {
+    "$ref": "@prismshadow/penguin-library-project#AgentRow"
+   },
+   "[]"
+  ],
+  "typescript#Array<AmspRecord<AmspPayload>>": [
+   {
+    "$ref": "@prismshadow/amsp#AmspRecord<AmspPayload>"
+   },
+   "[]"
+  ],
+  "typescript#Array<ArchivedRow>": [
+   {
+    "$ref": "@prismshadow/penguin-library-session#ArchivedRow"
+   },
+   "[]"
+  ],
+  "typescript#Array<BackgroundCommandInfo>": [
+   {
+    "$ref": "@prismshadow/penguin-core#BackgroundCommandInfo"
+   },
+   "[]"
+  ],
+  "typescript#Array<BackgroundSubagentInfo>": [
+   {
+    "$ref": "@prismshadow/penguin-core#BackgroundSubagentInfo"
+   },
+   "[]"
+  ],
+  "typescript#Array<ChannelEvent>": [
+   {
+    "$ref": "@prismshadow/penguin-library-http#ChannelEvent"
+   },
+   "[]"
+  ],
+  "typescript#Array<McpServerConnectResult>": [
+   {
+    "$ref": "@prismshadow/amsp#McpServerConnectResult"
+   },
+   "[]"
+  ],
+  "typescript#Array<PendingApproval>": [
+   {
+    "$ref": "@prismshadow/penguin-library-session#PendingApproval"
+   },
+   "[]"
+  ],
+  "typescript#Array<PendingFollowUpInfo>": [
+   {
+    "$ref": "@prismshadow/penguin-library-session#PendingFollowUpInfo"
+   },
+   "[]"
+  ],
+  "typescript#Array<PendingSteeringInfo>": [
+   {
+    "$ref": "@prismshadow/penguin-library-session#PendingSteeringInfo"
+   },
+   "[]"
+  ],
+  "typescript#Array<ProjectRow>": [
+   {
+    "$ref": "@prismshadow/penguin-library-project#ProjectRow"
+   },
+   "[]"
+  ],
+  "typescript#Array<RecallableFile>": [
+   {
+    "$ref": "@prismshadow/penguin-library-session#RecallableFile"
+   },
+   "[]"
+  ],
+  "typescript#Array<RunStart>": [
+   {
+    "$ref": "@prismshadow/penguin-library-session#RunStart"
+   },
+   "[]"
+  ],
+  "typescript#Array<SessionInfo>": [
+   {
+    "$ref": "@prismshadow/penguin-library-session#SessionInfo"
+   },
+   "[]"
+  ],
+  "typescript#Array<SessionRow>": [
+   {
+    "$ref": "@prismshadow/penguin-library-session#SessionRow"
+   },
+   "[]"
+  ],
+  "typescript#Array<SessionSandboxPreset>": [
+   {
+    "$ref": "@prismshadow/penguin-library-session#SessionSandboxPreset"
+   },
+   "[]"
+  ],
+  "typescript#Array<ToolCallListing>": [
+   {
+    "$ref": "@prismshadow/penguin-core#ToolCallListing"
+   },
+   "[]"
+  ],
+  "typescript#Array<ToolDefinition>": [
+   {
+    "$ref": "@prismshadow/amsp#ToolDefinition"
+   },
+   "[]"
+  ],
+  "typescript#Array<UnavailableSandboxBackend>": [
+   {
+    "$ref": "@prismshadow/penguin-library-session#UnavailableSandboxBackend"
+   },
+   "[]"
+  ],
+  "typescript#Array<number>": "number[]",
+  "typescript#Array<string>": "string[]",
+  "typescript#Partial<SessionSandbox>": {
+   "mode?": {
+    "$ref": "@prismshadow/penguin-library-session#SessionSandboxMode"
+   },
+   "network?": {
+    "$ref": "@prismshadow/penguin-library-session#SessionSandboxNetwork"
+   },
+   "confinementSupported?": "boolean",
+   "noNetworkSupported?": "boolean",
+   "localNetworkSupported?": "boolean",
+   "maskPathsSupported?": "boolean",
+   "masksPaths?": "boolean",
+   "backendsInUse?": {
+    "$ref": "typescript#Array<string>"
+   },
+   "unavailableBackends?": {
+    "$ref": "typescript#Array<UnavailableSandboxBackend>"
+   },
+   "presets?": {
+    "$ref": "typescript#Array<SessionSandboxPreset>"
+   },
+   "advanced?": "boolean",
+   "defaultApprovalMode?": {
+    "$ref": "@prismshadow/penguin-library-session#ApprovalMode"
+   },
+   "switchOn?": "boolean"
+  },
+  "typescript#ReadonlyArray<string>": "string[]",
+  "typescript#Record<string,SessionCategoryCounts>": {
+   "[string]": {
+    "$ref": "@prismshadow/penguin-library-session#SessionCategoryCounts"
+   }
+  },
+  "typescript#Record<string,string | number | boolean>": {
+   "[string]": "string|number|boolean"
+  },
+  "typescript#Record<string,string>": {
+   "[string]": "string"
+  },
+  "typescript#Record<string,unknown>": {
+   "[string]": "unknown"
+  }
+ },
+ "modules": {
+  "WorldPlugin": {
+   "name": "WorldPlugin",
+   "kind": "component",
+   "requires": {},
+   "provides": {
+    "WorldPlugin": "@penguinharness/world#WorldPlugin"
+   },
+   "contributes": {
+    "PluginLibraryModule.cards": [
+     {
+      "id": "world.card",
+      "title": "World",
+      "titleZh": "World 跨平台智能体接入",
+      "descriptionZh": "将 Penguin 智能体安全接入 Discord、Telegram、GitHub、QQ、飞书与微信，提供独立 SQLite 持久化、双向过滤脚本、本地可视化审批队列、18 个可控 Agent 工具以及 3 级群友安全沙箱。",
+      "shortDescription": "Connect Penguin agents across Discord, Telegram, GitHub, QQ, Feishu, and WeChat.",
+      "shortDescriptionZh": "跨平台连接 Discord、Telegram、GitHub、QQ、飞书与微信智能体协作。",
+      "category": "office-productivity",
+      "icon": "icon.svg",
+      "preinstall": true,
+      "quickStart": {
+       "prompt": "Check my World multi-platform bot status and help me connect a Discord, Telegram, GitHub, or IM bot safely.",
+       "promptZh": "帮我查看当前 World 跨平台机器人状态，并引导我安全接入一个 Discord / Telegram / GitHub / IM 机器人。",
+       "skills": [
+        "world-collaboration"
+       ]
+      }
+     }
+    ],
+    "PluginLibraryModule.skills": [
+     {
+      "id": "world.skill.collaboration",
+      "name": "world-collaboration",
+      "path": "skills/world-collaboration"
+     }
+    ]
+   },
+   "children": []
+  },
+  "WorldPluginModule": {
+   "name": "WorldPluginModule",
+   "kind": "module",
+   "requires": {
+    "paths": {
+     "iface": "@prismshadow/penguin-library-http#Paths"
+    },
+    "log": {
+     "iface": "@prismshadow/penguin-library-http#Log"
+    },
+    "channels": {
+     "iface": "@prismshadow/penguin-library-http#Channels"
+    },
+    "runner": {
+     "iface": "@prismshadow/penguin-library-platform#Sessions"
+    },
+    "sessionsRepo": {
+     "iface": "@prismshadow/penguin-library-session#SessionIndex"
+    },
+    "sessionService": {
+     "iface": "@prismshadow/penguin-library-platform#SessionServiceIface"
+    },
+    "projects": {
+     "iface": "@prismshadow/penguin-library-project#Projects"
+    },
+    "agents": {
+     "iface": "@prismshadow/penguin-library-project#AgentIndex"
+    },
+    "projectConfig": {
+     "iface": "@penguinharness/world#WorldProjectDefaultModel"
+    }
+   },
+   "provides": {},
+   "contributes": {
+    "HttpModule.routes": [
+     {
+      "id": "WorldPluginModule.webhooks",
+      "prefix": "/api/world/webhooks",
+      "auth": "none",
+      "order": 282
+     },
+     {
+      "id": "WorldPluginModule.routes",
+      "prefix": "/api/world",
+      "auth": "user",
+      "order": 283
+     }
+    ]
+   },
+   "children": []
+  }
+ },
+ "plugin": {
+  "modules": [
+   "WorldPlugin",
+   "WorldPluginModule"
+  ],
+  "replaces": []
+ }
+}

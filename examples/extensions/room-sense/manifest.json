@@ -1,0 +1,62 @@
+{
+  "name": "room-sense",
+  "title": "AI 读空气",
+  "version": "1.0.0",
+  "description": "低打扰群聊氛围感知：确定性 0-Token 门控（静默时段/冷却/静音/触发信号）+ 隔离 Agent 三态决策（静默/贴表情/简短插嘴）。",
+  "entry": "index.mjs",
+  "packageKind": "directory",
+  "commands": [
+    {
+      "name": "读空气",
+      "aliases": ["sense"],
+      "usage": "/读空气 status | mute <分钟> | resume",
+      "description": "查看读空气门控状态或临时静音",
+      "permission": "anyone"
+    }
+  ],
+  "configSchema": [
+    {
+      "key": "cooldownSeconds",
+      "label": "同群最小插嘴间隔（秒）",
+      "type": "number",
+      "description": "AI 文字插嘴后，在该冷却秒数内零 Token 保持安静",
+      "default": 180,
+      "min": 0,
+      "max": 3600
+    },
+    {
+      "key": "quietStartHour",
+      "label": "免打扰开始小时",
+      "type": "number",
+      "description": "夜间免打扰开始小时（0–23，例如 23 表示 23:00 开始）",
+      "default": 23,
+      "min": 0,
+      "max": 23
+    },
+    {
+      "key": "quietEndHour",
+      "label": "免打扰结束小时",
+      "type": "number",
+      "description": "夜间免打扰结束小时（0–23，例如 8 表示 08:00 结束；与开始相同时关闭免打扰）",
+      "default": 8,
+      "min": 0,
+      "max": 23
+    },
+    {
+      "key": "minBatchMessages",
+      "label": "非提问场景触发评估的累计消息数",
+      "type": "number",
+      "description": "没有明确提问信号时，至少累计多少条群聊消息才唤醒隔离 Agent 读空气一次",
+      "default": 4,
+      "min": 1,
+      "max": 30
+    },
+    {
+      "key": "allowReaction",
+      "label": "允许用贴表情替代文字插嘴",
+      "type": "boolean",
+      "description": "开启后，当只需轻量附和或鼓励时，优先贴一个表情而非发送文字打断讨论",
+      "default": true
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+ "hash": "80f7aded77576afaeb4db0c55b06b9ac33a46f4ec99b78cfcf4c3f07d208eaf4",
+ "ifaces": {
+  "@penguinharness/world#WorldCommand": {
+   "name": "WorldCommand",
+   "methods": {},
+   "slots": {}
+  }
+ },
+ "types": {},
+ "modules": {
+  "WorldCommand": {
+   "name": "WorldCommand",
+   "kind": "component",
+   "requires": {},
+   "provides": {
+    "WorldCommand": "@penguinharness/world#WorldCommand"
+   },
+   "contributes": {
+    "ShippedCommandsModule.commands": [
+     {
+      "id": "world.cli",
+      "key": "world",
+      "summary": {
+       "en": "Manage World IM/GitHub bots, bindings, filters, history, and actions",
+       "zh": "管理 World 多平台机器人、绑定规则、双向过滤脚本、历史记录与平台动作"
+      }
+     }
+    ]
+   },
+   "children": []
+  }
+ },
+ "plugin": {
+  "modules": [
+   "WorldCommand"
+  ],
+  "replaces": []
+ }
+}

@@ -1,0 +1,154 @@
+/**
+ * QQ Bot authentic inbound frame normalizer.
+ */
+import { randomUUID } from "node:crypto";
+import type { WorldChatKind, WorldQuotedMessage } from "../../shared/vocabulary.js";
+import {
+  asNonEmptyString,
+  firstString,
+  firstTrimmedId,
+  isRecord,
+  normalizeAttachments,
+  normalizeMessageParts,
+  normalizeQuotedMessage,
+  stripLeadingMention,
+  type KnownBotSelfIdentity,
+  type NormalizedFrame,
+  type WorldIngestRequest,
+} from "./shared.js";
+
+function parseQqMessageSceneExt(d: Record<string, unknown>): {
+  msgIdx?: string;
+  refMsgIdx?: string;
+} {
+  const scene = isRecord(d.message_scene) ? d.message_scene : null;
+  const ext = scene && Array.isArray(scene.ext) ? scene.ext : [];
+  let msgIdx: string | undefined;
+  let refMsgIdx: string | undefined;
+  for (const entry of ext) {
+    if (typeof entry !== "string") continue;
+    const eq = entry.indexOf("=");
+    if (eq <= 0) continue;
+    const key = entry.slice(0, eq).trim();
+    const val = entry.slice(eq + 1).trim();
+    if (!val) continue;
+    if (key === "msg_idx" && !msgIdx) msgIdx = val;
+    if (key === "ref_msg_idx" && !refMsgIdx) refMsgIdx = val;
+  }
+  msgIdx = msgIdx ?? asNonEmptyString(scene?.msg_idx) ?? asNonEmptyString(d.msg_idx);
+  refMsgIdx = refMsgIdx ?? asNonEmptyString(scene?.ref_msg_idx);
+  return {
+    ...(msgIdx ? { msgIdx } : {}),
+    ...(refMsgIdx ? { refMsgIdx } : {}),
+  };
+}
+
+function extractQqQuotedMessage(
+  req: WorldIngestRequest,
+  frame: Record<string, unknown>,
+  d: Record<string, unknown>,
+  refMsgIdx?: string,
+): WorldQuotedMessage | undefined {
+  const explicit = normalizeQuotedMessage(req.quotedMessage ?? frame.quotedMessage);
+  if (explicit) return explicit;
+
+  const msgRef = isRecord(d.message_reference) ? d.message_reference : null;
+  const refMsg = isRecord(d.referenced_message) ? d.referenced_message : null;
+  const resolvedRefMsgIdx = refMsgIdx ?? parseQqMessageSceneExt(d).refMsgIdx;
+
+  const refId =
+    firstTrimmedId(msgRef?.message_id, msgRef?.id, refMsg?.id) ?? resolvedRefMsgIdx;
+  const refAuthor = refMsg && isRecord(refMsg.author) ? refMsg.author : null;
+  const senderName = refAuthor
+    ? firstString(refAuthor.username, refAuthor.nick, refAuthor.nickname, refAuthor.global_name)
+    : undefined;
+  const rawRefText = typeof refMsg?.content === "string" ? refMsg.content.trim() : "";
+  const refAttNames = Array.isArray(refMsg?.attachments)
+    ? refMsg.attachments
+        .filter(isRecord)
+        .map((att) => firstString(att.filename, att.name))
+        .filter((name): name is string => Boolean(name))
+    : [];
+
+  return normalizeQuotedMessage({
+    id: refId,
+    msgIdx: resolvedRefMsgIdx,
+    senderName,
+    text: rawRefText,
+    ...(refAttNames.length > 0 ? { attachments: refAttNames } : {}),
+  });
+}
+
+/** Normalizes QQ C2C and Group gateway frames into canonical `NormalizedFrame` records. */
+export function normalizeQqFrame(
+  req: WorldIngestRequest,
+  nowMs: number,
+  knownBotSelf?: KnownBotSelfIdentity,
+): NormalizedFrame {
+  const { frame } = req;
+  const fallbackBotId = req.botId?.trim() || "default";
+  const t = asNonEmptyString(frame.t) ?? "GROUP_AT_MESSAGE_CREATE";
+  const d = isRecord(frame.d) ? frame.d : frame;
+  const author = isRecord(d.author) ? d.author : {};
+  const isPrivate = t === "C2C_MESSAGE_CREATE";
+  const chatKind: WorldChatKind = isPrivate ? "private" : "group";
+  const senderId =
+    asNonEmptyString(author.member_openid) ??
+    asNonEmptyString(author.user_openid) ??
+    asNonEmptyString(author.id) ??
+    "qq_user";
+  const chatId = isPrivate
+    ? (asNonEmptyString(author.user_openid) ?? senderId)
+    : (asNonEmptyString(d.group_openid) ?? asNonEmptyString(d.group_id) ?? "qq_group");
+  const eventId = asNonEmptyString(d.id) ?? `qq_${nowMs}_${randomUUID().slice(0, 8)}`;
+  const rawContent = typeof d.content === "string" ? d.content : "";
+  const qqMentions = Array.isArray(d.mentions) ? d.mentions : [];
+  const selfMentionObj = qqMentions.find(
+    (m) =>
+      isRecord(m) &&
+      (m.is_you === true ||
+        (knownBotSelf?.selfId && String(m.id ?? "").trim() === knownBotSelf.selfId)),
+  ) as Record<string, unknown> | undefined;
+  const mentioned =
+    t === "GROUP_AT_MESSAGE_CREATE"
+      ? true
+      : t === "GROUP_MESSAGE_CREATE"
+        ? d.mentioned === true || Boolean(selfMentionObj)
+        : false;
+  let cleanText = rawContent.trim();
+  if (mentioned) {
+    if (selfMentionObj && typeof selfMentionObj.id === "string" && selfMentionObj.id.trim() !== "") {
+      const escapedId = selfMentionObj.id.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      cleanText = stripLeadingMention(cleanText, new RegExp(`^<@!?${escapedId}>\\s*`));
+    }
+    cleanText = stripLeadingMention(cleanText, /^<@!?[^>]+>\s*/);
+  }
+  const att = normalizeAttachments(d.attachments);
+  const parts = normalizeMessageParts(d.parts ?? frame.parts);
+  const { msgIdx, refMsgIdx } = parseQqMessageSceneExt(d);
+  const quotedMessage = extractQqQuotedMessage(req, frame, d, refMsgIdx);
+  const metadata =
+    msgIdx || (req.metadata && Object.keys(req.metadata).length > 0)
+      ? { ...(req.metadata ?? {}), ...(msgIdx ? { msgIdx } : {}) }
+      : undefined;
+  return {
+    platform: "qq",
+    botId: fallbackBotId,
+    chatKind,
+    chatId,
+    chatLabel:
+      asNonEmptyString(d.group_name) ?? (isPrivate ? "QQ 私聊" : `QQ 群 ${chatId.slice(-6)}`),
+    eventId,
+    senderId,
+    senderLabel: asNonEmptyString(author.username ?? author.nick ?? author.nickname),
+    mentioned,
+    text: cleanText,
+    ...(quotedMessage ? { quotedMessage } : {}),
+    ...(metadata ? { metadata } : {}),
+    ...(parts ? { parts } : {}),
+    attachments: att.envelope,
+    historyAttachments: att.history,
+    timestampMs: nowMs,
+    rawFrame: frame,
+  };
+}
