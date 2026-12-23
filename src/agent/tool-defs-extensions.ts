@@ -22,6 +22,7 @@ import {
   installCuratedPack,
   listCuratedPacks,
 } from "../engine/extension-packs.js";
+import { collectNonAsciiCommandWarnings } from "../engine/extension-security.js";
 import { renderExtensionTemplate } from "../engine/extension-templates.js";
 import type {
   WorldExtensionMode,
@@ -389,6 +390,7 @@ async function* handleSaveOrScaffold(
   );
   const autoInput = buildAutoDryRunInput(saved.extension, args);
   const dryRun = autoInput ? await extMgr.dryRunExtension(saved.extension.name, autoInput) : undefined;
+  const warnings = collectNonAsciiCommandWarnings(saved.extension.manifest.commands).map((w) => w.message);
   return yield* emitJsonResult(
     execCtx,
     stripUndefined({
@@ -397,6 +399,7 @@ async function* handleSaveOrScaffold(
       extension: saved.extension,
       revision: saved.revision,
       dryRun,
+      warnings: warnings.length > 0 ? warnings : undefined,
     }),
   );
 }

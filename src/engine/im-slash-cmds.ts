@@ -707,23 +707,60 @@ function buildDiscordSlashWorldEvent(args: {
   };
 }
 
+function buildDiscordSlashNormalizedFrame(
+  cmd: ParsedDiscordSlashCommand,
+  prompt: string,
+  primary: WorldBindingRecord | undefined,
+  nowMs: number,
+): NormalizedFrame {
+  return {
+    platform: "discord",
+    botId: cmd.botId,
+    chatKind: cmd.chatKind,
+    chatId: cmd.chatId,
+    ...(cmd.threadId ? { threadId: cmd.threadId } : {}),
+    chatLabel: primary?.chatLabel ?? cmd.chatLabel,
+    ...(primary?.topicLabel ?? cmd.topicLabel ? { topicLabel: primary?.topicLabel ?? cmd.topicLabel } : {}),
+    senderId: cmd.senderId,
+    ...(cmd.senderLabel ? { senderLabel: cmd.senderLabel } : {}),
+    eventId: cmd.interactionId,
+    text: prompt,
+    mentioned: true,
+    timestampMs: nowMs,
+    attachments: [],
+    historyAttachments: [],
+    rawFrame: { t: "INTERACTION_CREATE", d: { id: cmd.interactionId, type: 2, data: { name: cmd.commandName, options: cmd.options } } },
+    metadata: { discordSlashCommand: true, commandName: cmd.commandName, options: cmd.options },
+  };
+}
+
+export type DiscordSlashHandoffDispatcher = (args: {
+  scopeKey: string;
+  normalized: NormalizedFrame;
+  wakingBindings: WorldBindingRecord[];
+  autoCreatedSession: boolean;
+}) => Promise<WorldIngestResult>;
+
 /**
  * Fallback handler for Discord Native Slash Commands outside the 6 built-ins:
- * - Immediately ACKs the interaction (`interaction.ack`) so Discord never shows "Interaction failed"
- * - Routes `/help` to `CommandRegistry.formatHelpMessage(...)`
- * - Routes extension commands & aliases (e.g. `/digest args:72`) through `CommandRegistry` -> `onCommand`
+ * ACKs immediately, serves `/help`, and routes extension commands (`reply` / `drop` / `handoff`).
  */
 export async function handleDiscordExtensionSlashCommand(
   port: ImCommandsPort,
   extensionManager: WorldExtensionManager | undefined,
   cmd: ParsedDiscordSlashCommand,
   nowMs: number,
+  dispatchHandoff?: DiscordSlashHandoffDispatcher,
 ): Promise<WorldIngestResult> {
   await ackDiscordSlashInteractionBestEffort(port, cmd);
   port.bumpInbound(nowMs);
 
   const allBindings = port.worldState.listBindings();
-  const enabledBindings = allBindings.filter((b) => b.enabled && b.scopeKey === cmd.scopeKey);
+  const exactEnabled = allBindings.filter((b) => b.enabled && b.scopeKey === cmd.scopeKey);
+  const enabledBindings =
+    exactEnabled.length > 0
+      ? exactEnabled
+      : allBindings.filter((b) => b.enabled && b.platform === "discord" && b.botId === cmd.botId && b.scopeKey === `discord/${cmd.botId}`);
   const primary = enabledBindings[0] ?? allBindings.find((b) => b.scopeKey === cmd.scopeKey);
   const sendSlashReply = (text: string, sessionIdOverride?: string) =>
     sendDiscordSlashReply({ port, cmd, primary, nowMs, text, ...(sessionIdOverride ? { sessionIdOverride } : {}) });
@@ -775,6 +812,30 @@ export async function handleDiscordExtensionSlashCommand(
   }
   if (dispatch.decision.action === "drop") {
     return { outcome: "ignored", reason: dispatch.decision.reason ?? "extension_drop", scopeKey: cmd.scopeKey, eventId: cmd.interactionId };
+  }
+  if (dispatch.decision.action === "handoff") {
+    if (!dispatchHandoff || enabledBindings.length === 0) {
+      const receipt = await sendSlashReply(
+        `扩展「${dispatch.extName ?? "extension"}」需要将 /${cmd.commandName} 转交主 AI 处理，但当前频道尚未绑定可用会话。请先绑定会话后重试。`,
+      );
+      return { outcome: "ignored", reason: "discord_slash_handoff_unbound", scopeKey: cmd.scopeKey, eventId: cmd.interactionId, receipts: [receipt] };
+    }
+    port.recordActivity({
+      kind: "extension",
+      status: "ok",
+      platform: "discord",
+      scopeKey: cmd.scopeKey,
+      chatLabel: primary?.chatLabel ?? cmd.chatLabel,
+      ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+      summary: `扩展「${dispatch.extName ?? "extension"}」已将 Discord 斜杠命令 /${cmd.commandName} 转交 AI Agent 处理`,
+      ...(safeActivityPreview(dispatch.decision.prompt) ? { detail: safeActivityPreview(dispatch.decision.prompt) } : {}),
+    });
+    return await dispatchHandoff({
+      scopeKey: cmd.scopeKey,
+      normalized: buildDiscordSlashNormalizedFrame(cmd, dispatch.decision.prompt, primary, nowMs),
+      wakingBindings: enabledBindings,
+      autoCreatedSession: false,
+    });
   }
   if (dispatch.decision.action !== "reply") {
     return { outcome: "ignored", reason: "discord_slash_unhandled", scopeKey: cmd.scopeKey, eventId: cmd.interactionId };

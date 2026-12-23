@@ -10,6 +10,7 @@
  */
 import type {
   WorldExtensionBundle,
+  WorldExtensionCommandSpec,
   WorldExtensionImportCapabilities,
   WorldExtensionImportInspection,
   WorldExtensionSecurityFinding,
@@ -160,6 +161,38 @@ function scanScriptFileSecurity(
   if (/\bctx\s*\.\s*session\s*\.\s*run\b/.test(code)) capabilities.usesSessionRun = true;
 }
 
+const ASCII_SLASH_MENU_VERB_RE = /^[a-z0-9_-]{1,32}$/i;
+
+/**
+ * Returns non-blocking `warn` findings for commands that lack any ASCII menu verb/alias
+ * compatible with Telegram (`[a-z0-9_]`) and Discord (`[a-z0-9_-]`) native `/` menus.
+ */
+export function collectNonAsciiCommandWarnings(
+  commands?: readonly WorldExtensionCommandSpec[],
+): WorldExtensionSecurityFinding[] {
+  const warnings: WorldExtensionSecurityFinding[] = [];
+  if (!Array.isArray(commands)) return warnings;
+  for (const spec of commands) {
+    const primary = typeof spec?.name === "string" ? spec.name.trim().replace(/^\/+/, "") : "";
+    if (!primary) continue;
+    const aliases = (spec.aliases ?? [])
+      .map((a: string) => (typeof a === "string" ? a.trim().replace(/^\/+/, "") : ""))
+      .filter(Boolean);
+    const hasAsciiVerb =
+      ASCII_SLASH_MENU_VERB_RE.test(primary) ||
+      aliases.some((a: string) => ASCII_SLASH_MENU_VERB_RE.test(a));
+    if (!hasAsciiVerb) {
+      warnings.push({
+        severity: "warn",
+        file: "manifest.json",
+        code: "non_ascii_command_no_alias",
+        message: `指令 /${primary} 不含 ASCII 别名，将无法同步至 Telegram/Discord 原生 / 菜单，建议添加英文别名（如 aliases: ["daily"]）。`,
+      });
+    }
+  }
+  return warnings;
+}
+
 function inspectCommandConflicts(
   extMgr: WorldExtensionManager,
   bundle: WorldExtensionBundle,
@@ -193,6 +226,7 @@ function inspectCommandConflicts(
       }
     }
   }
+  findings.push(...collectNonAsciiCommandWarnings(bundle.manifest.commands));
   return { commands, conflictingCommands: [...conflictingCommands] };
 }
 

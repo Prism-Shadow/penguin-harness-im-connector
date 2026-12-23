@@ -115,7 +115,7 @@ async function syncSingleBotMenu(args: {
       chatId: "0",
       chatKind: "private",
       action: "commands.sync",
-      args: { commands, ...(platform === "discord" ? { global: true } : {}) },
+      args: { commands },
     });
     if (res.ok) {
       lastDigestByBot.set(key, digest);

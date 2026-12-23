@@ -257,6 +257,7 @@ function collectSafeAliases(
 
 interface InternalCommandEntry {
   info: WorldRegisteredCommandInfo;
+  priority: number;
   scopePolicy?: WorldExtensionScopePolicy;
 }
 
@@ -278,6 +279,8 @@ function buildExtensionCommandEntries(ext: WorldExtensionRecord): InternalComman
   const cmds = ext.manifest?.commands;
   if (!Array.isArray(cmds) || cmds.length === 0) return [];
   const extScope = ext.scopeKey?.trim() || "*";
+  const rawPriority = ext.manifest?.priority;
+  const priority = typeof rawPriority === "number" && Number.isFinite(rawPriority) ? rawPriority : 100;
   const out: InternalCommandEntry[] = [];
   for (const cmd of cmds) {
     if (!cmd || typeof cmd.name !== "string") continue;
@@ -303,6 +306,7 @@ function buildExtensionCommandEntries(ext: WorldExtensionRecord): InternalComman
         extensionName: ext.name,
         scopeKey: extScope,
       },
+      priority,
       ...(ext.scopePolicy ? { scopePolicy: ext.scopePolicy } : {}),
     });
   }
@@ -361,7 +365,10 @@ export class WorldCommandRegistry {
     if (candidates.length === 0) return null;
 
     candidates.sort(
-      (a, b) => commandScopeSpecificity(b, scopeKey) - commandScopeSpecificity(a, scopeKey),
+      (a, b) =>
+        commandScopeSpecificity(b, scopeKey) - commandScopeSpecificity(a, scopeKey) ||
+        a.priority - b.priority ||
+        (a.info.extensionName ?? "").localeCompare(b.info.extensionName ?? ""),
     );
     const best = candidates[0]!.info;
     return {

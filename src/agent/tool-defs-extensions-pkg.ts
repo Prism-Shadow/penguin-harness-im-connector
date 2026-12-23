@@ -22,6 +22,7 @@ import {
   type ParseExtensionBundleInput,
 } from "../engine/extension-bundle.js";
 import { resolveSafePackageFilePath, validateExtPackageName } from "../engine/extension-packages.js";
+import { collectNonAsciiCommandWarnings } from "../engine/extension-security.js";
 import { buildDryRunContext } from "../engine/extension-storage.js";
 import type {
   WorldApprovalRecord,
@@ -581,11 +582,13 @@ export async function* handleSavePackageAction(
   );
   const autoInput = buildAutoDryRunInput(saved.extension, args);
   const dryRun = autoInput ? await extMgr.dryRunExtension(saved.extension.name, autoInput) : undefined;
+  const warnings = collectNonAsciiCommandWarnings(saved.extension.manifest.commands).map((w) => w.message);
   return yield* emitJsonResult(
     execCtx,
     stripUndefined({
       ok: true, action: "save_package", extension: saved.extension, revision: saved.revision,
       files: extMgr.listPackageFiles(saved.extension.name), dryRun,
+      warnings: warnings.length > 0 ? warnings : undefined,
     }),
   );
 }
@@ -638,11 +641,13 @@ export async function* handleWriteFileAction(
       ? buildAutoDryRunInput(extension, args)
       : null;
   const dryRun = autoInput ? await extMgr.dryRunExtension(extension.name, autoInput) : undefined;
+  const warnings = collectNonAsciiCommandWarnings(extension.manifest.commands).map((w) => w.message);
   return yield* emitJsonResult(
     execCtx,
     stripUndefined({
       ok: true, action: "write_file", name: extension.name, relPath: file.relPath,
       sha256: sha256Hex(content), size: file.size, updatedAt: file.updatedAt, extension, dryRun,
+      warnings: warnings.length > 0 ? warnings : undefined,
     }),
   );
 }

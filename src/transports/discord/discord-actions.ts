@@ -462,8 +462,13 @@ async function handleDiscordCommandsSync(
 ): Promise<WorldTransportActionResult> {
   const explicitAppId = String(req.args?.applicationId ?? req.args?.appId ?? "").trim();
   const appId = explicitAppId || (await host.resolveApplicationId());
-  const forceGlobal = req.args?.global === true;
-  let guildId = forceGlobal ? "" : String(req.args?.guildId ?? req.args?.guild_id ?? "").trim();
+  const explicitGuildId = String(req.args?.guildId ?? req.args?.guild_id ?? "").trim();
+  const forceGlobal =
+    req.args?.global === true ||
+    (req.args?.global !== false &&
+      !explicitGuildId &&
+      (!req.chatId || req.chatId === "0" || req.chatKind === "private"));
+  let guildId = forceGlobal ? "" : explicitGuildId;
   if (!forceGlobal && !guildId) {
     const cached =
       (req.threadId ? host.channelCache.get(req.threadId) : undefined) ??

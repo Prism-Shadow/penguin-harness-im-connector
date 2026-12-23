@@ -469,7 +469,9 @@ async function tryHandleFastPathCallbacks(
       if (slashCmd.commandName === "stop" && res.outcome !== "denied") await abortExtensionRunsForScope(res.scopeKey);
       return res;
     }
-    return await handleDiscordExtensionSlashCommand(host.getImCommandsPort(), host.extensionManager, slashCmd, nowMs);
+    return await handleDiscordExtensionSlashCommand(host.getImCommandsPort(), host.extensionManager, slashCmd, nowMs, (args) =>
+      dispatchInboundToBindings(host.getTurnDispatcherPort(), { ...args, req }),
+    );
   }
   return null;
 }
