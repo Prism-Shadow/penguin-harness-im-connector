@@ -24,10 +24,10 @@ import type {
   WorldSessionTriggerOrigin,
 } from "../shared/vocabulary.js";
 import {
-  createNaturalApproval,
   detectApprovalIntent,
   extractApprovalInteraction,
   handleApprovalInteractionFrame,
+  processNaturalApprovalIntent,
   type ApprovalsPort,
 } from "./approvals.js";
 import type { WorldExtensionManager } from "./extension-manager.js";
@@ -634,18 +634,19 @@ async function handleBindingControlFastPaths(
 
   const approvalKind = detectApprovalIntent(trimmedText, activePrimary.chatKind, isNewCmd, isAuthorizedReopen);
   if (approvalKind !== null) {
-    const existingPending = host.worldState
-      .listApprovals("pending")
-      .find((a) => a.kind === approvalKind && a.sourceScopeKey === scopeKey);
-    const approval =
-      existingPending ??
-      createNaturalApproval(host.getApprovalsPort(), approvalKind, activePrimary, normalized);
-    const replyText =
-      approvalKind === "group_reopen" && !isAuthorizedReopen
-        ? existingPending
-          ? "权限不足：普通群成员无法直接重开群会话。当前已有待确认的单群重开申请，请等待获授权的主人在电脑端「本机审批」或私聊确认。"
-          : "权限不足：你当前不是获授权的可信主人，无法直接重开群会话。该请求已提交至电脑端「本机审批」，需由获授权的主人确认后才会生效。"
-        : `该操作（${approval.kindLabel}）需要获授权的主人确认，已提交至 Penguin「本机审批」等待处理（也可由可信主人私聊机器人回复 /confirm 确认）。`;
+    const isTrustedSender = host.isTrustedController(
+      activePrimary.platform,
+      activePrimary.botId,
+      normalized.senderId,
+    );
+    const { approval, replyText } = await processNaturalApprovalIntent(host.getApprovalsPort(), {
+      approvalKind,
+      binding: activePrimary,
+      frame: normalized,
+      scopeKey,
+      isAuthorizedReopen,
+      isTrustedSender,
+    });
     const receipt = await host.deliverOutbound({
       binding: activePrimary,
       chatId: normalized.chatId,

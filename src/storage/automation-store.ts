@@ -15,6 +15,7 @@ import {
   WORLD_META_DEFAULT_MEMBER_TOOL_POLICY,
   WORLD_META_DEFAULT_OFFLINE_CATCHUP,
   WORLD_META_MAX_CONCURRENT_WORKERS,
+  WORLD_META_TRUSTED_AUTO_APPROVE,
   getWorldMeta,
   parseJsonObject,
   setWorldMeta,
@@ -76,6 +77,7 @@ export interface WorldGlobalSettings {
   maxConcurrentWorkers: number;
   defaultOfflineCatchUp: WorldOfflineCatchUpMode;
   catchUpGraceMs: number;
+  trustedAutoApprove: boolean;
 }
 
 export interface PatchWorldGlobalSettingsInput {
@@ -83,6 +85,7 @@ export interface PatchWorldGlobalSettingsInput {
   maxConcurrentWorkers?: number;
   defaultOfflineCatchUp?: WorldOfflineCatchUpMode;
   catchUpGraceMs?: number;
+  trustedAutoApprove?: boolean;
 }
 
 function mapCursorRow(row: Record<string, unknown>): WorldCursorRecord {
@@ -461,11 +464,15 @@ export class AutomationStore {
         )
       : DEFAULT_WORLD_CATCHUP_GRACE_MS;
 
+    const rawAutoApprove = getWorldMeta(this.db, WORLD_META_TRUSTED_AUTO_APPROVE);
+    const trustedAutoApprove = rawAutoApprove === "true" || rawAutoApprove === "1";
+
     return {
       defaultMemberToolPolicy,
       maxConcurrentWorkers,
       defaultOfflineCatchUp,
       catchUpGraceMs,
+      trustedAutoApprove,
     };
   }
 
@@ -494,6 +501,9 @@ export class AutomationStore {
         Math.min(MAX_WORLD_CATCHUP_GRACE_MS, Math.floor(patch.catchUpGraceMs)),
       );
       setWorldMeta(this.db, WORLD_META_CATCHUP_GRACE_MS, String(clamped));
+    }
+    if (typeof patch.trustedAutoApprove === "boolean") {
+      setWorldMeta(this.db, WORLD_META_TRUSTED_AUTO_APPROVE, patch.trustedAutoApprove ? "true" : "false");
     }
     return this.getGlobalSettings();
   }

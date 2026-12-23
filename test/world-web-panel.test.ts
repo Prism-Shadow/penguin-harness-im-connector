@@ -3891,4 +3891,53 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(identicalHtml).toContain("源码与本机已安装版本完全一致");
     expect(identicalHtml).not.toContain('data-ui="diff-viewer"');
   });
+
+  it("renders trustedAutoApprove switch in WorldSettingsPage and WorldInboxDrawer", async () => {
+    const { WorldSettingsPage } = await importWeb<{
+      WorldSettingsPage: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/WorldSettingsPage.tsx");
+    const { WorldInboxDrawer } = await importWeb<{
+      WorldInboxDrawer: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/WorldInboxDrawer.tsx");
+
+    const settingsHtml = renderToStaticMarkup(
+      h(WorldSettingsPage as never, {
+        initialSettings: {
+          defaultMemberToolPolicy: "chat_only",
+          maxConcurrentWorkers: 3,
+          defaultOfflineCatchUp: "skip_to_now",
+          catchUpGraceMs: 60_000,
+          trustedAutoApprove: true,
+          webhookCallbackTemplate: "/api/world/webhooks/github/<accountName>",
+          githubAccounts: [],
+        },
+        initialWatermarks: [],
+      }),
+    );
+    expect(settingsHtml).toContain("可信管理员自动过审批");
+    expect(settingsHtml).toContain("已开启可信管理员自动过审批");
+
+    const overview = makeSampleOverview();
+    const inboxHtml = renderToStaticMarkup(
+      h(WorldInboxDrawer as never, {
+        open: true,
+        overview,
+        busy: false,
+        resolvingApprovalId: null,
+        approvalConflict: null,
+        lastApprovedResult: null,
+        stoppingTurnKey: null,
+        onClose: vi.fn(),
+        onRefresh: vi.fn(async () => undefined),
+        onResolveApproval: vi.fn(async () => undefined),
+        onClearApprovalConflict: vi.fn(),
+        onDismissApprovedResult: vi.fn(),
+        onClaimFirstOwner: vi.fn(async () => undefined),
+        onStopTurn: vi.fn(async () => undefined),
+        onOpenSession: vi.fn(),
+      }),
+    );
+    expect(inboxHtml).toContain("可信管理员自动过审批");
+    expect(inboxHtml).toContain("待处理中心");
+  });
 });

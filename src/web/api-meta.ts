@@ -333,6 +333,7 @@ export interface WorldGlobalSettings {
   maxConcurrentWorkers: number;
   defaultOfflineCatchUp?: WorldOfflineCatchUpMode;
   catchUpGraceMs?: number;
+  trustedAutoApprove?: boolean;
   webhookCallbackTemplate: string;
   githubAccounts: WorldGitHubWebhookAccountStatus[];
 }
@@ -349,6 +350,7 @@ export interface PatchWorldGlobalSettingsInput {
   maxConcurrentWorkers?: number;
   defaultOfflineCatchUp?: WorldOfflineCatchUpMode;
   catchUpGraceMs?: number;
+  trustedAutoApprove?: boolean;
 }
 
 export type PatchWorldSettingsPayload = PatchWorldGlobalSettingsInput;

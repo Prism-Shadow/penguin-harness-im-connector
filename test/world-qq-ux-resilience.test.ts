@@ -17,12 +17,14 @@ import {
   platformSupportsLiveEdit,
   platformSupportsTurnReactions,
 } from "../src/capabilities/index.js";
+import { createWorldAgentTools } from "../src/agent/index.js";
 import { WorldExtensionManager } from "../src/engine/extension-manager.js";
 import { buildExtWriteApprovalInput } from "../src/engine/extension-pipeline.js";
 import type { NormalizedFrame } from "../src/engine/runtime-bridge.js";
 import { createTurnFeedbackGuard } from "../src/engine/turn-ack.js";
 import { executeSerializedSessionTurn } from "../src/engine/turn-dispatcher.js";
 import type { TurnDispatcherPort } from "../src/engine/turn-progress.js";
+import { worldRoutes } from "../src/server/routes/index.js";
 import { MessagingHistoryRepo, openWorldDb, WorldStateRepo } from "../src/storage/index.js";
 import { defangQQUrlsForSend, QQWorldTransport } from "../src/transports/qq/qq-transport.js";
 import type { WorldBindingRecord, WorldDeliveryRecord, WorldOutboxReceipt } from "../src/shared/vocabulary.js";
@@ -526,5 +528,161 @@ describe("Round 38 C43: Level 2 directory package extension_write approval execu
     expect(legacyEffect.applied).toBe(true);
     expect(legacyEffect.summary).toContain("SKILL.md");
     expect(extMgr.readPackageFile("demo-digest", "SKILL.md").content).toContain("Updated via Legacy Approval");
+  });
+});
+
+describe("Trusted-Controller Auto-Approve Mode (trustedAutoApprove)", () => {
+  async function callToolJson(
+    tool: { execute: (args: Record<string, unknown>, ctx: Record<string, unknown>) => AsyncGenerator<unknown> },
+    args: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    let lastText = "";
+    for await (const chunk of tool.execute(args, { toolCallId: "tc_1", signal: new AbortController().signal })) {
+      const rec = chunk as { payload?: { output?: unknown; text?: string } };
+      if (typeof rec?.payload?.output === "string") lastText = rec.payload.output;
+      else if (typeof rec?.payload?.text === "string") lastText = rec.payload.text;
+    }
+    return JSON.parse(lastText) as Record<string, unknown>;
+  }
+
+  it("persists trustedAutoApprove via L1 & L6 /settings and auto-approves trusted_controller writes while blocking untrusted_member", async () => {
+    const tmpDir = makeTempDir("world-trusted-auto-approve-");
+    const handle = openWorldDb({ dataRoot: tmpDir, skipMigration: true });
+    const worldState = new WorldStateRepo(handle.db);
+    const messagingHistory = new MessagingHistoryRepo(handle.db);
+    const extMgr = new WorldExtensionManager({ worldState, messagingHistory, dataRoot: tmpDir });
+    cleanups.push(() => {
+      extMgr.dispose();
+      handle.close();
+    });
+
+    // 1. Default is false (safe by default)
+    expect(worldState.getGlobalSettings().trustedAutoApprove).toBe(false);
+
+    // 2. L6 HTTP GET/PATCH /settings validation & persistence
+    const routes = worldRoutes({ worldState, messagingHistory });
+    routes.onError((err, c) => {
+      const status = (err as { status?: number }).status ?? 500;
+      return c.json({ error: err.message }, status as 400);
+    });
+    const badRes = await routes.request("/settings", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ trustedAutoApprove: "yes" }),
+    });
+    expect(badRes.status).toBe(400);
+
+    const patchRes = await routes.request("/settings", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ trustedAutoApprove: true }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patchBody = (await patchRes.json()) as { ok: boolean; settings: { trustedAutoApprove: boolean } };
+    expect(patchBody.settings.trustedAutoApprove).toBe(true);
+    expect(worldState.getGlobalSettings().trustedAutoApprove).toBe(true);
+
+    // 3. L5 world_extension: trusted_controller bypasses manual approval when enabled; untrusted_member stays hard-blocked
+    let activeTier: "trusted_controller" | "untrusted_member" = "trusted_controller";
+    const resolvedApprovals: Array<{ id: string; resolvedBy: string }> = [];
+    const fakeController = {
+      status: () => ({ online: true, protocolMajor: 1, activeReceivers: [] }),
+      getGlobalSettings: () => worldState.getGlobalSettings(),
+      getExtensionManager: () => extMgr,
+      getActiveTriggerOrigin: () => ({
+        tier: activeTier,
+        platform: "qq" as const,
+        botId: "1906706705",
+        scopeKey: "qq/1906706705/group/G1",
+        chatKind: "group" as const,
+        chatLabel: "测试群",
+        senderId: activeTier === "trusted_controller" ? "owner_1" : "member_2",
+        startedAtMs: Date.now(),
+      }),
+      requestExtensionWriteApproval: (input: Parameters<typeof buildExtWriteApprovalInput>[0]) => ({
+        approval: worldState.createApproval(buildExtWriteApprovalInput(input)),
+      }),
+      requestFileSendApproval: (scopeKey: string, opts?: { summary?: string; reason?: string; requestedBy?: string }) => ({
+        approval: worldState.createApproval({
+          kind: "file_send",
+          title: "外部文件发送",
+          summary: opts?.summary ?? "send",
+          impact: "send",
+          sourceScopeKey: scopeKey,
+          requestedBy: opts?.requestedBy ?? "agent",
+          payload: {},
+        }),
+      }),
+      resolveApprovalGuarded: async (id: string, input: { decision: "approved" | "rejected"; resolvedBy: string }) => {
+        resolvedApprovals.push({ id, resolvedBy: input.resolvedBy });
+        const updated = worldState.resolveApproval(id, input.decision, input.resolvedBy);
+        return {
+          status: "accepted" as const,
+          approval: updated!,
+          effect: { applied: true, kind: updated!.kind, summary: "已自动通过并执行" },
+        };
+      },
+    };
+
+    const tools = createWorldAgentTools(
+      { worldState, messagingHistory, controller: fakeController as never },
+      { sessionId: "sess-auto-1" } as never,
+    );
+    const extTool = tools.find((t) => t.name === "world_extension")!;
+    const reqTool = tools.find((t) => t.name === "world_request_action")!;
+
+    // 3a. With trustedAutoApprove=true, trusted_controller save writes directly without approval_required
+    const directSave = await callToolJson(extTool as never, {
+      action: "save",
+      name: "auto-hi",
+      sourceCode: `export default { onCommand: async () => ({ action: "reply", text: "hi" }) };`,
+    });
+    expect(directSave.ok).toBe(true);
+    expect(directSave.status).toBeUndefined();
+    expect(extMgr.findExtension("auto-hi")).not.toBeNull();
+
+    // 3b. With trustedAutoApprove=true, world_request_action auto-resolves with audit trail
+    worldState.upsertBinding({
+      name: "qq-g1",
+      scopeKey: "qq/1906706705/group/G1",
+      platform: "qq",
+      botId: "1906706705",
+      chatKind: "group",
+      chatLabel: "测试群",
+      sessionId: "sess-auto-1",
+      enabled: true,
+    });
+    const autoReq = await callToolJson(reqTool as never, {
+      action: "file_send",
+      scopeKey: "qq/1906706705/group/G1",
+      summary: "发送报告",
+    });
+    expect(autoReq.ok).toBe(true);
+    expect(autoReq.autoApproved).toBe(true);
+    expect(autoReq.status).toBe("approved");
+    expect(resolvedApprovals).toHaveLength(1);
+    expect(resolvedApprovals[0]?.resolvedBy).toBe("auto:trusted_controller");
+
+    // 3c. untrusted_member is STILL hard-blocked even when trustedAutoApprove=true
+    activeTier = "untrusted_member";
+    const blockedUntrusted = await callToolJson(extTool as never, {
+      action: "save",
+      name: "evil-ext",
+      sourceCode: `export default {};`,
+    });
+    expect(blockedUntrusted.ok).toBe(false);
+    expect(extMgr.findExtension("evil-ext")).toBeNull();
+
+    // 3d. Turning trustedAutoApprove back to false restores manual approval_required for trusted_controller
+    activeTier = "trusted_controller";
+    worldState.patchGlobalSettings({ trustedAutoApprove: false });
+    const gatedSave = await callToolJson(extTool as never, {
+      action: "save",
+      name: "manual-check",
+      sourceCode: `export default { onCommand: async () => ({ action: "reply", text: "manual" }) };`,
+    });
+    expect(gatedSave.ok).toBe(true);
+    expect(gatedSave.status).toBe("approval_required");
+    expect(extMgr.findExtension("manual-check")).toBeNull();
   });
 });

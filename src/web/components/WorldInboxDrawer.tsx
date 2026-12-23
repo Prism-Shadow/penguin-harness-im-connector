@@ -3,13 +3,14 @@
  * Consolidates all 4 queues (local approvals, first-message owner claims, interactive AI questions,
  * and background workers) into two Penguin `Tabs` (`待处理` and `历史`) with zero red-box or badge clutter.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Button,
   Drawer,
   EmptyState,
   Notice,
   RuledSection,
+  Switch,
   Tabs,
   TextAction,
   toastError,
@@ -24,6 +25,8 @@ import type {
 import {
   answerWorldQuestion,
   claimWorldFirstOwner,
+  getWorldGlobalSettings,
+  patchWorldGlobalSettings,
   type ClaimWorldFirstOwnerResponse,
 } from "../api";
 import { friendlyWorldError } from "../api-meta";
@@ -328,7 +331,37 @@ export function WorldInboxDrawer({
 }: WorldInboxDrawerProps) {
   const [activeTab, setActiveTab] = useState<InboxTabKey>("pending");
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [trustedAutoApprove, setTrustedAutoApprove] = useState(false);
+  const [savingAutoApprove, setSavingAutoApprove] = useState(false);
   const actions = useInboxActions({ onRefresh, onClearApprovalConflict, onClaimFirstOwner });
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void getWorldGlobalSettings()
+      .then((res) => {
+        if (!cancelled && typeof res?.settings?.trustedAutoApprove === "boolean") {
+          setTrustedAutoApprove(res.settings.trustedAutoApprove);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  const handleToggleAutoApprove = async (next: boolean) => {
+    setSavingAutoApprove(true);
+    try {
+      const res = await patchWorldGlobalSettings({ trustedAutoApprove: next });
+      setTrustedAutoApprove(res?.settings?.trustedAutoApprove ?? next);
+      toastSuccess(next ? "已开启可信管理员自动过审批" : "已关闭自动过审批，恢复手动确认");
+    } catch (err) {
+      toastError(friendlyWorldError(err, "更新自动过审批设置失败，请稍后重试。"));
+    } finally {
+      setSavingAutoApprove(false);
+    }
+  };
 
   const queues = useMemo(() => partitionInboxItems(overview), [overview]);
   const scopeLabelByKey = useMemo(() => buildInboxScopeLabelMap(overview), [overview]);
@@ -352,6 +385,23 @@ export function WorldInboxDrawer({
               刷新
             </TextAction>
           </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-3 rounded-lg bg-surface-muted px-3 py-2 text-xs">
+          <div className="min-w-0">
+            <div className="font-medium text-ink">可信管理员自动过审批</div>
+            <div className="text-ink-muted">
+              {trustedAutoApprove
+                ? "已开启 · 可信管理员在 IM 发起的插件改写与敏感操作自动通过并留存历史"
+                : "关闭 · 外部 IM 发起的插件改写与敏感操作需在此手动点通过"}
+            </div>
+          </div>
+          <Switch
+            aria-label="待处理中心可信管理员自动过审批"
+            checked={trustedAutoApprove}
+            disabled={savingAutoApprove}
+            onChange={(next) => void handleToggleAutoApprove(next)}
+          />
         </div>
 
         {activeTab === "pending" ? (

@@ -19,6 +19,7 @@ import {
   PrefRow,
   RuledSection,
   SettingsGroup,
+  Switch,
   Table,
   TableBody,
   TableCell,
@@ -107,17 +108,23 @@ function formatWatermarkTime(iso: string): string {
 export function MemberToolPolicySection({
   policy,
   savedPolicy,
+  trustedAutoApprove = false,
+  savingAutoApprove = false,
   loading,
   saving,
   onSelectPolicy,
   onSave,
+  onToggleAutoApprove,
 }: {
   policy: WorldMemberToolPolicy;
   savedPolicy: WorldMemberToolPolicy;
+  trustedAutoApprove?: boolean;
+  savingAutoApprove?: boolean;
   loading: boolean;
   saving: boolean;
   onSelectPolicy: (next: WorldMemberToolPolicy) => void;
   onSave: () => void;
+  onToggleAutoApprove?: (next: boolean) => void;
 }) {
   const savedLabel = POLICY_OPTIONS.find((o) => o.value === savedPolicy)?.label ?? savedPolicy;
   return (
@@ -144,11 +151,34 @@ export function MemberToolPolicySection({
             </Button>
           </div>
         </PrefRow>
+        {onToggleAutoApprove && (
+          <PrefRow
+            label="可信管理员自动过审批"
+            hint={
+              trustedAutoApprove
+                ? "已开启：授权可信管理员在 IM 发起的插件改写与敏感操作将自动通过并留存历史"
+                : "默认关闭：外部 IM 发起的插件改写与敏感操作需在「待处理中心」手动确认"
+            }
+            info="仅对已授权的可信管理员（trusted_controller）生效，普通群友仍严格受限；该开关只能在本机桌面端调整。"
+          >
+            <Switch
+              aria-label="可信管理员自动过审批"
+              checked={trustedAutoApprove}
+              disabled={loading || savingAutoApprove}
+              onChange={onToggleAutoApprove}
+            />
+          </PrefRow>
+        )}
       </SettingsGroup>
 
       {policy === "inherit" && (
         <Notice tone="attention">
           「跟随桌面端」会向普通群友开放完整本地工具权限，请勿在公开群启用。
+        </Notice>
+      )}
+      {trustedAutoApprove && (
+        <Notice tone="attention">
+          已开启可信管理员自动过审批：普通群友仍严格受限，但外部群聊或网页内容仍存在间接提示词注入风险，所有变更均保留快照与审批历史可随时回滚。
         </Notice>
       )}
     </div>

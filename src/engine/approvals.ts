@@ -464,6 +464,55 @@ export function createNaturalApproval(
   });
 }
 
+/**
+ * Resolves an inbound natural-language approval intent (`group_reopen` / `cross_group_share` / `file_send`),
+ * automatically approving & executing it when triggered by an authorized `trusted_controller` and global
+ * `trustedAutoApprove` mode is enabled (always leaving a full audit record in `world_approvals`).
+ */
+export async function processNaturalApprovalIntent(
+  port: ApprovalsPort,
+  args: {
+    approvalKind: "group_reopen" | "cross_group_share" | "file_send";
+    binding: WorldBindingRecord;
+    frame: NormalizedFrame;
+    scopeKey: string;
+    isAuthorizedReopen: boolean;
+    isTrustedSender: boolean;
+  },
+): Promise<{ approval: WorldApprovalRecord; replyText: string; autoApproved: boolean }> {
+  const { approvalKind, binding, frame, scopeKey, isAuthorizedReopen, isTrustedSender } = args;
+  const existingPending = port.worldState
+    .listApprovals("pending")
+    .find((a) => a.kind === approvalKind && a.sourceScopeKey === scopeKey);
+  const approval = existingPending ?? createNaturalApproval(port, approvalKind, binding, frame);
+
+  const canAutoApprove =
+    isTrustedSender && port.worldState.getGlobalSettings().trustedAutoApprove === true;
+  if (canAutoApprove) {
+    const resolved = await resolveApprovalGuarded(port, approval.id, {
+      decision: "approved",
+      resolvedBy: "auto:trusted_controller",
+      note: "可信管理员自动过审批模式已开启",
+      viewVersion: approval.viewVersion ?? 1,
+    });
+    if (resolved.status === "accepted") {
+      return {
+        approval: resolved.approval,
+        replyText: `✅ 已按可信管理员自动过审批模式执行（${approval.kindLabel}）：${resolved.effect.summary}`,
+        autoApproved: true,
+      };
+    }
+  }
+
+  const replyText =
+    approvalKind === "group_reopen" && !isAuthorizedReopen
+      ? existingPending
+        ? "权限不足：普通群成员无法直接重开群会话。当前已有待确认的单群重开申请，请等待获授权的主人在电脑端「本机审批」或私聊确认。"
+        : "权限不足：你当前不是获授权的可信主人，无法直接重开群会话。该请求已提交至电脑端「本机审批」，需由获授权的主人确认后才会生效。"
+      : `该操作（${approval.kindLabel}）需要获授权的主人确认，已提交至 Penguin「本机审批」等待处理（也可由可信主人私聊机器人回复 /confirm 确认）。`;
+  return { approval, replyText, autoApproved: false };
+}
+
 // ---- Approval Guarded Resolution & Side-Effect Executors ----
 
 async function executeGroupReopen(

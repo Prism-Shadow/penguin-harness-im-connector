@@ -386,6 +386,20 @@ export interface WorldAgentToolsController extends WorldControllerRound18Methods
   requestExtensionWriteApproval?(
     input: WorldRequestExtensionWriteApprovalInput,
   ): { approval: WorldApprovalRecord };
+  resolveApprovalGuarded?(
+    id: string,
+    input: {
+      decision: "approved" | "rejected";
+      resolvedBy: string;
+      note?: string;
+      viewVersion?: number;
+    },
+  ): Promise<{
+    status: "accepted" | "duplicate" | "stale_view" | "already_resolved" | "not_found";
+    approval?: WorldApprovalRecord;
+    effect?: { applied: boolean; kind: string; summary: string };
+    reason?: string;
+  }>;
 }
 
 export interface WorldAgentToolsDeps {

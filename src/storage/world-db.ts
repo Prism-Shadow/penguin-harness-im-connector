@@ -15,6 +15,7 @@ export const WORLD_META_DEFAULT_MEMBER_TOOL_POLICY = "setting.default_member_too
 export const WORLD_META_MAX_CONCURRENT_WORKERS = "setting.max_concurrent_workers";
 export const WORLD_META_DEFAULT_OFFLINE_CATCHUP = "setting.default_offline_catchup";
 export const WORLD_META_CATCHUP_GRACE_MS = "setting.catchup_grace_ms";
+export const WORLD_META_TRUSTED_AUTO_APPROVE = "setting.trusted_auto_approve";
 export const DEFAULT_WORLD_MAX_CONCURRENT_WORKERS = 3;
 export const MIN_WORLD_MAX_CONCURRENT_WORKERS = 1;
 export const MAX_WORLD_MAX_CONCURRENT_WORKERS = 20;

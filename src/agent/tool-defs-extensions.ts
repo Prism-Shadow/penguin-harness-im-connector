@@ -640,7 +640,10 @@ async function* executeExtensionTool(
       return yield* emitJsonResult(execCtx, { action: "install_pack", ...installed });
     }
 
-    const isExternalOrigin = trigger.tier !== "local_desktop";
+    const trustedAutoApprove =
+      trigger.tier === "trusted_controller" &&
+      deps.controller.getGlobalSettings?.().trustedAutoApprove === true;
+    const isExternalOrigin = trigger.tier !== "local_desktop" && !trustedAutoApprove;
     if (action === "import_bundle") {
       return yield* handleImportBundleAction(deps, ctx, extMgr, isExternalOrigin, args, execCtx);
     }

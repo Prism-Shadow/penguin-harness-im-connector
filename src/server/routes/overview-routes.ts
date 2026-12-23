@@ -56,6 +56,7 @@ function buildSettingsPayload(deps: WorldRouteDeps) {
     maxConcurrentWorkers: globalSettings.maxConcurrentWorkers,
     defaultOfflineCatchUp: globalSettings.defaultOfflineCatchUp,
     catchUpGraceMs: globalSettings.catchUpGraceMs,
+    trustedAutoApprove: globalSettings.trustedAutoApprove,
     webhookCallbackTemplate: WEBHOOK_CALLBACK_TEMPLATE,
     githubAccounts,
   };
@@ -66,15 +67,17 @@ function parseSettingsPatchBody(body: Record<string, unknown>) {
   const rawMaxWorkers = (body as { maxConcurrentWorkers?: unknown }).maxConcurrentWorkers;
   const rawCatchUp = (body as { defaultOfflineCatchUp?: unknown }).defaultOfflineCatchUp;
   const rawGraceMs = (body as { catchUpGraceMs?: unknown }).catchUpGraceMs;
+  const rawAutoApprove = (body as { trustedAutoApprove?: unknown }).trustedAutoApprove;
 
   if (
     rawPolicy === undefined &&
     rawMaxWorkers === undefined &&
     rawCatchUp === undefined &&
-    rawGraceMs === undefined
+    rawGraceMs === undefined &&
+    rawAutoApprove === undefined
   ) {
     throw badRequest(
-      "请至少提供 defaultMemberToolPolicy、maxConcurrentWorkers、defaultOfflineCatchUp 或 catchUpGraceMs 之一。",
+      "请至少提供 defaultMemberToolPolicy、maxConcurrentWorkers、defaultOfflineCatchUp、catchUpGraceMs 或 trustedAutoApprove 之一。",
     );
   }
 
@@ -119,11 +122,20 @@ function parseSettingsPatchBody(body: Record<string, unknown>) {
     catchUpGraceMs = Math.floor(rawGraceMs);
   }
 
+  let trustedAutoApprove: boolean | undefined;
+  if (rawAutoApprove !== undefined) {
+    if (typeof rawAutoApprove !== "boolean") {
+      throw badRequest("trustedAutoApprove 必须为布尔值（true 或 false）。");
+    }
+    trustedAutoApprove = rawAutoApprove;
+  }
+
   return {
     ...(defaultMemberToolPolicy !== undefined ? { defaultMemberToolPolicy } : {}),
     ...(maxConcurrentWorkers !== undefined ? { maxConcurrentWorkers } : {}),
     ...(defaultOfflineCatchUp !== undefined ? { defaultOfflineCatchUp } : {}),
     ...(catchUpGraceMs !== undefined ? { catchUpGraceMs } : {}),
+    ...(trustedAutoApprove !== undefined ? { trustedAutoApprove } : {}),
   };
 }
 

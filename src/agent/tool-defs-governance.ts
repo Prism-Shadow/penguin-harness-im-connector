@@ -228,6 +228,36 @@ export function buildRequestActionTool(
         }
         const { approval } = submitted;
         const version = approval.viewVersion ?? 1;
+        const canAutoApprove =
+          trigger.tier === "trusted_controller" &&
+          controller.getGlobalSettings?.().trustedAutoApprove === true &&
+          typeof controller.resolveApprovalGuarded === "function";
+        if (canAutoApprove) {
+          const resolvedOutcome = await controller.resolveApprovalGuarded!(approval.id, {
+            decision: "approved",
+            resolvedBy: "auto:trusted_controller",
+            note: "可信管理员自动过审批模式已开启",
+            viewVersion: version,
+          });
+          if (resolvedOutcome.status === "accepted" && resolvedOutcome.approval) {
+            return yield* emitJsonResult(
+              execCtx,
+              stripUndefined({
+                ok: true,
+                autoApproved: true,
+                status: resolvedOutcome.approval.status,
+                approvalId: approval.id,
+                kind: approval.kind,
+                kindLabel: approval.kindLabel,
+                viewVersion: resolvedOutcome.approval.viewVersion ?? version + 1,
+                title: approval.title,
+                summary: approval.summary,
+                effect: resolvedOutcome.effect,
+                instruction: `已按「可信管理员自动过审批」模式自动通过并执行（${approval.kindLabel}）：${resolvedOutcome.effect?.summary ?? "已完成"}。`,
+              }),
+            );
+          }
+        }
         return yield* emitJsonResult(
           execCtx,
           stripUndefined({

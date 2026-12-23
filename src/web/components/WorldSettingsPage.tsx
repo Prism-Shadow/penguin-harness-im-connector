@@ -127,6 +127,8 @@ function useWorldSettingsState(initialSettings?: WorldGlobalSettings) {
   const [savedCatchUpMode, setSavedCatchUpMode] = useState<WorldOfflineCatchUpMode>(initialSettings?.defaultOfflineCatchUp ?? "skip_to_now");
   const [graceSecondsInput, setGraceSecondsInput] = useState<string>(String(initGraceSec));
   const [savedGraceSeconds, setSavedGraceSeconds] = useState<number>(initGraceSec);
+  const [trustedAutoApprove, setTrustedAutoApprove] = useState<boolean>(initialSettings?.trustedAutoApprove === true);
+  const [savingAutoApprove, setSavingAutoApprove] = useState(false);
   const [webhookTemplate, setWebhookTemplate] = useState<string>(initialSettings?.webhookCallbackTemplate || DEFAULT_CALLBACK_TEMPLATE);
   const [githubAccounts, setGithubAccounts] = useState<WorldGitHubWebhookAccountStatus[]>(initialSettings?.githubAccounts ?? []);
   const [savingPolicy, setSavingPolicy] = useState(false);
@@ -147,6 +149,9 @@ function useWorldSettingsState(initialSettings?: WorldGlobalSettings) {
       const sec = graceMsToSeconds(next.catchUpGraceMs);
       setGraceSecondsInput(String(sec));
       setSavedGraceSeconds(sec);
+    }
+    if (typeof next.trustedAutoApprove === "boolean") {
+      setTrustedAutoApprove(next.trustedAutoApprove);
     }
     setWebhookTemplate(next.webhookCallbackTemplate || DEFAULT_CALLBACK_TEMPLATE);
     setGithubAccounts(Array.isArray(next.githubAccounts) ? next.githubAccounts : []);
@@ -218,11 +223,26 @@ function useWorldSettingsState(initialSettings?: WorldGlobalSettings) {
     }
   };
 
+  const handleToggleAutoApprove = async (next: boolean) => {
+    setSavingAutoApprove(true);
+    try {
+      const res = await patchWorldGlobalSettings({ trustedAutoApprove: next });
+      if (res?.settings) applySettings(res.settings);
+      else setTrustedAutoApprove(next);
+      toastSuccess(next ? "已开启可信管理员自动过审批模式" : "已关闭自动过审批，恢复手动确认");
+    } catch (err) {
+      toastError(friendlyWorldError(err, "更新自动过审批设置失败，请稍后重试。"));
+    } finally {
+      setSavingAutoApprove(false);
+    }
+  };
+
   return {
     loading, loadError, policy, setPolicy, savedPolicy, maxWorkersInput, setMaxWorkersInput,
     savedMaxWorkers, catchUpMode, setCatchUpMode, savedCatchUpMode, graceSecondsInput,
-    setGraceSecondsInput, savedGraceSeconds, webhookTemplate, githubAccounts, savingPolicy,
-    savingWorkers, savingCatchUp, ...webhook, handleSavePolicy, handleSaveConcurrency, handleSaveCatchUp,
+    setGraceSecondsInput, savedGraceSeconds, trustedAutoApprove, savingAutoApprove,
+    webhookTemplate, githubAccounts, savingPolicy, savingWorkers, savingCatchUp, ...webhook,
+    handleSavePolicy, handleSaveConcurrency, handleSaveCatchUp, handleToggleAutoApprove,
   };
 }
 
@@ -245,10 +265,13 @@ export function WorldSettingsPage({ initialSettings, initialWatermarks }: WorldS
         <MemberToolPolicySection
           policy={s.policy}
           savedPolicy={s.savedPolicy}
+          trustedAutoApprove={s.trustedAutoApprove}
+          savingAutoApprove={s.savingAutoApprove}
           loading={s.loading}
           saving={s.savingPolicy}
           onSelectPolicy={s.setPolicy}
           onSave={() => void s.handleSavePolicy()}
+          onToggleAutoApprove={(next) => void s.handleToggleAutoApprove(next)}
         />
 
         <WorkerConcurrencySection
