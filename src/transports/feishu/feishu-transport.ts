@@ -100,6 +100,10 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
   private tokenInFlight: Promise<string> | null = null;
   private resolvedGatewayUrl: string | null = null;
   private botOpenId: string | null = null;
+  private selfBotName: string | null = null;
+  private botInfoFetched = false;
+  private botInfoAttemptedAtMs = 0;
+  private botInfoInFlight: Promise<void> | null = null;
   private serviceId = 0;
   private pingSeq = 0n;
 
@@ -141,9 +145,14 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     this.apiHost = {
       apiBaseUrl: this.apiBaseUrl,
       secrets: this.secrets,
+      appId: this.appId,
       getBotOpenId: () => this.botOpenId,
+      getSelfOpenId: () => this.botOpenId ?? undefined,
+      getSelfBotName: () => this.selfBotName ?? undefined,
+      ensureBotInfo: () => this.ensureBotInfo(),
+      resolveChatMemberNames: (chatId) => this.enricher.resolveChatMemberNames(chatId),
       getTenantAccessToken: (forceRefresh) => this.getTenantAccessToken(forceRefresh),
-      apiJson: (method, pathStr, body) => this.apiJson(method, pathStr, body),
+      apiJson: (method, pathStr, body, timeoutMs) => this.apiJson(method, pathStr, body, timeoutMs),
     };
     this.enricher = new FeishuInboundEnricher(this.apiHost);
   }
@@ -214,6 +223,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     method: "GET" | "POST" | "PATCH" | "DELETE",
     pathStr: string,
     body?: Record<string, unknown>,
+    timeoutMs = CALL_TIMEOUT_MS,
     retried = false,
   ): Promise<FeishuApiJsonResponse<T>> {
     const token = await this.getTenantAccessToken(retried);
@@ -224,11 +234,11 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (res.status === 401 && !retried) {
       this.tokenExpiresAtMs = 0;
-      return this.apiJson<T>(method, pathStr, body, true);
+      return this.apiJson<T>(method, pathStr, body, timeoutMs, true);
     }
     const parsed = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     const code = typeof parsed?.code === "number" ? parsed.code : undefined;
@@ -286,6 +296,41 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     return wsUrl;
   }
 
+  private applyBotInfoPayload(info: FeishuApiJsonResponse): { appName: string; openId: string } {
+    const bot = isRecord(info.raw?.bot)
+      ? info.raw.bot
+      : isRecord(info.data) && isRecord(info.data.bot)
+        ? info.data.bot
+        : {};
+    const appName = typeof bot.app_name === "string" ? bot.app_name.trim() : "";
+    const openId = typeof bot.open_id === "string" ? bot.open_id.trim() : "";
+    if (openId) this.botOpenId = openId;
+    if (appName) this.selfBotName = appName;
+    this.botInfoFetched = true;
+    return { appName, openId };
+  }
+
+  private async ensureBotInfo(): Promise<void> {
+    if (this.botInfoFetched || Date.now() - this.botInfoAttemptedAtMs < 60_000) return;
+    if (!this.botInfoInFlight) {
+      this.botInfoInFlight = (async () => {
+        try {
+          const info = await this.apiJson("GET", "/open-apis/bot/v3/info", undefined, 5_000);
+          if (info.ok) {
+            this.applyBotInfoPayload(info);
+          } else {
+            this.botInfoAttemptedAtMs = Date.now();
+          }
+        } catch {
+          this.botInfoAttemptedAtMs = Date.now();
+        }
+      })().finally(() => {
+        this.botInfoInFlight = null;
+      });
+    }
+    await this.botInfoInFlight;
+  }
+
   async probe(): Promise<WorldTransportProbeResult> {
     if (!this.appId || !this.appSecret) {
       return {
@@ -323,10 +368,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
           httpStatus: info.status,
         };
       }
-      const bot = isRecord(info.raw?.bot) ? info.raw.bot : {};
-      const appName = typeof bot.app_name === "string" ? bot.app_name.trim() : "";
-      const openId = typeof bot.open_id === "string" ? bot.open_id.trim() : "";
-      if (openId) this.botOpenId = openId;
+      const { appName, openId } = this.applyBotInfoPayload(info);
       const identityLabel = appName
         ? openId
           ? `${appName} (${openId})`
@@ -392,9 +434,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     try {
       await this.getTenantAccessToken();
       const info = await this.apiJson("GET", "/open-apis/bot/v3/info").catch(() => null);
-      const bot = info && isRecord(info.raw?.bot) ? info.raw.bot : {};
-      if (typeof bot.open_id === "string" && bot.open_id) this.botOpenId = bot.open_id;
-      const appName = typeof bot.app_name === "string" && bot.app_name ? bot.app_name : undefined;
+      const { appName } = info?.ok ? this.applyBotInfoPayload(info) : { appName: "" };
       if (appName) {
         this.setStatus({
           identityLabel: this.botOpenId ? `${appName} (${this.botOpenId})` : appName,

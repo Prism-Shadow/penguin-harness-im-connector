@@ -8,7 +8,6 @@ import path from "node:path";
 import type {
   WorldChatKind,
   WorldHistoryAttachment,
-  WorldHistoryMessage,
   WorldOutboundButton,
 } from "../../shared/vocabulary.js";
 import {
@@ -24,6 +23,7 @@ import {
   type WorldTransportOutboundRequest,
   type WorldTransportOutboundResult,
 } from "../types.js";
+import { enrichFeishuHistoryItems } from "./feishu-enrichment.js";
 
 type FeishuOutboundAttachment = NonNullable<WorldTransportOutboundRequest["attachments"]>[number];
 
@@ -80,12 +80,20 @@ export interface FeishuApiJsonResponse<T = Record<string, unknown>> {
 export interface FeishuApiHost {
   readonly apiBaseUrl: string;
   readonly secrets: readonly string[];
+  readonly appId?: string;
+  readonly selfBotName?: string;
+  readonly selfOpenId?: string;
   getBotOpenId(): string | null;
+  getSelfOpenId?(): string | undefined;
+  getSelfBotName?(): string | undefined;
+  ensureBotInfo?(): Promise<void>;
+  resolveChatMemberNames?(chatId: string): Promise<ReadonlyMap<string, string>>;
   getTenantAccessToken(forceRefresh?: boolean): Promise<string>;
   apiJson<T = Record<string, unknown>>(
     method: "GET" | "POST" | "PATCH" | "DELETE",
     pathStr: string,
     body?: Record<string, unknown>,
+    timeoutMs?: number,
   ): Promise<FeishuApiJsonResponse<T>>;
 }
 
@@ -497,36 +505,6 @@ export function extractFeishuHistoryText(rawContent: string, msgType?: string): 
   return rawContent;
 }
 
-function mapFeishuHistoryItem(
-  item: Record<string, unknown>,
-  scopeKey: string,
-  seqId: number,
-  botOpenId: string | null,
-): WorldHistoryMessage {
-  const messageId = typeof item.message_id === "string" ? item.message_id : `fs_hist_${seqId}`;
-  const sender = isRecord(item.sender) ? item.sender : {};
-  const senderId = typeof sender.id === "string" ? sender.id : "fs_user";
-  const senderType = typeof sender.sender_type === "string" ? sender.sender_type : "user";
-  const bodyObj = isRecord(item.body) ? item.body : {};
-  const rawContent = typeof bodyObj.content === "string" ? bodyObj.content : "";
-  const msgType = typeof item.msg_type === "string" ? item.msg_type : undefined;
-  const text = extractFeishuHistoryText(rawContent, msgType);
-  const createTimeMs = Number(item.create_time);
-  return {
-    id: seqId,
-    scopeKey,
-    eventId: messageId,
-    platform: "feishu",
-    senderId,
-    direction:
-      senderType === "app" || (botOpenId !== null && senderId === botOpenId)
-        ? "outbound"
-        : "inbound",
-    body: text,
-    createdAtMs: Number.isFinite(createTimeMs) && createTimeMs > 0 ? createTimeMs : Date.now(),
-  };
-}
-
 /** Fetches remote chat or thread history messages from Feishu IM API with optional `afterMessageId` filter. */
 export async function fetchFeishuHistory(
   host: FeishuApiHost,
@@ -558,13 +536,13 @@ export async function fetchFeishuHistory(
       };
     }
     const rawItems = Array.isArray(res.data?.items) ? res.data.items : [];
-    const botOpenId = host.getBotOpenId();
-    const mapped: WorldHistoryMessage[] = [];
-    let seqId = 1;
-    for (const item of rawItems) {
-      if (!isRecord(item)) continue;
-      mapped.push(mapFeishuHistoryItem(item, req.scopeKey, seqId++, botOpenId));
-    }
+    const mapped = await enrichFeishuHistoryItems(
+      host,
+      req.scopeKey,
+      req.chatKind,
+      req.chatId,
+      rawItems,
+    );
     mapped.sort((a, b) => a.createdAtMs - b.createdAtMs);
     const afterId = req.afterMessageId?.trim();
     const filtered =

@@ -7,7 +7,12 @@
  * - Multi-attachment inbound media staging (`image`, `file`, `audio`, and `post` multi-image)
  */
 
-import type { WorldHistoryAttachment, WorldQuotedMessage } from "../../shared/vocabulary.js";
+import type {
+  WorldChatKind,
+  WorldHistoryAttachment,
+  WorldHistoryMessage,
+  WorldQuotedMessage,
+} from "../../shared/vocabulary.js";
 import { isRecord, type WorldTransportMediaStager } from "../types.js";
 import {
   downloadFeishuAttachment,
@@ -17,8 +22,10 @@ import {
 
 const MAX_CHAT_NAME_CACHE = 2_000;
 const MAX_MESSAGE_CACHE = 500;
-const MAX_MEMBER_CACHE = 500;
-const MEMBER_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_MEMBER_CACHE = 100;
+const MEMBER_CACHE_TTL_MS = 5 * 60 * 1000;
+const MEMBER_ERROR_COOLDOWN_MS = 60 * 1000;
+const MEMBER_FETCH_TIMEOUT_MS = 5_000;
 const MAX_QUOTED_TEXT_CHARS = 400;
 const MAX_TOPIC_TITLE_CHARS = 28;
 const MAX_MERGE_FORWARD_CHARS = 3_000;
@@ -26,7 +33,7 @@ const MAX_POST_IMAGES = 6;
 const MENTION_PLACEHOLDER_RE = /@_user_\d+\s*/g;
 
 interface MemberCacheEntry {
-  fetchedAtMs: number;
+  expiresAtMs: number;
   members: Map<string, string>;
 }
 
@@ -228,6 +235,193 @@ function extractSenderInfo(item: Record<string, unknown>): {
   };
 }
 
+function parseFeishuChatMembers(items: unknown): Map<string, string> {
+  const members = new Map<string, string>();
+  if (!Array.isArray(items)) return members;
+  for (const item of items) {
+    if (!isRecord(item)) continue;
+    const name = firstNonEmpty(item.name);
+    if (!name) continue;
+    const memberId = firstNonEmpty(item.member_id);
+    const openId = firstNonEmpty(item.open_id);
+    if (memberId) members.set(memberId, name);
+    if (openId) members.set(openId, name);
+  }
+  return members;
+}
+
+/** Bounded 5-minute TTL LRU cache of Feishu group member `open_id -> name` maps with 60s error cooldown. */
+export class FeishuMemberNameCache {
+  private readonly cache: BoundedLruCache<string, MemberCacheEntry>;
+  private readonly inFlight = new Map<string, Promise<ReadonlyMap<string, string>>>();
+
+  constructor(
+    private readonly host: FeishuApiHost,
+    private readonly opts: {
+      maxChats?: number;
+      ttlMs?: number;
+      errorCooldownMs?: number;
+    } = {},
+  ) {
+    this.cache = new BoundedLruCache<string, MemberCacheEntry>(opts.maxChats ?? MAX_MEMBER_CACHE);
+  }
+
+  clear(): void {
+    this.cache.clear();
+  }
+
+  async getChatMembers(chatId: string): Promise<ReadonlyMap<string, string>> {
+    const trimmed = chatId.trim();
+    if (!trimmed) return new Map();
+    const cached = this.cache.get(trimmed);
+    if (cached && Date.now() < cached.expiresAtMs) {
+      return cached.members;
+    }
+    let pending = this.inFlight.get(trimmed);
+    if (!pending) {
+      pending = this.fetchAndCache(trimmed).finally(() => {
+        this.inFlight.delete(trimmed);
+      });
+      this.inFlight.set(trimmed, pending);
+    }
+    return pending;
+  }
+
+  private async fetchAndCache(chatId: string): Promise<ReadonlyMap<string, string>> {
+    const ttlMs = this.opts.ttlMs ?? MEMBER_CACHE_TTL_MS;
+    const cooldownMs = this.opts.errorCooldownMs ?? MEMBER_ERROR_COOLDOWN_MS;
+    try {
+      const res = await this.host.apiJson<{ items?: unknown[] }>(
+        "GET",
+        `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members?member_id_type=open_id&page_size=100`,
+        undefined,
+        MEMBER_FETCH_TIMEOUT_MS,
+      );
+      if (!res.ok) {
+        const empty = new Map<string, string>();
+        this.cache.set(chatId, { expiresAtMs: Date.now() + cooldownMs, members: empty });
+        return empty;
+      }
+      const members = parseFeishuChatMembers(res.data?.items);
+      this.cache.set(chatId, { expiresAtMs: Date.now() + ttlMs, members });
+      return members;
+    } catch {
+      const empty = new Map<string, string>();
+      this.cache.set(chatId, { expiresAtMs: Date.now() + cooldownMs, members: empty });
+      return empty;
+    }
+  }
+}
+
+const hostMemberCaches = new WeakMap<FeishuApiHost, FeishuMemberNameCache>();
+
+/** Resolves a Feishu group's `open_id -> name` map via a per-host bounded 5-min TTL cache. */
+export async function resolveFeishuChatMemberNames(
+  host: FeishuApiHost,
+  chatId: string,
+): Promise<ReadonlyMap<string, string>> {
+  let cache = hostMemberCaches.get(host);
+  if (!cache) {
+    cache = new FeishuMemberNameCache(host);
+    hostMemberCaches.set(host, cache);
+  }
+  return cache.getChatMembers(chatId);
+}
+
+/** Resolves group member names for remote history only when at least one user item lacks a sender name. */
+export async function resolveFeishuHistoryMemberNames(
+  host: FeishuApiHost,
+  chatKind: WorldChatKind,
+  chatId: string,
+  items: readonly Record<string, unknown>[],
+): Promise<ReadonlyMap<string, string> | undefined> {
+  if (chatKind !== "group" || !chatId.trim()) return undefined;
+  const needsLookup = items.some((item) => {
+    const sender = isRecord(item.sender) ? item.sender : null;
+    if (!sender) return false;
+    const senderType = typeof sender.sender_type === "string" ? sender.sender_type : "";
+    return senderType === "user" && !firstNonEmpty(sender.name);
+  });
+  if (!needsLookup) return undefined;
+  try {
+    return host.resolveChatMemberNames
+      ? await host.resolveChatMemberNames(chatId)
+      : await resolveFeishuChatMemberNames(host, chatId);
+  } catch {
+    return undefined;
+  }
+}
+
+interface FeishuHistorySpeakerCtx {
+  appId?: string;
+  selfOpenId?: string;
+  selfBotName?: string;
+  memberNames?: ReadonlyMap<string, string>;
+}
+
+function mapFeishuHistoryItem(
+  item: Record<string, unknown>,
+  scopeKey: string,
+  seqId: number,
+  ctx: FeishuHistorySpeakerCtx,
+): WorldHistoryMessage {
+  const messageId = typeof item.message_id === "string" ? item.message_id : `fs_hist_${seqId}`;
+  const sender = isRecord(item.sender) ? item.sender : {};
+  const senderIdObj = isRecord(sender.sender_id) ? sender.sender_id : {};
+  const senderId = firstNonEmpty(sender.id, senderIdObj.open_id) ?? "fs_user";
+  const senderType = typeof sender.sender_type === "string" ? sender.sender_type : "";
+  const isBotSender =
+    senderType === "app" ||
+    Boolean(
+      senderId &&
+        ((ctx.appId && senderId === ctx.appId) || (ctx.selfOpenId && senderId === ctx.selfOpenId)),
+    );
+  const directName = firstNonEmpty(sender.name);
+  const senderLabel = isBotSender
+    ? ctx.selfBotName || undefined
+    : (ctx.memberNames?.get(senderId) ?? directName);
+  const bodyObj = isRecord(item.body) ? item.body : {};
+  const rawContent = typeof bodyObj.content === "string" ? bodyObj.content : "";
+  const msgType = typeof item.msg_type === "string" ? item.msg_type : undefined;
+  const text = extractFeishuHistoryText(rawContent, msgType);
+  const createTimeMs = Number(item.create_time);
+  return {
+    id: seqId,
+    scopeKey,
+    eventId: messageId,
+    platform: "feishu",
+    senderId,
+    ...(senderLabel ? { senderLabel } : {}),
+    direction: isBotSender ? "outbound" : "inbound",
+    body: text,
+    createdAtMs: Number.isFinite(createTimeMs) && createTimeMs > 0 ? createTimeMs : Date.now(),
+  };
+}
+
+/** Resolves bot identity and group member names (via 5-min TTL cache), then maps Feishu history items. */
+export async function enrichFeishuHistoryItems(
+  host: FeishuApiHost,
+  scopeKey: string,
+  chatKind: WorldChatKind,
+  chatId: string,
+  rawItems: readonly unknown[],
+): Promise<WorldHistoryMessage[]> {
+  const rawRecords = rawItems.filter(isRecord);
+  const needBotInfo =
+    rawRecords.length > 0 && host.ensureBotInfo && !(host.getSelfBotName?.() ?? host.selfBotName);
+  const [, memberNames] = await Promise.all([
+    needBotInfo ? host.ensureBotInfo!().catch(() => undefined) : Promise.resolve(),
+    resolveFeishuHistoryMemberNames(host, chatKind, chatId, rawRecords),
+  ]);
+  const ctx: FeishuHistorySpeakerCtx = {
+    appId: host.appId,
+    selfOpenId: host.getSelfOpenId?.() ?? host.selfOpenId ?? host.getBotOpenId() ?? undefined,
+    selfBotName: host.getSelfBotName?.() ?? host.selfBotName ?? undefined,
+    memberNames,
+  };
+  return rawRecords.map((item, idx) => mapFeishuHistoryItem(item, scopeKey, idx + 1, ctx));
+}
+
 /** Stateful per-transport enricher with shared bounded LRU chat, message, and group-member caches. */
 export class FeishuInboundEnricher {
   private readonly chatNameCache = new BoundedLruCache<string, string>(MAX_CHAT_NAME_CACHE);
@@ -236,15 +430,16 @@ export class FeishuInboundEnricher {
     MAX_MESSAGE_CACHE,
   );
   private readonly messageInFlight = new Map<string, Promise<Record<string, unknown>[] | null>>();
-  private readonly memberCache = new BoundedLruCache<string, MemberCacheEntry>(MAX_MEMBER_CACHE);
-  private readonly memberInFlight = new Map<string, Promise<Map<string, string> | null>>();
+  private readonly memberNameCache: FeishuMemberNameCache;
 
-  constructor(private readonly host: FeishuApiHost) {}
+  constructor(private readonly host: FeishuApiHost) {
+    this.memberNameCache = new FeishuMemberNameCache(host);
+  }
 
   clear(): void {
     this.chatNameCache.clear();
     this.messageCache.clear();
-    this.memberCache.clear();
+    this.memberNameCache.clear();
   }
 
   cacheGroupName(chatId: string, name: string): void {
@@ -309,47 +504,16 @@ export class FeishuInboundEnricher {
     return inFlight;
   }
 
-  private async fetchMemberMap(chatId: string): Promise<Map<string, string> | null> {
-    if (!chatId) return null;
-    const cached = this.memberCache.get(chatId);
-    if (cached && Date.now() - cached.fetchedAtMs < MEMBER_CACHE_TTL_MS) {
-      return cached.members;
-    }
-
-    let inFlight = this.memberInFlight.get(chatId);
-    if (!inFlight) {
-      inFlight = (async () => {
-        try {
-          const res = await this.host.apiJson<{ items?: unknown[] }>(
-            "GET",
-            `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members?member_id_type=open_id&page_size=100`,
-          );
-          if (!res.ok) return null;
-          const members = new Map<string, string>();
-          for (const item of Array.isArray(res.data?.items) ? res.data.items : []) {
-            if (!isRecord(item)) continue;
-            const openId = firstNonEmpty(item.member_id, item.open_id);
-            const name = firstNonEmpty(item.name);
-            if (openId && name) members.set(openId, name);
-          }
-          this.memberCache.set(chatId, { fetchedAtMs: Date.now(), members });
-          return members;
-        } catch {
-          return null;
-        }
-      })().finally(() => {
-        this.memberInFlight.delete(chatId);
-      });
-      this.memberInFlight.set(chatId, inFlight);
-    }
-    return inFlight;
+  /** Returns cached `open_id -> name` map for a Feishu group (5-min TTL, 60s error cooldown). */
+  resolveChatMemberNames(chatId: string): Promise<ReadonlyMap<string, string>> {
+    return this.memberNameCache.getChatMembers(chatId);
   }
 
-  /** Looks up a Feishu group member's display name by `open_id` using the 10-min TTL LRU cache. */
+  /** Looks up a Feishu group member's display name by `open_id` using the 5-min TTL LRU cache. */
   async resolveMemberName(chatId: string, openId: string): Promise<string | null> {
     if (!chatId || !openId) return null;
-    const members = await this.fetchMemberMap(chatId);
-    return members?.get(openId) ?? null;
+    const members = await this.memberNameCache.getChatMembers(chatId);
+    return members.get(openId) ?? null;
   }
 
   /** Resolves the quoted parent message snippet (truncated to 400 chars) with optional sender name. */
@@ -408,7 +572,7 @@ export class FeishuInboundEnricher {
     if (children.length === 0) return null;
 
     children.sort((a, b) => (Number(a.create_time) || 0) - (Number(b.create_time) || 0));
-    const memberMap = chatId ? await this.fetchMemberMap(chatId) : null;
+    const memberMap = chatId ? await this.memberNameCache.getChatMembers(chatId) : null;
     const lines: string[] = [];
 
     for (const child of children) {
