@@ -6,7 +6,19 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { AmspRecord } from "@prismshadow/penguin-core";
+import {
+  Environment,
+  registerHostToolGuard,
+  registerHostToolsProvider,
+  toolCall,
+  type AmspRecord,
+} from "@prismshadow/penguin-core";
+import {
+  createWorldAgentTools,
+  createWorldHostToolGuard,
+  READ_ONLY_EXTENSION_ACTIONS,
+  type WorldAgentToolsController,
+} from "../src/agent/index.js";
 import {
   SessionExtensionHintTracker,
   WorldCommandRegistry,
@@ -15,7 +27,11 @@ import {
   type WorldChannelsPort,
   type WorldTaskRunnerPort,
 } from "../src/engine/index.js";
-import type { WorldPlatform } from "../src/shared/vocabulary.js";
+import type {
+  WorldExtensionRunInput,
+  WorldPlatform,
+  WorldSessionTriggerOrigin,
+} from "../src/shared/vocabulary.js";
 import { MessagingHistoryRepo, openWorldDb, WorldStateRepo } from "../src/storage/index.js";
 import type { WorldTransportOutboundRequest } from "../src/transports/index.js";
 
@@ -609,5 +625,227 @@ describe("C38 Natural-Language Extension Proxy Execution & Cache-Friendly Hints"
 
     await sendTgMsg(7, "好的知道了");
     expect(getLastEnvelopeText()).toBe("好的知道了");
+  });
+});
+
+async function runAgentTool(
+  env: Environment,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<{ status: string; rawOutput: string; parsed: Record<string, unknown> }> {
+  const records: AmspRecord[] = [];
+  for await (const rec of env.executeTool({
+    toolCall: toolCall({ name, arguments: JSON.stringify(args), toolCallId: `tc_${name}_${Math.random().toString(36).slice(2, 7)}` }),
+  })) {
+    records.push(rec);
+  }
+  const payload = records[records.length - 1]!.payload as { type: string; output: string; status: string };
+  expect(payload.type).toBe("tool_call_output");
+  let parsed: Record<string, unknown> = {};
+  try { parsed = JSON.parse(payload.output) as Record<string, unknown>; } catch { parsed = { rawText: payload.output }; }
+  return { status: payload.status, rawOutput: payload.output, parsed };
+}
+
+async function createAgentToolNlHarness(sessionId = "sess_c39_nl_1") {
+  const base = await createNlRunHarness();
+  let currentTrigger: WorldSessionTriggerOrigin = { tier: "local_desktop", startedAtMs: 1_776_000_000_000 };
+  const blockedTools: string[] = [];
+
+  const agentController: WorldAgentToolsController & {
+    runExtensionCommand: (input: WorldExtensionRunInput) => ReturnType<WorldLiveController["runExtensionCommand"]>;
+  } = {
+    status: () => base.controller.status(),
+    explainEvent: (req) => base.controller.explainEvent(req),
+    buildScopeCapabilityMatrix: (input) => base.controller.buildScopeCapabilityMatrix(input),
+    getSetupGuides: () => base.controller.getSetupGuides(),
+    requestCrossGroupShare: (s, opts) => base.controller.requestCrossGroupShare(s, opts),
+    requestGroupReopenApproval: (s, opts) => base.controller.requestGroupReopenApproval(s, opts),
+    requestFileSendApproval: (s, opts) => base.controller.requestFileSendApproval(s, opts),
+    sendProactiveMessage: (args) => base.controller.sendProactiveMessage(args),
+    manageScopeBinding: (args) => base.controller.manageScopeBinding(args),
+    callScopeAction: (args) => base.controller.callScopeAction(args),
+    getActiveTriggerOrigin: () => currentTrigger,
+    getMemberToolPolicy: () => "chat_only",
+    recordToolGuardBlock: (input) => { blockedTools.push(input.toolName); },
+    getExtensionManager: () => base.controller.getExtensionManager(),
+    listExtensions: (filter) => base.controller.listExtensions(filter),
+    listRegisteredCommands: (scopeKey) => base.controller.listRegisteredCommands(scopeKey),
+    requestExtensionWriteApproval: (input) => base.controller.requestExtensionWriteApproval(input),
+    runExtensionCommand: (input) => base.controller.runExtensionCommand(input),
+  };
+
+  const tag = `c39_${Math.random().toString(36).slice(2, 8)}`;
+  const unregisterProvider = registerHostToolsProvider(tag, (ctx) =>
+    createWorldAgentTools({ worldState: base.worldState, messagingHistory: base.history, controller: agentController }, ctx),
+  );
+  const unregisterGuard = registerHostToolGuard(`${tag}_guard`, createWorldHostToolGuard(agentController));
+  activeCleanups.push(async () => { unregisterGuard(); unregisterProvider(); });
+
+  const env = new Environment({
+    workspaceDir: base.dir,
+    toolConfig: { customTools: [], mcpServers: [] },
+    sessionContext: { projectId: "p_c39", sessionId, agentId: "a_c39" },
+  });
+
+  return {
+    ...base, env, blockedTools,
+    guard: createWorldHostToolGuard(agentController),
+    setTrigger: (t: WorldSessionTriggerOrigin) => { currentTrigger = t; },
+  };
+}
+
+describe("C39 L5 world_extension action='run' & HostToolGuard Fine-Grained Enforcement", () => {
+  it("7) HostToolGuard allows untrusted_member to call world_extension(action='run') while STILL blocking all write/management actions", async () => {
+    const h = await createAgentToolNlHarness();
+    h.setTrigger({
+      tier: "untrusted_member", platform: "qq", botId: "bot_qq_1",
+      scopeKey: "qq/bot_qq_1/group/grp_a", chatKind: "group",
+      senderId: "member_42", senderLabel: "路人甲", startedAtMs: 1_776_000_000_000,
+    });
+    const ctx = { workspaceDir: h.dir, projectId: "p_c39", sessionId: "sess_c39_nl_1", agentId: "a_c39" };
+
+    // `run` MUST stay outside strictly read-only action set
+    expect(READ_ONLY_EXTENSION_ACTIONS.has("run")).toBe(false);
+
+    // HostToolGuard explicitly permits `action: "run"`
+    expect(await h.guard({ toolName: "world_extension", permission: "rw", args: { action: "run", commandText: "/签到" }, context: ctx })).toEqual({ allow: true });
+
+    // All write/management actions remain 100% hard-blocked for untrusted_member
+    for (const blockedAction of [
+      "save", "delete", "toggle", "install_pack", "import_bundle", "save_package",
+      "write_file", "set_config", "set_scope_policy", "reload", "rollback", "mode", "scaffold",
+    ]) {
+      const decision = await h.guard({ toolName: "world_extension", permission: "rw", args: { action: blockedAction, name: "demo" }, context: ctx });
+      expect(decision.allow).toBe(false);
+    }
+    for (const expected of ["save", "delete", "toggle", "install_pack", "import_bundle"]) {
+      expect(h.blockedTools).toContain(`world_extension:${expected}`);
+    }
+  });
+
+  it("8) untrusted_member world_extension(action='run') inherits real senderId/scopeKey, blocks cross_scope_denied, and blocks forged trusted_owner escalation", async () => {
+    const h = await createAgentToolNlHarness();
+    const extMgr = h.controller.getExtensionManager();
+    await extMgr.scaffoldExtension({ name: "daily-checkin", templateId: "point-checkin", scopeKey: "*" });
+    await extMgr.saveExtensionSource({
+      name: "owner-ops",
+      scopeKey: "*",
+      sourceCode: `export default {
+        name: "owner-ops", title: "主人运维", version: "1.0.0", description: "仅主人可执行",
+        commands: [{ name: "ownerop", description: "主人专属命令", permission: "trusted_owner" }],
+        async onCommand(cmd, ctx) {
+          return ctx.reply("OWNER_OK:" + cmd.senderTrustTier + ":" + cmd.senderId + ":" + cmd.scopeKey);
+        },
+      };`,
+    });
+
+    const groupA = "qq/bot_qq_1/group/grp_a";
+    const groupB = "qq/bot_qq_1/group/grp_b";
+    h.setTrigger({
+      tier: "untrusted_member",
+      platform: "qq",
+      botId: "bot_qq_1",
+      scopeKey: groupA,
+      chatKind: "group",
+      senderId: "member_real_77",
+      senderLabel: "小李",
+      startedAtMs: 1_776_000_000_000,
+    });
+
+    // 1) Runs /签到 cleanly without passing scopeKey -> auto-inherits origin scopeKey & real senderId
+    const checkinRes = await runAgentTool(h.env, "world_extension", {
+      action: "run",
+      commandText: "/签到",
+      deliver: true,
+    });
+    expect(checkinRes.parsed.ok).toBe(true);
+    expect(checkinRes.parsed.extName).toBe("daily-checkin");
+    expect(checkinRes.parsed.scopeKey).toBe(groupA);
+    expect(checkinRes.parsed.delivered).toBe(true);
+    expect(String(checkinRes.parsed.hint)).toContain("NO_REPLY");
+    expect(String(checkinRes.parsed.text)).toContain("小李");
+    expect(h.sentOutbound).toHaveLength(1);
+    const kvA = extMgr.listExtensionKv("daily-checkin", { scopeKey: groupA });
+    expect(kvA.map((e) => e.key)).toEqual(["checkin:member_real_77"]);
+
+    // 2) Cross-scope attempt against groupB is rejected with cross_scope_denied
+    const crossRes = await runAgentTool(h.env, "world_extension", {
+      action: "run",
+      commandText: "/签到",
+      scopeKey: groupB,
+      deliver: true,
+    });
+    expect(crossRes.parsed.ok).toBe(false);
+    expect(crossRes.parsed.errorCode).toBe("cross_scope_denied");
+    expect(extMgr.listExtensionKv("daily-checkin", { scopeKey: groupB })).toHaveLength(0);
+    expect(h.sentOutbound).toHaveLength(1);
+
+    // 3) Forged senderTrustTier / senderId / senderLabel from LLM args MUST be ignored -> permission_denied
+    const spoofRes = await runAgentTool(h.env, "world_extension", {
+      action: "run",
+      commandText: "/ownerop",
+      senderTrustTier: "local_desktop",
+      senderId: "local_desktop",
+      senderLabel: "桌面主人",
+    });
+    expect(spoofRes.parsed.ok).toBe(false);
+    expect(spoofRes.parsed.errorCode).toBe("permission_denied");
+  });
+
+  it("9) local_desktop world_extension(action='run') runs trusted_owner commands, targets explicit scopeKey, and falls back to session bound scopeKey", async () => {
+    const sessionId = "sess_c39_desktop_1";
+    const h = await createAgentToolNlHarness(sessionId);
+    const extMgr = h.controller.getExtensionManager();
+    await extMgr.saveExtensionSource({
+      name: "owner-ops",
+      scopeKey: "*",
+      sourceCode: `export default {
+        name: "owner-ops", title: "主人运维", version: "1.0.0", description: "仅主人可执行",
+        commands: [{ name: "ownerop", description: "主人专属命令", permission: "trusted_owner" }],
+        async onCommand(cmd, ctx) {
+          return ctx.reply("OWNER_OK:" + cmd.senderTrustTier + ":" + cmd.senderId + ":" + cmd.senderLabel + ":" + cmd.scopeKey);
+        },
+      };`,
+    });
+
+    const boundScope = "feishu/fs_bot/group/oc_bound";
+    const otherScope = "telegram/tg_bot/group/-100999";
+    h.worldState.upsertBinding({
+      name: "desktop-bound",
+      scopeKey: boundScope,
+      sessionId,
+      botId: "fs_bot",
+      platform: "feishu",
+      chatKind: "group",
+      chatLabel: "绑定测试群",
+      on: "mention",
+      observe: false,
+      back: "reply",
+      emit: "final",
+      split: false,
+      markdown: true,
+      retainHistory: false,
+      enabled: true,
+    });
+    h.setTrigger({ tier: "local_desktop", startedAtMs: 1_776_000_000_000 });
+
+    // 1) Explicit target scopeKey works from local_desktop
+    const explicitRes = await runAgentTool(h.env, "world_extension", {
+      action: "run",
+      commandText: "/ownerop",
+      scopeKey: otherScope,
+    });
+    expect(explicitRes.parsed.ok).toBe(true);
+    expect(explicitRes.parsed.scopeKey).toBe(otherScope);
+    expect(explicitRes.parsed.text).toBe(`OWNER_OK:local_desktop:local_desktop:桌面主人:${otherScope}`);
+
+    // 2) Omitted scopeKey resolves automatically to the session's bound scopeKey
+    const boundRes = await runAgentTool(h.env, "world_extension", {
+      action: "run",
+      command: "ownerop",
+    });
+    expect(boundRes.parsed.ok).toBe(true);
+    expect(boundRes.parsed.scopeKey).toBe(boundScope);
+    expect(boundRes.parsed.text).toBe(`OWNER_OK:local_desktop:local_desktop:桌面主人:${boundScope}`);
   });
 });

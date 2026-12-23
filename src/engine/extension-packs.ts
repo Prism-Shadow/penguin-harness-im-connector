@@ -50,7 +50,7 @@ const CAPABILITY_PLATFORMS_ORDER: readonly WorldPlatform[] = [
 ];
 
 export const EXTENSION_COLD_START_RECOMMENDATION =
-  "优先先看 curatedPacks，若 3 秒一键 install_pack 或微调配置与按群启停策略（scopePolicy / set_scope_policy）即可满足则勿重造轮子；长尾个性需求再通过 save_package 创建分层包（静态模板统一使用 ctx.template 避免 node:fs），并用 steps + mockSessionText + mockAttachment 完成多步试跑。受限模式运行在 Node --permission 底层硬隔离 Worker 中，跨机分享优先使用隐私剥离的 export_bundle / inspect_import / import_bundle 闭环。";
+  '优先先看 curatedPacks，若 3 秒一键 install_pack 或微调配置与按群启停策略（scopePolicy / set_scope_policy）即可满足则勿重造轮子；长尾个性需求再通过 save_package 创建分层包（静态模板统一使用 ctx.template 避免 node:fs），并用 steps + mockSessionText + mockAttachment 完成多步试跑。受限模式运行在 Node --permission 底层硬隔离 Worker 中，跨机分享优先使用隐私剥离的 export_bundle / inspect_import / import_bundle 闭环。用户用自然语言请求已安装扩展能力时，直接调用 world_extension(action="run", commandText="/...", deliver=true) 按真实身份代执行，勿自行编造替代。';
 
 /** First-party bundled curated packs shipped under `examples/extensions/`. */
 export const CURATED_EXTENSION_PACKS: readonly CuratedExtensionPackDef[] = [

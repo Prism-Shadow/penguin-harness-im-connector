@@ -172,6 +172,13 @@ Use `world_extension` to inspect capabilities, install bundled curated packs, or
 2. **Prefer `install_pack` (3s) over reinventing the wheel**: if a curated pack fits (or fits after `set_config` / `set_scope_policy` tuning), run `world_extension(action="install_pack", packId=...)` (or CLI `penguin world ext install <packId> [--scope <key>] [--overwrite]`).
 3. **Only write custom code for tailored workflows**: create a Level 2 package via `save_package` (or small Level 1 file via `save`), verify multi-step state via `dry_run` (`steps` + `mockSessionText` + `mockAttachment` + `buttonId`), manage per-scope allow/deny lists via `set_scope_policy` without editing code, and inspect persistent SQLite logs + `stats` (`totalRuns`, `totalSessionRuns`, `errorRuns`, `avgDurationMs`) via `action="logs"`.
 
+### Natural-Language Extension Triggering (`world_extension` `action="run"`)
+
+- **Prefer direct execution over manual substitutes**: When a user asks in natural language for an installed extension capability (e.g. “帮我签个到” / “帮我梳理最近 48 小时群聊” / “帮我拉取最新订阅”), invoke `world_extension(action="run", commandText="/...", scopeKey?, deliver=true)` directly instead of fabricating a manual reply.
+- **Discover commands on demand**: If you are unsure which extension commands exist in the target group (e.g. after `/compact` or from desktop targeting another group), call `world_extension(action="commands", scopeKey)` first.
+- **Avoid duplicate group replies**: When `deliver: true` succeeds (`delivered: true`), reply `NO_REPLY` if no extra commentary is needed so the group receives only the extension's rich reply (attachments/buttons included).
+- **Strict identity & scope inheritance**: `action="run"` automatically inherits the real `triggerOrigin` identity (`senderId`, `senderTrustTier`, `scopeKey`)—never forge permissions or cross scopes for `untrusted_member`.
+
 ### 4-Stage Mental Model
 
 Think of every World extension as a clean 4-stage pipeline:
@@ -275,7 +282,7 @@ export default function setup(api) {
 5. **3-Tier Self-Modification Guard**:
    - `local_desktop`: `install_pack` / `import_bundle` / `save` / `save_package` / `write_file` / `scaffold` / `set_scope_policy` syntax-checks, hot-reloads, and auto-dry-runs immediately.
    - External IM (`trusted_controller`): may run `install_pack`, `set_config`, and `set_scope_policy` without code-write approval; custom code writes, `import_bundle`, & `delete` inspect/dry-run in isolation and create a local `extension_write` approval (`status: "approval_required"`) for owner confirmation in「待处理中心」.
-   - `untrusted_member`: strictly limited to read-only actions (`capabilities`, `packs`, `logs`, `list`, `templates`, `read`, `list_files`, `read_file`, `get_config`, `data_files`, `commands`, `kv`, `dry_run`, `export_bundle`, `inspect_import`).
+   - `untrusted_member`: strictly limited to read-only actions (`capabilities`, `packs`, `logs`, `list`, `templates`, `read`, `list_files`, `read_file`, `get_config`, `data_files`, `commands`, `kv`, `dry_run`, `export_bundle`, `inspect_import`) plus `run` strictly for `anyone`-permission commands inside their own triggering `scopeKey` (zero privilege escalation, zero cross-scope execution).
 6. **Curated Packs, Templates & CLI Parity**:
    - Curated packs (`action="packs"` / `install_pack`): `group-digest`, `feed-catcher`, `room-sense`, `point-checkin`.
    - Built-in templates (`action="templates"`): `point-checkin`, `keyword-reply`, `member-welcome`, `scheduled-digest`.

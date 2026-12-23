@@ -23,7 +23,12 @@ import {
   listCuratedPacks,
 } from "../engine/extension-packs.js";
 import { renderExtensionTemplate } from "../engine/extension-templates.js";
-import type { WorldExtensionMode } from "../shared/vocabulary.js";
+import type {
+  WorldExtensionMode,
+  WorldExtensionRunInput,
+  WorldExtensionRunResult,
+  WorldSessionTriggerOrigin,
+} from "../shared/vocabulary.js";
 import {
   asNonEmptyString,
   asOptBool,
@@ -57,7 +62,7 @@ import {
   parseMode,
 } from "./tool-defs-extensions-pkg.js";
 
-const VALID_EXTENSION_ACTIONS = new Set([
+const EXTENSION_ACTIONS = [
   "capabilities",
   "packs",
   "install_pack",
@@ -79,6 +84,7 @@ const VALID_EXTENSION_ACTIONS = new Set([
   "set_scope_policy",
   "data_files",
   "dry_run",
+  "run",
   "reload",
   "rollback",
   "toggle",
@@ -86,7 +92,101 @@ const VALID_EXTENSION_ACTIONS = new Set([
   "delete",
   "commands",
   "kv",
-]);
+] as const;
+
+const VALID_EXTENSION_ACTIONS = new Set<string>(EXTENSION_ACTIONS);
+
+type ExtensionRunCapableController = {
+  runExtensionCommand?: (
+    input: WorldExtensionRunInput,
+  ) => Promise<WorldExtensionRunResult> | WorldExtensionRunResult;
+};
+
+function resolveSessionBoundScopeKey(
+  deps: WorldAgentToolsDeps,
+  sessionId?: string,
+): string | undefined {
+  if (!sessionId) return undefined;
+  const bindings = deps.worldState.listBindings();
+  const match =
+    bindings.find((b) => b.enabled && b.sessionId === sessionId) ??
+    bindings.find((b) => b.sessionId === sessionId);
+  return match?.scopeKey;
+}
+
+async function* handleRunExtensionAction(
+  deps: WorldAgentToolsDeps,
+  ctx: HostToolContext,
+  trigger: WorldSessionTriggerOrigin,
+  args: Record<string, unknown>,
+  execCtx: ToolExecutionContext,
+) {
+  const runner = (deps.controller as ExtensionRunCapableController).runExtensionCommand;
+  if (!runner) {
+    return yield* failFatal(
+      execCtx,
+      "extension_run_unavailable",
+      "当前运行时未启用扩展指令代执行通道（runExtensionCommand）。",
+      { action: "run" },
+    );
+  }
+
+  const requestedScopeKey =
+    asNonEmptyString(args["scopeKey"]) ?? asNonEmptyString(args["scope_key"]);
+  const originScopeKey = asNonEmptyString(trigger.scopeKey);
+
+  // CRITICAL ZERO-PRIVILEGE-ESCALATION IDENTITY INHERITANCE:
+  // Never accept senderTrustTier / senderId / senderLabel from LLM tool arguments.
+  // Always derive caller identity exclusively from `resolveTriggerOrigin`.
+  const isLocalDesktop = trigger.tier === "local_desktop";
+  const senderTrustTier = isLocalDesktop ? "local_desktop" : trigger.tier;
+  const senderId = isLocalDesktop ? "local_desktop" : asNonEmptyString(trigger.senderId);
+  const senderLabel = isLocalDesktop ? "桌面主人" : asNonEmptyString(trigger.senderLabel);
+
+  if (senderTrustTier === "untrusted_member") {
+    if (!originScopeKey || (requestedScopeKey && requestedScopeKey !== originScopeKey)) {
+      const msg =
+        "安全边界拦截：普通群成员仅允许在当前触发群空间内代执行扩展指令，严禁跨群调用。";
+      return yield* emitJsonResult(execCtx, {
+        ok: false,
+        action: "run",
+        scopeKey: requestedScopeKey ?? originScopeKey ?? "",
+        durationMs: 0,
+        delivered: false,
+        code: "cross_scope_denied",
+        errorCode: "cross_scope_denied",
+        error: msg,
+        reason: msg,
+      });
+    }
+  }
+
+  const scopeKey =
+    senderTrustTier === "untrusted_member"
+      ? originScopeKey!
+      : requestedScopeKey ??
+        originScopeKey ??
+        resolveSessionBoundScopeKey(deps, ctx.sessionId) ??
+        "";
+
+  const runInput: WorldExtensionRunInput = stripUndefined({
+    commandText: asNonEmptyString(args["commandText"]),
+    command: asNonEmptyString(args["command"]),
+    args: typeof args["args"] === "string" ? args["args"] : undefined,
+    name: asNonEmptyString(args["name"]),
+    scopeKey,
+    senderId,
+    senderLabel,
+    senderTrustTier,
+    deliver: asOptBool(args["deliver"]) ?? false,
+  });
+
+  const result = await runner.call(deps.controller, runInput);
+  return yield* emitJsonResult(execCtx, {
+    ...result,
+    ...(result.action ? {} : { action: "run" }),
+  });
+}
 
 function collectRuntimeAccountStatuses(deps: WorldAgentToolsDeps) {
   try {
@@ -482,18 +582,30 @@ async function* executeExtensionTool(
     return yield* failFatal(
       execCtx,
       "invalid_action",
-      '参数 action 必须为 "capabilities"、"packs"、"install_pack"、"export_bundle"、"inspect_import"、"import_bundle"、"logs"、"list"、"templates"、"scaffold"、"read"、"save"、"save_package"、"list_files"、"read_file"、"write_file"、"get_config"、"set_config"、"set_scope_policy"、"data_files"、"dry_run"、"reload"、"rollback"、"toggle"、"mode"、"delete"、"commands" 或 "kv" 之一。',
+      '参数 action 必须为 "capabilities"、"packs"、"install_pack"、"export_bundle"、"inspect_import"、"import_bundle"、"logs"、"list"、"templates"、"scaffold"、"read"、"save"、"save_package"、"list_files"、"read_file"、"write_file"、"get_config"、"set_config"、"set_scope_policy"、"data_files"、"dry_run"、"run"、"reload"、"rollback"、"toggle"、"mode"、"delete"、"commands" 或 "kv" 之一。',
     );
   }
 
   const trigger = resolveTriggerOrigin(deps.controller, ctx.sessionId);
-  if (!READ_ONLY_EXTENSION_ACTIONS.has(action) && trigger.tier === "untrusted_member") {
+  if (
+    !READ_ONLY_EXTENSION_ACTIONS.has(action) &&
+    action !== "run" &&
+    trigger.tier === "untrusted_member"
+  ) {
     return yield* denyUntrusted(
       execCtx,
       trigger.tier,
       `权限不足：当前消息来自未授权的普通群成员，严禁执行扩展代码写入或变更操作（world_extension ${action}）。请由获授权的可信主人审批或在电脑端操作。`,
       { action },
     );
+  }
+
+  if (action === "run") {
+    try {
+      return yield* handleRunExtensionAction(deps, ctx, trigger, args, execCtx);
+    } catch (err) {
+      return yield* failCaught(execCtx, err, { action });
+    }
   }
 
   const extMgr = deps.controller.getExtensionManager?.();
@@ -595,6 +707,83 @@ async function* executeExtensionTool(
   }
 }
 
+const EXTENSION_TOOL_DEFINITION: BuiltinTool["definition"] = {
+  name: "world_extension",
+  permission: "rw",
+  description:
+    "开发或推荐 IM 扩展插件前，第一步务必先调用 action='capabilities' 一次性获取全部钩子、ctx 原语、在线平台真实动作矩阵与内置精选包清单！" +
+    "管理 World 零依赖 ESM 扩展插件（Level 1 单文件与 Level 2 分层目录包：manifest.json + index.mjs + lib/* + SKILL.md + templates/*）：支持 capabilities、packs、install_pack、export_bundle（隐私剥离导出 .wext.json/.zip）、inspect_import（零执行静态安全预检）、import_bundle（受限模式软着陆安全导入）、logs（含 stats 汇总）、list、templates、scaffold、read、save、save_package、list_files、read_file、write_file、get_config、set_config、set_scope_policy（按群白名单/黑名单启停）、data_files、dry_run（支持 steps 多步连续状态试跑 + mockSessionText + mockAttachment + buttonId）、run（按真实触发身份自然语言代执行已启用扩展指令，支持 deliver=true 直投并返回 NO_REPLY 提示）、reload、rollback、toggle、mode、delete、commands、kv。" +
+    "内置 3 级自改安全守卫：普通群友仅允许只读、dry_run 及本群内 anyone 权限指令的 run 代执行（禁止跨群与提权）；电脑端主人与可信主人可一键 install_pack 安装官方精选包；电脑端主人 save/save_package/scaffold/write_file 自动执行语法校验、热加载并立即 dry_run 验证；外部 IM 会话触发自定义代码写入/删除时自动校验并提交 extension_write 本机审批，待主人在「待处理中心」确认后生效。\n" +
+    "FIRST STEP before recommending or building any IM extension: ALWAYS call action='capabilities' to inspect all 6 lifecycle hooks, flat ctx primitives, live platform action matrix, and bundled curated packs (group-digest, feed-catcher, room-sense, point-checkin). Prefer install_pack (3s) when a curated pack fits; use save_package + multi-step dry_run (steps + mockSessionText) for tailored extensions. Enforces 3-tier self-modification guard.",
+  parameters: {
+    type: "object",
+    required: ["action"],
+    properties: {
+      action: strProp("Extension operation / 扩展操作类型", EXTENSION_ACTIONS),
+      name: strProp("Extension slug name (or optional disambiguator for action='run') / 扩展唯一名称（run 时可选用于消歧）"),
+      commandText: strProp("Full slash command string for action='run' (e.g. '/群梳理 48' or '/签到') / 代执行的完整指令文本"),
+      command: strProp("Command verb without leading slash (optional alternative to commandText) for action='run' / 代执行的指令名（可选）"),
+      args: strProp("Optional argument string paired with command for action='run' / 代执行指令参数字符串（可选）"),
+      deliver: boolProp("For action='run': when true, delivers reply/attachments/buttons directly to scopeKey and returns a NO_REPLY hint (default false) / 为 true 时直投目标空间并返回 NO_REPLY 提示"),
+      packId: strProp("Curated bundled pack ID for install_pack (group-digest, feed-catcher, room-sense, point-checkin) / 内置精选包 ID"),
+      format: strProp('Export bundle format for export_bundle: "json" (.wext.json) or "zip" (base64 .zip) / 分享包导出格式', ["json", "zip"]),
+      bundle: objProp("Parsed world-ext-bundle@1 JSON object for inspect_import / import_bundle / 扩展分享包 JSON 对象"),
+      jsonText: strProp("Raw .wext.json text for inspect_import / import_bundle / 原始 .wext.json 文本"),
+      zipBase64: strProp("Base64-encoded .zip archive for inspect_import / import_bundle / Base64 编码的 .zip 扩展包"),
+      url: strProp("Remote HTTPS .wext.json / .zip or GitHub directory tree URL for inspect_import / import_bundle / 远程扩展分享包链接"),
+      initialScopes: {
+        type: "array" as const,
+        items: { type: "string" as const },
+        description: "Optional initial scopeKey whitelist for import_bundle (defaults to empty array for restricted soft-landing) / 导入后初始白名单群空间",
+      },
+      overwrite: boolProp("Whether install_pack or import_bundle overwrites an existing extension with the same name (default false) / 安装或导入时是否覆盖同名扩展"),
+      templateId: strProp("Built-in template ID for scaffold / 模板 ID", ["point-checkin", "keyword-reply", "member-welcome", "scheduled-digest"]),
+      sourceCode: strProp("Full ESM .mjs extension source code for save / 完整 ESM 源码"),
+      content: strProp("File UTF-8 content for write_file or alias of sourceCode / 文件内容或源码别名"),
+      files: objProp("Map of package-relative paths to UTF-8 contents for save_package (e.g. manifest.json, index.mjs, lib/stats.mjs, SKILL.md) / 目录包文件映射"),
+      manifest: objProp("Optional manifest.json object for save_package / 目录包 manifest 对象"),
+      skillMd: strProp("Optional SKILL.md prompt file content for save_package / 目录包 SKILL.md 内容"),
+      relPath: strProp("Package-relative or data-relative path for read_file, write_file, or data_files / 相对文件路径"),
+      config: objProp("Config patch key-value object for set_config / 扩展配置补丁对象"),
+      scopePolicy: objProp('Per-scope allow/deny policy for set_scope_policy ({ mode: "all" | "only" | "except", scopes: string[] }) / 按群白名单或黑名单作用域策略'),
+      scopeKey: strProp('Target scopeKey or "*" wildcard (default "*") / 生效空间或筛选空间'),
+      scope_key: strProp("Alias of scopeKey / scopeKey 别名"),
+      title: strProp("Human-readable extension title / 扩展展示标题"),
+      description: strProp("Extension description / 扩展功能说明"),
+      mode: strProp('Execution network mode: "standard" or "restricted" (no outbound fetch) / 运行模式', ["standard", "restricted"]),
+      enabled: boolProp("Enable or disable extension / 是否启用"),
+      note: strProp("Optional revision note / 版本备注"),
+      revision: numProp("Target revision number (positive integer) for rollback / 回滚目标版本号"),
+      prefix: strProp("Optional key/path prefix filter for kv or data_files / 键或路径前缀筛选"),
+      limit: numProp("Optional max entry count for kv / 返回条数上限"),
+      dryRunText: strProp("Optional message/command text to immediately dry-run after save/save_package/scaffold or in dry_run / 试运行触发文本（如 '/签到'）"),
+      text: strProp("Optional inbound text for dry_run / 试运行消息文本"),
+      kind: strProp("Optional WorldEvent kind for dry_run / 试运行事件类型", ["message", "notice", "reaction", "interaction", "schedule"]),
+      subType: strProp("Optional WorldEvent subType for dry_run (e.g. member_join, text) / 试运行事件子类型"),
+      platform: strProp("Optional platform for dry_run / 试运行平台"),
+      chatKind: strProp("Optional chatKind for dry_run (group|private) / 试运行会话类型", ["group", "private"]),
+      senderId: strProp("Optional senderId for dry_run / 试运行发送者 ID"),
+      senderLabel: strProp("Optional senderLabel for dry_run / 试运行发送者昵称"),
+      senderTrustTier: strProp("Optional senderTrustTier for dry_run / 试运行发送者信任级别", ["local_desktop", "trusted_controller", "untrusted_member"]),
+      mentioned: boolProp("Optional mentioned flag for dry_run / 试运行是否 @ 机器人"),
+      scheduleId: strProp("Optional schedule ID to trigger onSchedule in dry_run / 试运行定时任务 ID"),
+      outboundText: strProp("Optional outbound reply text to test onBeforeSend in dry_run / 试运行出站消息文本"),
+      mockSessionText: strProp("Optional mocked AI output text returned by ctx.session.run during dry_run / dry_run 时模拟 ctx.session.run 返回的文本"),
+      buttonId: strProp("Optional wext: button callback ID for interaction dry_run / 试运行原生按钮回调 ID"),
+      targetMessageId: strProp("Optional targetMessageId for reaction/interaction dry_run / 试运行目标消息 ID"),
+      rawMeta: objProp("Optional rawMeta payload for dry_run / 试运行附加元数据对象"),
+      mockAttachment: objProp("Optional mocked inbound attachment for dry_run ({ fileName?, mimeType?, content?, localPath? }) / dry_run 模拟多模态附件对象"),
+      steps: {
+        type: "array" as const,
+        items: { type: "object" as const },
+        description: "Optional ordered list of dry-run step inputs for stateful multi-step dry_run verification / 多步连续试运行事件序列",
+      },
+      testEvent: objProp("Optional structured WorldExtensionDryRunInput object for dry_run or post-save verification / 试运行事件对象"),
+    },
+    additionalProperties: false,
+  },
+};
+
 /** Builds the `world_extension` zero-dependency ESM extension lifecycle tool. */
 export function buildExtensionTool(
   deps: WorldAgentToolsDeps,
@@ -602,152 +791,7 @@ export function buildExtensionTool(
 ): BuiltinTool {
   return {
     name: "world_extension",
-    definition: {
-      name: "world_extension",
-      permission: "rw",
-      description:
-        "开发或推荐 IM 扩展插件前，第一步务必先调用 action='capabilities' 一次性获取全部钩子、ctx 原语、在线平台真实动作矩阵与内置精选包清单！" +
-        "管理 World 零依赖 ESM 扩展插件（Level 1 单文件与 Level 2 分层目录包：manifest.json + index.mjs + lib/* + SKILL.md + templates/*）：支持 capabilities、packs、install_pack、export_bundle（隐私剥离导出 .wext.json/.zip）、inspect_import（零执行静态安全预检）、import_bundle（受限模式软着陆安全导入）、logs（含 stats 汇总）、list、templates、scaffold、read、save、save_package、list_files、read_file、write_file、get_config、set_config、set_scope_policy（按群白名单/黑名单启停）、data_files、dry_run（支持 steps 多步连续状态试跑 + mockSessionText + mockAttachment + buttonId）、reload、rollback、toggle、mode、delete、commands、kv。" +
-        "内置 3 级自改安全守卫：普通群友仅允许只读与 dry_run；电脑端主人与可信主人可一键 install_pack 安装官方精选包；电脑端主人 save/save_package/scaffold/write_file 自动执行语法校验、热加载并立即 dry_run 验证；外部 IM 会话触发自定义代码写入/删除时自动校验并提交 extension_write 本机审批，待主人在「待处理中心」确认后生效。\n" +
-        "FIRST STEP before recommending or building any IM extension: ALWAYS call action='capabilities' to inspect all 6 lifecycle hooks, flat ctx primitives, live platform action matrix, and bundled curated packs (group-digest, feed-catcher, room-sense, point-checkin). Prefer install_pack (3s) when a curated pack fits; use save_package + multi-step dry_run (steps + mockSessionText) for tailored extensions. Enforces 3-tier self-modification guard.",
-      parameters: {
-        type: "object",
-        required: ["action"],
-        properties: {
-          action: strProp("Extension operation / 扩展操作类型", [
-            "capabilities",
-            "packs",
-            "install_pack",
-            "export_bundle",
-            "inspect_import",
-            "import_bundle",
-            "logs",
-            "list",
-            "templates",
-            "scaffold",
-            "read",
-            "save",
-            "save_package",
-            "list_files",
-            "read_file",
-            "write_file",
-            "get_config",
-            "set_config",
-            "set_scope_policy",
-            "data_files",
-            "dry_run",
-            "reload",
-            "rollback",
-            "toggle",
-            "mode",
-            "delete",
-            "commands",
-            "kv",
-          ]),
-          name: strProp("Extension slug name (letters/digits/-/_) / 扩展唯一名称"),
-          packId: strProp(
-            "Curated bundled pack ID for install_pack (group-digest, feed-catcher, room-sense, point-checkin) / 内置精选包 ID",
-          ),
-          format: strProp(
-            'Export bundle format for export_bundle: "json" (.wext.json) or "zip" (base64 .zip) / 分享包导出格式',
-            ["json", "zip"],
-          ),
-          bundle: objProp(
-            "Parsed world-ext-bundle@1 JSON object for inspect_import / import_bundle / 扩展分享包 JSON 对象",
-          ),
-          jsonText: strProp(
-            "Raw .wext.json text for inspect_import / import_bundle / 原始 .wext.json 文本",
-          ),
-          zipBase64: strProp(
-            "Base64-encoded .zip archive for inspect_import / import_bundle / Base64 编码的 .zip 扩展包",
-          ),
-          url: strProp(
-            "Remote HTTPS .wext.json / .zip or GitHub directory tree URL for inspect_import / import_bundle / 远程扩展分享包链接",
-          ),
-          initialScopes: {
-            type: "array" as const,
-            items: { type: "string" as const },
-            description:
-              "Optional initial scopeKey whitelist for import_bundle (defaults to empty array for restricted soft-landing) / 导入后初始白名单群空间",
-          },
-          overwrite: boolProp(
-            "Whether install_pack or import_bundle overwrites an existing extension with the same name (default false) / 安装或导入时是否覆盖同名扩展",
-          ),
-          templateId: strProp("Built-in template ID for scaffold / 模板 ID", [
-            "point-checkin",
-            "keyword-reply",
-            "member-welcome",
-            "scheduled-digest",
-          ]),
-          sourceCode: strProp("Full ESM .mjs extension source code for save / 完整 ESM 源码"),
-          content: strProp("File UTF-8 content for write_file or alias of sourceCode / 文件内容或源码别名"),
-          files: objProp("Map of package-relative paths to UTF-8 contents for save_package (e.g. manifest.json, index.mjs, lib/stats.mjs, SKILL.md) / 目录包文件映射"),
-          manifest: objProp("Optional manifest.json object for save_package / 目录包 manifest 对象"),
-          skillMd: strProp("Optional SKILL.md prompt file content for save_package / 目录包 SKILL.md 内容"),
-          relPath: strProp("Package-relative or data-relative path for read_file, write_file, or data_files / 相对文件路径"),
-          config: objProp("Config patch key-value object for set_config / 扩展配置补丁对象"),
-          scopePolicy: objProp(
-            'Per-scope allow/deny policy for set_scope_policy ({ mode: "all" | "only" | "except", scopes: string[] }) / 按群白名单或黑名单作用域策略',
-          ),
-          scopeKey: strProp('Target scopeKey or "*" wildcard (default "*") / 生效空间或筛选空间'),
-          scope_key: strProp("Alias of scopeKey / scopeKey 别名"),
-          title: strProp("Human-readable extension title / 扩展展示标题"),
-          description: strProp("Extension description / 扩展功能说明"),
-          mode: strProp('Execution network mode: "standard" or "restricted" (no outbound fetch) / 运行模式', [
-            "standard",
-            "restricted",
-          ]),
-          enabled: boolProp("Enable or disable extension / 是否启用"),
-          note: strProp("Optional revision note / 版本备注"),
-          revision: numProp("Target revision number (positive integer) for rollback / 回滚目标版本号"),
-          prefix: strProp("Optional key/path prefix filter for kv or data_files / 键或路径前缀筛选"),
-          limit: numProp("Optional max entry count for kv / 返回条数上限"),
-          dryRunText: strProp("Optional message/command text to immediately dry-run after save/save_package/scaffold or in dry_run / 试运行触发文本（如 '/签到'）"),
-          text: strProp("Optional inbound text for dry_run / 试运行消息文本"),
-          kind: strProp("Optional WorldEvent kind for dry_run / 试运行事件类型", [
-            "message",
-            "notice",
-            "reaction",
-            "interaction",
-            "schedule",
-          ]),
-          subType: strProp("Optional WorldEvent subType for dry_run (e.g. member_join, text) / 试运行事件子类型"),
-          platform: strProp("Optional platform for dry_run / 试运行平台"),
-          chatKind: strProp("Optional chatKind for dry_run (group|private) / 试运行会话类型", ["group", "private"]),
-          senderId: strProp("Optional senderId for dry_run / 试运行发送者 ID"),
-          senderLabel: strProp("Optional senderLabel for dry_run / 试运行发送者昵称"),
-          senderTrustTier: strProp("Optional senderTrustTier for dry_run / 试运行发送者信任级别", [
-            "local_desktop",
-            "trusted_controller",
-            "untrusted_member",
-          ]),
-          mentioned: boolProp("Optional mentioned flag for dry_run / 试运行是否 @ 机器人"),
-          scheduleId: strProp("Optional schedule ID to trigger onSchedule in dry_run / 试运行定时任务 ID"),
-          outboundText: strProp("Optional outbound reply text to test onBeforeSend in dry_run / 试运行出站消息文本"),
-          mockSessionText: strProp(
-            "Optional mocked AI output text returned by ctx.session.run during dry_run / dry_run 时模拟 ctx.session.run 返回的文本",
-          ),
-          buttonId: strProp(
-            "Optional wext: button callback ID for interaction dry_run / 试运行原生按钮回调 ID",
-          ),
-          targetMessageId: strProp(
-            "Optional targetMessageId for reaction/interaction dry_run / 试运行目标消息 ID",
-          ),
-          rawMeta: objProp("Optional rawMeta payload for dry_run / 试运行附加元数据对象"),
-          mockAttachment: objProp(
-            "Optional mocked inbound attachment for dry_run ({ fileName?, mimeType?, content?, localPath? }) / dry_run 模拟多模态附件对象",
-          ),
-          steps: {
-            type: "array" as const,
-            items: { type: "object" as const },
-            description:
-              "Optional ordered list of dry-run step inputs for stateful multi-step dry_run verification / 多步连续试运行事件序列",
-          },
-          testEvent: objProp("Optional structured WorldExtensionDryRunInput object for dry_run or post-save verification / 试运行事件对象"),
-        },
-        additionalProperties: false,
-      },
-    },
+    definition: EXTENSION_TOOL_DEFINITION,
     execute(args, execCtx) {
       return executeExtensionTool(deps, ctx, args, execCtx);
     },
