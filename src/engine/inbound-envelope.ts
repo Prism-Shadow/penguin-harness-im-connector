@@ -99,6 +99,17 @@ async function hydrateStagedAttachment(args: {
   }
 }
 
+function formatQuotedMessagePrefix(q: NonNullable<NormalizedFrame["quotedMessage"]>): string {
+  const sender = q.senderName?.trim() || "原消息";
+  const text = q.text.trim();
+  const attTag =
+    q.attachments && q.attachments.length > 0 ? `[附件: ${q.attachments.join(", ")}]` : "";
+  if (text && attTag) return `[引用回复 ${sender}: ${text} ${attTag}]`;
+  if (text) return `[引用回复 ${sender}: ${text}]`;
+  if (attTag) return `[引用回复 ${sender}: ${attTag}]`;
+  return `[引用回复原消息 #${q.id ?? q.msgIdx ?? "unknown"}（原内容未命中本机索引）]`;
+}
+
 /** Builds AMSP inbound records (`userText` JSON envelope + optional vision images & file lines). */
 export async function buildExternalInboundRecords(args: {
   binding: WorldBindingRecord;
@@ -109,9 +120,7 @@ export async function buildExternalInboundRecords(args: {
 }): Promise<AmspRecord[] | null> {
   const { binding, frame, isTrustedController } = args;
   const rawText = frame.text.slice(0, 4_000);
-  const quotePrefix = frame.quotedMessage
-    ? `[引用回复 ${frame.quotedMessage.senderName || "原消息"}: ${frame.quotedMessage.text}]`
-    : "";
+  const quotePrefix = frame.quotedMessage ? formatQuotedMessagePrefix(frame.quotedMessage) : "";
   const text = quotePrefix
     ? (rawText ? `${quotePrefix}\n${rawText}` : quotePrefix).slice(0, 4_000)
     : rawText;

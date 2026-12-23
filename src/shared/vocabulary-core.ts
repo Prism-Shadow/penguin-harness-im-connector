@@ -95,8 +95,12 @@ export interface WorldOutboundButton {
 
 export interface WorldQuotedMessage {
   id?: string;
+  /** Platform-specific reply/message index (e.g. QQ `ref_msg_idx` / `msg_idx`) for L4 history lookup. */
+  msgIdx?: string;
   senderName?: string;
   text: string;
+  /** Optional attachment labels/filenames associated with the quoted message. */
+  attachments?: string[];
 }
 
 export type WorldGitHubResourceKind = "issue" | "pr" | "discussion";

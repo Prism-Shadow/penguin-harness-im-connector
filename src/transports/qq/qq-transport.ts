@@ -29,6 +29,7 @@ import {
   type WorldTransportActionResult,
   type WorldTransportHistoryResult,
   type WorldTransportOptions,
+  type WorldTransportOutboundMessageRef,
   type WorldTransportOutboundRequest,
   type WorldTransportOutboundResult,
   type WorldTransportProbeResult,
@@ -49,9 +50,37 @@ const GROUP_INFO_NEGATIVE_TTL_MS = 10 * 60_000;
 
 interface QQSendResponseData {
   id?: string;
+  msg_idx?: string;
+  ext_info?: {
+    ref_idx?: string;
+    msg_idx?: string;
+  };
   message?: string;
   code?: number;
   err_code?: number;
+}
+
+function extractQQSendIds(data: QQSendResponseData | null | undefined): {
+  messageId?: string;
+  msgIdx?: string;
+} {
+  if (!data) return {};
+  const messageId =
+    typeof data.id === "string" && data.id.trim() !== "" ? data.id.trim() : undefined;
+  const extInfo = isRecord(data.ext_info) ? data.ext_info : undefined;
+  const rawIdx =
+    typeof data.msg_idx === "string"
+      ? data.msg_idx
+      : typeof extInfo?.msg_idx === "string"
+        ? extInfo.msg_idx
+        : typeof extInfo?.ref_idx === "string"
+          ? extInfo.ref_idx
+          : "";
+  const msgIdx = rawIdx.trim() !== "" ? rawIdx.trim() : undefined;
+  return {
+    ...(messageId ? { messageId } : {}),
+    ...(msgIdx ? { msgIdx } : {}),
+  };
 }
 
 function isQQDisallowedUrlError(errMsg: string, errCode: number | undefined): boolean {
@@ -521,7 +550,7 @@ export class QQWorldTransport implements WorldPlatformTransport {
     req: WorldTransportOutboundRequest,
     att: QQOutboundAttachment,
   ): Promise<
-    | { ok: true; messageId?: string; attachment: WorldHistoryAttachment }
+    | { ok: true; messageId?: string; msgIdx?: string; attachment: WorldHistoryAttachment }
     | { ok: false; errorCode: string; errorMessage: string }
   > {
     const bytes = await fs.readFile(att.filePath);
@@ -548,7 +577,7 @@ export class QQWorldTransport implements WorldPlatformTransport {
       };
     }
 
-    const mediaSend = await this.apiRequest<{ id?: string; message?: string }>(
+    const mediaSend = await this.apiRequest<QQSendResponseData>(
       "POST",
       `${scenePrefix}/messages`,
       {
@@ -568,9 +597,11 @@ export class QQWorldTransport implements WorldPlatformTransport {
       };
     }
 
+    const { messageId, msgIdx } = extractQQSendIds(mediaSend.data);
     return {
       ok: true,
-      ...(typeof mediaSend.data?.id === "string" ? { messageId: mediaSend.data.id } : {}),
+      ...(messageId ? { messageId } : {}),
+      ...(msgIdx ? { msgIdx } : {}),
       attachment: {
         kind: att.kind,
         label: fileName,
@@ -587,7 +618,7 @@ export class QQWorldTransport implements WorldPlatformTransport {
     req: WorldTransportOutboundRequest,
     chunkText: string,
   ): Promise<
-    | { ok: true; messageId?: string }
+    | { ok: true; messageId?: string; msgIdx?: string }
     | { ok: false; errorCode: string; errorMessage: string }
   > {
     const useMarkdown = req.markdown === true && !this.markdownRejectedByPlatform;
@@ -652,9 +683,11 @@ export class QQWorldTransport implements WorldPlatformTransport {
       };
     }
 
+    const { messageId, msgIdx } = extractQQSendIds(res.data);
     return {
       ok: true,
-      ...(typeof res.data?.id === "string" ? { messageId: res.data.id } : {}),
+      ...(messageId ? { messageId } : {}),
+      ...(msgIdx ? { msgIdx } : {}),
     };
   }
 
@@ -664,13 +697,25 @@ export class QQWorldTransport implements WorldPlatformTransport {
         ? `/v2/groups/${encodeURIComponent(req.chatId)}`
         : `/v2/users/${encodeURIComponent(req.chatId)}`;
     const sentAttachments: WorldHistoryAttachment[] = [];
+    const platformMessageIds: WorldTransportOutboundMessageRef[] = [];
     let lastMessageId: string | undefined;
+    let lastMsgIdx: string | undefined;
 
     try {
       for (const att of req.attachments ?? []) {
         const res = await this.uploadAndSendAttachment(scenePrefix, req, att);
         if (!res.ok) return res;
         if (res.messageId) lastMessageId = res.messageId;
+        if (res.msgIdx) lastMsgIdx = res.msgIdx;
+        const refId = res.messageId ?? res.msgIdx;
+        if (refId) {
+          platformMessageIds.push({
+            messageId: refId,
+            ...(res.msgIdx ? { msgIdx: res.msgIdx } : {}),
+            ...(res.attachment.fileName ? { fileName: res.attachment.fileName } : {}),
+            kind: att.kind,
+          });
+        }
         sentAttachments.push(res.attachment);
       }
 
@@ -681,12 +726,23 @@ export class QQWorldTransport implements WorldPlatformTransport {
           const res = await this.sendSingleTextChunk(scenePrefix, req, chunkText);
           if (!res.ok) return res;
           if (res.messageId) lastMessageId = res.messageId;
+          if (res.msgIdx) lastMsgIdx = res.msgIdx;
+          const refId = res.messageId ?? res.msgIdx;
+          if (refId) {
+            platformMessageIds.push({
+              messageId: refId,
+              ...(res.msgIdx ? { msgIdx: res.msgIdx } : {}),
+              kind: "text",
+            });
+          }
         }
       }
 
       return {
         ok: true,
         ...(lastMessageId ? { remoteMessageId: lastMessageId } : {}),
+        ...(lastMsgIdx ? { msgIdx: lastMsgIdx } : {}),
+        ...(platformMessageIds.length > 0 ? { platformMessageIds } : {}),
         ...(sentAttachments.length > 0 ? { attachments: sentAttachments } : {}),
       };
     } catch (err) {

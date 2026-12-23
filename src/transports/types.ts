@@ -120,10 +120,22 @@ export interface WorldTransportOutboundRequest {
   contextToken?: string;
 }
 
+/** Per-message platform delivery identifier (text chunk or individual media message). */
+export interface WorldTransportOutboundMessageRef {
+  messageId: string;
+  msgIdx?: string;
+  fileName?: string;
+  kind?: "text" | "image" | "file" | "voice" | "video";
+}
+
 /** Unified outbound message delivery result. */
 export interface WorldTransportOutboundResult {
   ok: boolean;
   remoteMessageId?: string;
+  /** Primary platform message index (e.g. QQ `msg_idx` / `ext_info.ref_idx`) when returned. */
+  msgIdx?: string;
+  /** Per-message real platform IDs for multi-part sends (e.g. QQ text + individual attachments). */
+  platformMessageIds?: WorldTransportOutboundMessageRef[];
   attachments?: WorldHistoryAttachment[];
   errorCode?: string;
   errorMessage?: string;

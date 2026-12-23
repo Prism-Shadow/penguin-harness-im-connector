@@ -45,6 +45,10 @@ import {
   tryStopExtensionRunsForTextCommand,
 } from "./extension-interactive-helpers.js";
 import { normalizeNonMessageFrame } from "./frame-normalizers.js";
+import {
+  enrichFrameQuotedMessage,
+  recordInboundMessageQuoteRef,
+} from "./message-quote-index.js";
 import type { DeferredScopeBuffer } from "./hook-filters.js";
 import {
   extractDiscordSlashCommand,
@@ -761,8 +765,9 @@ export async function runInboundIngest(
   host.rememberEvent(scopeKey, normalized.eventId);
   host.bumpInbound(nowMs);
   recordInboundSpeaker(host, normalized, scopeKey, initialBindings);
+  recordInboundMessageQuoteRef(host.messagingHistory, scopeKey, normalized);
 
-  let effectiveFrame = normalized;
+  let effectiveFrame = enrichFrameQuotedMessage(host.messagingHistory, scopeKey, normalized);
   let extensionHandoff = false;
   if (host.extensionManager) {
     const preGate = await runExtensionPreGate(host, {

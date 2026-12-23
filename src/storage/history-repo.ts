@@ -51,6 +51,7 @@ export interface MessagingHistory {
   ): WorldHistoryPolicy;
   append(input: AppendHistoryMessageInput, nowMs?: number): boolean;
   query(scopeKey: string, options?: QueryHistoryOptions): WorldScopeMessagesResponse;
+  findByEventId?(scopeKey: string, eventId: string): WorldHistoryMessage | null;
   countScope(scopeKey: string): number;
   purgeScope(scopeKey: string): number;
 }
@@ -268,6 +269,20 @@ export class MessagingHistoryRepo implements MessagingHistory {
       latestSeq,
       messages,
     };
+  }
+
+  findByEventId(scopeKey: string, eventId: string): WorldHistoryMessage | null {
+    this.ensureSchema();
+    const trimmedEventId = eventId.trim();
+    if (!trimmedEventId) return null;
+    const row = this.db
+      .prepare(
+        `SELECT * FROM messaging_history_messages
+         WHERE scope_key = ? AND event_id = ?
+         LIMIT 1`,
+      )
+      .get(scopeKey, trimmedEventId) as Record<string, unknown> | undefined;
+    return row ? mapMessageRow(row) : null;
   }
 
   countScope(scopeKey: string): number {

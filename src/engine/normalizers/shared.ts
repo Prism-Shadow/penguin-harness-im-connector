@@ -458,13 +458,23 @@ export function normalizeMessageParts(raw: unknown): WorldMessagePart[] | undefi
 export function normalizeQuotedMessage(raw: unknown): WorldQuotedMessage | undefined {
   if (!isRecord(raw)) return undefined;
   const text = typeof raw.text === "string" ? raw.text.trim() : "";
-  if (!text) return undefined;
-  const id = raw.id !== undefined && raw.id !== null ? String(raw.id).trim() : undefined;
+  const id = raw.id !== undefined && raw.id !== null ? String(raw.id).trim() : "";
+  const msgIdx = asNonEmptyString(raw.msgIdx);
   const senderName = asNonEmptyString(raw.senderName);
+  const attachments = Array.isArray(raw.attachments)
+    ? raw.attachments
+        .map((item) => (typeof item === "string" ? item.trim() : ""))
+        .filter((item) => item !== "")
+        .slice(0, 8)
+        .map((item) => item.slice(0, 160))
+    : [];
+  if (!text && !id && !msgIdx && attachments.length === 0) return undefined;
   return {
     ...(id ? { id } : {}),
+    ...(msgIdx ? { msgIdx } : {}),
     ...(senderName ? { senderName: senderName.slice(0, 80) } : {}),
     text: text.length > 400 ? `${text.slice(0, 400)}…` : text,
+    ...(attachments.length > 0 ? { attachments } : {}),
   };
 }
 

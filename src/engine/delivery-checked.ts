@@ -15,6 +15,7 @@ import fs from "node:fs";
 import type { MessagingHistory, WorldState } from "../storage/index.js";
 import { DELIVERY_STATE_LABELS } from "../capabilities/index.js";
 import type {
+  WorldTransportOutboundMessageRef,
   WorldTransportOutboundRequest,
   WorldTransportSupervisor,
 } from "../transports/index.js";
@@ -38,6 +39,7 @@ import {
   sha256Hex,
   type NormalizedFrame,
 } from "./frame-normalizers.js";
+import { recordMessageQuoteRef } from "./message-quote-index.js";
 
 // ---- Delivery & Runtime Constants ----
 
@@ -504,6 +506,8 @@ async function sendViaLiveTransport(
   transportDelivered?: boolean;
   transportError?: string;
   remoteMessageId?: string;
+  msgIdx?: string;
+  platformMessageIds?: WorldTransportOutboundMessageRef[];
   uploadedAttachments?: WorldHistoryAttachment[];
 }> {
   const { binding, chatId, threadId, replyToMessageId, text, markdown, attachments, buttons, metadata } =
@@ -551,10 +555,50 @@ async function sendViaLiveTransport(
   return {
     transportDelivered: true,
     ...(sendRes.remoteMessageId ? { remoteMessageId: sendRes.remoteMessageId } : {}),
+    ...(sendRes.msgIdx ? { msgIdx: sendRes.msgIdx } : {}),
+    ...(sendRes.platformMessageIds && sendRes.platformMessageIds.length > 0
+      ? { platformMessageIds: sendRes.platformMessageIds }
+      : {}),
     ...(sendRes.attachments && sendRes.attachments.length > 0
       ? { uploadedAttachments: sendRes.attachments }
       : {}),
   };
+}
+
+function recordOutboundQuoteRefs(
+  messagingHistory: MessagingHistory,
+  scopeKey: string,
+  fallbackId: string,
+  text: string,
+  liveRes: {
+    remoteMessageId?: string;
+    msgIdx?: string;
+    platformMessageIds?: WorldTransportOutboundMessageRef[];
+    uploadedAttachments?: WorldHistoryAttachment[];
+  },
+): void {
+  const allAttNames = (liveRes.uploadedAttachments ?? [])
+    .map((a) => a.fileName?.trim() || a.label?.trim() || "")
+    .filter((s) => s.length > 0);
+  if (liveRes.platformMessageIds && liveRes.platformMessageIds.length > 0) {
+    for (const ref of liveRes.platformMessageIds) {
+      const refAtts = ref.fileName ? [ref.fileName] : ref.kind === "text" && allAttNames.length > 0 ? allAttNames : undefined;
+      const refText = ref.kind === "text" ? text : "";
+      recordMessageQuoteRef(messagingHistory, scopeKey, [ref.messageId, ref.msgIdx], {
+        id: ref.messageId,
+        senderName: "机器人回复",
+        text: refText,
+        ...(refAtts ? { attachments: refAtts } : {}),
+      });
+    }
+  }
+  const primaryId = liveRes.remoteMessageId || fallbackId;
+  recordMessageQuoteRef(messagingHistory, scopeKey, [liveRes.remoteMessageId, liveRes.msgIdx, fallbackId], {
+    id: primaryId,
+    senderName: "机器人回复",
+    text,
+    ...(allAttNames.length > 0 ? { attachments: allAttNames } : {}),
+  });
 }
 
 /** Dispatches an outbound message through the active live transport and records receipt/activity/history. */
@@ -605,11 +649,13 @@ export async function deliverOutbound(
     at: receipt.deliveredAt,
   });
 
+  recordOutboundQuoteRefs(port.messagingHistory, binding.scopeKey, id, text, liveRes);
+
   if (port.messagingHistory.getPolicy(binding.scopeKey).retain) {
     port.messagingHistory.append(
       {
         scopeKey: binding.scopeKey,
-        eventId: id,
+        eventId: liveRes.remoteMessageId || id,
         platform: binding.platform,
         senderId: `bot:${binding.botId}`,
         senderLabel: "机器人回复",
