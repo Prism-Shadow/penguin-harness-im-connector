@@ -18,10 +18,15 @@ import type {
   WorldQuestionOption,
 } from "../shared/vocabulary.js";
 import {
+  createCommandMenuSyncCoordinator,
+  type CommandMenuSyncCoordinator,
+} from "./command-menu-sync.js";
+import {
   buildProactiveOpsPort,
   buildQuestionsPort,
   type ControllerPortsSource,
 } from "./controller-ports.js";
+import type { WorldExtensionManager, WorldExtensionManagerDeps } from "./extension-manager.js";
 import {
   abortExtensionRunsForScope,
   abortScopeTurnWithExtensions,
@@ -31,7 +36,6 @@ import {
   tryStopExtensionRunsForTextCommand,
   type ActiveExtensionSessionRun,
 } from "./extension-interactive-helpers.js";
-import type { WorldExtensionManagerDeps } from "./extension-manager.js";
 import { collectExtensionScopes } from "./extension-packages.js";
 import { callScopeAction, getScopeHistory, sendProactiveMessage } from "./proactive-ops.js";
 import { askUser } from "./questions.js";
@@ -54,7 +58,41 @@ export {
   abortScopeTurnWithExtensions,
   hasActiveExtensionRuns,
   tryStopExtensionRunsForTextCommand,
+  type CommandMenuSyncCoordinator,
 };
+
+/** Observes every `CommandRegistry.syncFromExtensions` call (hydrate/save/reload/rollback/toggle/delete). */
+export function attachExtensionCommandSyncHook(
+  extensionManager: WorldExtensionManager,
+  onCommandsChanged: (reason: string) => void,
+): void {
+  const registry = extensionManager.getCommandRegistry();
+  const originalSync = registry.syncFromExtensions.bind(registry);
+  registry.syncFromExtensions = (extensions) => {
+    originalSync(extensions);
+    onCommandsChanged("extension_changed");
+  };
+}
+
+/** Creates and wires the debounced command menu sync coordinator to live controller ports & extensions. */
+export function wireCommandMenuSync(
+  source: ControllerPortsSource,
+  opts?: { debounceMs?: number },
+): CommandMenuSyncCoordinator {
+  const coordinator = createCommandMenuSyncCoordinator({
+    worldState: source.deps.worldState,
+    transportSupervisor: source.transportSupervisor,
+    getCommandRegistry: () => source.extensionManager.getCommandRegistry(),
+    isOnline: source.isOnline,
+    recordActivity: source.recordActivity,
+    log: source.log,
+    ...(opts?.debounceMs !== undefined ? { debounceMs: opts.debounceMs } : {}),
+  });
+  attachExtensionCommandSyncHook(source.extensionManager, (reason) => {
+    coordinator.scheduleSync(reason);
+  });
+  return coordinator;
+}
 
 function stripThinkingTags(raw: string): string {
   return raw.replace(/<thinking>[\s\S]*?<\/thinking>/gi, "").trim();

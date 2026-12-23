@@ -14,13 +14,17 @@ import type {
   WorldApprovalRecord,
   WorldBindingRecord,
   WorldChatKind,
+  WorldEvent,
   WorldOutboxReceipt,
   WorldPlatform,
 } from "../shared/vocabulary.js";
+import type { WorldExtensionManager } from "./extension-manager.js";
+import { mapReplyButtons } from "./extension-pipeline.js";
 import {
   asNonEmptyString,
   MAX_OUTBOX_ENTRIES,
   PLATFORM_LABELS,
+  safeActivityPreview,
   WorldControllerError,
   type NormalizedFrame,
   type WorldIngestRequest,
@@ -621,4 +625,197 @@ export async function handleDiscordSlashCommand(
     return handleDiscordNewSlash(port, cmd, req, primary, enabledBindings, sendSlashReply);
   }
   return handleDiscordShareSlash(port, cmd, primary, allBindings, enabledBindings, sendSlashReply);
+}
+
+function buildSyntheticSlashBinding(
+  cmd: ParsedDiscordSlashCommand,
+  nowMs: number,
+  tag = "discord-slash",
+): WorldBindingRecord {
+  const nowIso = new Date(nowMs).toISOString();
+  return {
+    name: `${tag}:${cmd.botId}`,
+    scopeKey: cmd.scopeKey,
+    sessionId: `world_${tag}`,
+    botId: cmd.botId,
+    platform: "discord",
+    chatKind: cmd.chatKind,
+    chatLabel: cmd.chatLabel,
+    ...(cmd.topicLabel ? { topicLabel: cmd.topicLabel } : {}),
+    on: "mention",
+    observe: false,
+    back: "reply",
+    emit: "final",
+    split: false,
+    markdown: true,
+    retainHistory: false,
+    enabled: true,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+async function ackDiscordSlashInteractionBestEffort(
+  port: ImCommandsPort,
+  cmd: ParsedDiscordSlashCommand,
+): Promise<void> {
+  if (!cmd.interactionToken) return;
+  await port.transportSupervisor
+    .callAction("discord", cmd.botId, {
+      scopeKey: cmd.scopeKey,
+      chatId: cmd.chatId,
+      chatKind: cmd.chatKind,
+      ...(cmd.threadId ? { threadId: cmd.threadId } : {}),
+      action: "interaction.ack",
+      args: {
+        interactionId: cmd.interactionId,
+        interactionToken: cmd.interactionToken,
+        callbackType: 5,
+      },
+      eventId: cmd.interactionId,
+    })
+    .catch(() => {});
+}
+
+function buildDiscordSlashWorldEvent(args: {
+  cmd: ParsedDiscordSlashCommand;
+  cmdText: string;
+  primary?: WorldBindingRecord;
+  isTrusted: boolean;
+  nowMs: number;
+}): WorldEvent {
+  const { cmd, cmdText, primary, isTrusted, nowMs } = args;
+  return {
+    kind: "message",
+    subType: "text",
+    eventId: cmd.interactionId,
+    platform: "discord",
+    botId: cmd.botId,
+    scopeKey: cmd.scopeKey,
+    chatId: cmd.chatId,
+    chatKind: cmd.chatKind,
+    chatLabel: primary?.chatLabel ?? cmd.chatLabel,
+    ...(primary?.topicLabel ?? cmd.topicLabel ? { topicLabel: primary?.topicLabel ?? cmd.topicLabel } : {}),
+    ...(cmd.threadId ? { threadId: cmd.threadId } : {}),
+    senderId: cmd.senderId,
+    ...(cmd.senderLabel ? { senderLabel: cmd.senderLabel } : {}),
+    senderTrustTier: isTrusted ? "trusted_controller" : "untrusted_member",
+    mentioned: true,
+    text: cmdText,
+    timestamp: new Date(nowMs).toISOString(),
+    rawMeta: { discordSlashCommand: true, commandName: cmd.commandName, options: cmd.options },
+  };
+}
+
+/**
+ * Fallback handler for Discord Native Slash Commands outside the 6 built-ins:
+ * - Immediately ACKs the interaction (`interaction.ack`) so Discord never shows "Interaction failed"
+ * - Routes `/help` to `CommandRegistry.formatHelpMessage(...)`
+ * - Routes extension commands & aliases (e.g. `/digest args:72`) through `CommandRegistry` -> `onCommand`
+ */
+export async function handleDiscordExtensionSlashCommand(
+  port: ImCommandsPort,
+  extensionManager: WorldExtensionManager | undefined,
+  cmd: ParsedDiscordSlashCommand,
+  nowMs: number,
+): Promise<WorldIngestResult> {
+  await ackDiscordSlashInteractionBestEffort(port, cmd);
+  port.bumpInbound(nowMs);
+
+  const allBindings = port.worldState.listBindings();
+  const enabledBindings = allBindings.filter((b) => b.enabled && b.scopeKey === cmd.scopeKey);
+  const primary = enabledBindings[0] ?? allBindings.find((b) => b.scopeKey === cmd.scopeKey);
+  const sendSlashReply = (text: string, sessionIdOverride?: string) =>
+    sendDiscordSlashReply({ port, cmd, primary, nowMs, text, ...(sessionIdOverride ? { sessionIdOverride } : {}) });
+
+  if (cmd.commandName === "help") {
+    const helpText = extensionManager
+      ? extensionManager.formatHelpMessage(cmd.scopeKey)
+      : port.formatHelpMessage
+        ? port.formatHelpMessage(cmd.scopeKey)
+        : "📖 可用内置控制指令：/stop、/status、/sessions、/relay、/confirm、/approve、/reject、/help";
+    const receipt = await sendSlashReply(helpText);
+    return {
+      outcome: "observed",
+      reason: "discord_slash_help",
+      scopeKey: cmd.scopeKey,
+      eventId: cmd.interactionId,
+      ...(primary ? { sessionId: primary.sessionId, bindingNames: enabledBindings.map((b) => b.name) } : {}),
+      receipts: [receipt],
+    };
+  }
+  if (!extensionManager) {
+    return { outcome: "ignored", reason: "discord_slash_unhandled", scopeKey: cmd.scopeKey, eventId: cmd.interactionId };
+  }
+
+  const rawArgVal = cmd.options?.args;
+  const rawArgs =
+    typeof rawArgVal === "string"
+      ? rawArgVal.trim()
+      : typeof rawArgVal === "number" || typeof rawArgVal === "boolean"
+        ? String(rawArgVal)
+        : "";
+  const cmdText = rawArgs ? `/${cmd.commandName} ${rawArgs}` : `/${cmd.commandName}`;
+  const resolved = extensionManager.getCommandRegistry().resolveCommand(cmdText, cmd.scopeKey);
+  if (!resolved || resolved.kind !== "extension") {
+    const receipt = await sendSlashReply(`未找到当前频道可用的指令 /${cmd.commandName}，请发送 /help 查看可用指令列表。`);
+    return { outcome: "ignored", reason: "discord_slash_unknown_command", scopeKey: cmd.scopeKey, eventId: cmd.interactionId, receipts: [receipt] };
+  }
+
+  const worldEvent = buildDiscordSlashWorldEvent({
+    cmd,
+    cmdText,
+    ...(primary ? { primary } : {}),
+    isTrusted: port.isTrustedController("discord", cmd.botId, cmd.senderId),
+    nowMs,
+  });
+  const dispatch = await extensionManager.dispatchPreGateEvent(worldEvent);
+  if (!dispatch.handled || dispatch.decision.action === "next") {
+    return { outcome: "ignored", reason: "discord_slash_unhandled", scopeKey: cmd.scopeKey, eventId: cmd.interactionId };
+  }
+  if (dispatch.decision.action === "drop") {
+    return { outcome: "ignored", reason: dispatch.decision.reason ?? "extension_drop", scopeKey: cmd.scopeKey, eventId: cmd.interactionId };
+  }
+  if (dispatch.decision.action !== "reply") {
+    return { outcome: "ignored", reason: "discord_slash_unhandled", scopeKey: cmd.scopeKey, eventId: cmd.interactionId };
+  }
+
+  const attachments =
+    dispatch.decision.files?.length && dispatch.extName
+      ? extensionManager.resolveReplyAttachments(dispatch.extName, dispatch.decision.files)
+      : undefined;
+  const buttons = mapReplyButtons(dispatch.extName, dispatch.decision.buttons, "discord");
+  const deliveryBinding = primary ?? buildSyntheticSlashBinding(cmd, nowMs, "extension");
+  const receipt =
+    (attachments && attachments.length > 0) || (buttons && buttons.length > 0)
+      ? await port.deliverOutbound({
+          binding: deliveryBinding,
+          chatId: cmd.chatId,
+          ...(cmd.threadId ? { threadId: cmd.threadId } : {}),
+          text: dispatch.decision.text,
+          markdown: dispatch.decision.markdown ?? deliveryBinding.markdown,
+          ...(attachments && attachments.length > 0 ? { attachments } : {}),
+          ...(buttons ? { buttons } : {}),
+          activitySummary: `扩展「${dispatch.extName ?? "extension"}」通过 Discord 斜杠命令响应 /${cmd.commandName}（零 Token）`,
+        })
+      : await sendSlashReply(dispatch.decision.text);
+
+  port.recordActivity({
+    kind: "extension",
+    status: dispatch.permissionDenied ? "warning" : "ok",
+    platform: "discord",
+    scopeKey: cmd.scopeKey,
+    chatLabel: deliveryBinding.chatLabel,
+    ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+    summary: `扩展「${dispatch.extName ?? "extension"}」已处理 Discord 斜杠命令 /${cmd.commandName}（零 Token）`,
+    ...(safeActivityPreview(dispatch.decision.text) ? { detail: safeActivityPreview(dispatch.decision.text) } : {}),
+  });
+  return {
+    outcome: dispatch.permissionDenied ? "denied" : "observed",
+    reason: dispatch.permissionDenied ? (dispatch.decision.reason ?? "extension_command_denied") : "extension_reply",
+    scopeKey: cmd.scopeKey,
+    eventId: cmd.interactionId,
+    ...(primary?.sessionId ? { sessionId: primary.sessionId } : {}),
+    receipts: [receipt],
+  };
 }

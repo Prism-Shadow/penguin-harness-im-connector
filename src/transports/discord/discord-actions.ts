@@ -37,6 +37,7 @@ import {
   splitDiscordMessage,
   type DiscordChannelMeta,
 } from "./discord-format.js";
+import { buildDiscordSyncCommands } from "../command-sync-helpers.js";
 
 export { DISCORD_DEFAULT_CHUNK_LIMIT, DISCORD_MAX_MESSAGE_CHARS, normalizeDiscordEmojiForUrl, splitDiscordMessage };
 
@@ -474,13 +475,14 @@ async function handleDiscordCommandsSync(
     guildId = meta?.guildId ?? "";
   }
 
+  const commands = buildDiscordSyncCommands(req.args?.commands, DEFAULT_DISCORD_SLASH_COMMANDS);
   const endpoint = guildId
     ? `${host.apiBaseUrl}/applications/${encodeURIComponent(appId)}/guilds/${encodeURIComponent(guildId)}/commands`
     : `${host.apiBaseUrl}/applications/${encodeURIComponent(appId)}/commands`;
   const res = await fetch(endpoint, {
     method: "PUT",
     headers: host.authHeaders({ "content-type": "application/json" }),
-    body: JSON.stringify(DEFAULT_DISCORD_SLASH_COMMANDS),
+    body: JSON.stringify(commands),
     signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
   });
   const body = (await res.json().catch(() => null)) as unknown;
@@ -497,7 +499,7 @@ async function handleDiscordCommandsSync(
         .filter(isRecord)
         .map((c) => (typeof c.name === "string" ? c.name : ""))
         .filter(Boolean)
-    : DEFAULT_DISCORD_SLASH_COMMANDS.map((c) => c.name);
+    : commands.map((c) => (typeof c.name === "string" ? c.name : "")).filter(Boolean);
   return {
     ok: true,
     action: req.action,
@@ -778,6 +780,7 @@ export async function callDiscordAction(
         return await handleDiscordReactionAdd(host, req);
       case "discord.channel.info":
         return await handleDiscordChannelInfo(host, req);
+      case "commands.sync":
       case "discord.commands.sync":
         return await handleDiscordCommandsSync(host, req);
       case "interaction.ack":

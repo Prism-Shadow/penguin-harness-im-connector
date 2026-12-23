@@ -18,7 +18,7 @@ import { manageScopeBinding, splitScopeToIndependentSession } from "./binding-ma
 import { buildAccountSettingsPort, buildApprovalsPort, buildAuthVaultHost, buildAutoSessionPort, buildDeliveryPort, buildImCommandsPort, buildLifecycleHost, buildProactiveOpsPort, buildQuestionsPort, buildTransportStatusPort, buildTurnDispatcherPort, buildWorkersHost, type ControllerPortsSource } from "./controller-ports.js";
 import { WorldExtensionManager } from "./extension-manager.js";
 import { buildExtWriteApprovalInput, type WorldRequestExtensionWriteApprovalInput } from "./extension-pipeline.js";
-import { abortScopeTurnWithExtensions, buildExtensionManagerDeps } from "./extension-runtime-wiring.js";
+import { abortScopeTurnWithExtensions, buildExtensionManagerDeps, wireCommandMenuSync, type CommandMenuSyncCoordinator } from "./extension-runtime-wiring.js";
 import { captureScriptSnapshotForRule, dispatchCircuitBreakerAlert, FilterCircuitBreakerTracker, FilterSourceError, readFilterSource, rollbackFilterRevision, syncFilterRulesFromDir, testFilterRule, writeFilterSource, type FilterCircuitBreakerTripEvent, type SyncFilterRulesFromDirOptions, type TestFilterRuleInput, type WorldFilterDirSyncResult, type WorldFilterRollbackResult, type WriteFilterSourceResult } from "./filter-revisions.js";
 import { compilePersistedInboundRule, compilePersistedOutboundRule, evaluateOutboundFilterChain, PERSISTED_FILTER_PREFIX, validatePersistedFilterInput, type CompiledPersistedInboundRule, type CompiledPersistedOutboundRule, type DeferredScopeBuffer, type WorldOutboundFilterFn } from "./hook-filters.js";
 import { relaySession } from "./im-commands.js";
@@ -50,6 +50,7 @@ export class WorldLiveController {
   private readonly oneTimeAuthManager: OneTimeAuthTokenManager;
   private readonly filterCircuitBreaker = new FilterCircuitBreakerTracker();
   private readonly watermarkTracker: TransportWatermarkTracker;
+  private readonly commandMenuSync: CommandMenuSyncCoordinator;
   private readonly portsSource: ControllerPortsSource;
   private circuitBreakerListener: ((event: FilterCircuitBreakerTripEvent) => void | Promise<void>) | null = null;
 
@@ -127,6 +128,8 @@ export class WorldLiveController {
       },
       onStatusChange: (status) => {
         handleTransportStatusChange(buildTransportStatusPort(this.portsSource), status);
+        if (status.state === "connected") this.commandMenuSync?.scheduleSync("transport_online");
+        else if (status.state === "disconnected" || status.state === "error") this.commandMenuSync?.invalidateBot(status.platform, status.botId);
       },
       log: this.log,
     });
@@ -139,6 +142,7 @@ export class WorldLiveController {
       }),
     );
     this.portsSource = this.createPortsSource();
+    this.commandMenuSync = wireCommandMenuSync(this.portsSource);
   }
 
   private createPortsSource(): ControllerPortsSource {
@@ -264,6 +268,7 @@ export class WorldLiveController {
     this.hydratePersistedFilters();
     await this.extensionManager.hydrateExtensions();
     await this.syncAsync();
+    this.commandMenuSync.scheduleSync("startup");
     this.syncOutputHooks();
     this.log(
       `[world] live controller started (protocol=v${BUILTIN_WORLD_PROTOCOL_MAJOR}, receivers=${this.mounted.size}, outputHooks=${this.outputHookUnsubs.size}, inFilters=${this.persistedInboundRules.length}, outFilters=${this.persistedOutboundRules.length})`,
@@ -293,6 +298,7 @@ export class WorldLiveController {
   }
 
   stop(): void {
+    this.commandMenuSync.dispose();
     this.flushTransportWatermarks();
     disposeControllerResources(buildLifecycleHost(this.portsSource));
     void this.transportSupervisor.stopAll();
@@ -301,6 +307,7 @@ export class WorldLiveController {
   }
 
   async stopAsync(): Promise<void> {
+    this.commandMenuSync.dispose();
     this.flushTransportWatermarks();
     disposeControllerResources(buildLifecycleHost(this.portsSource));
     await this.transportSupervisor.stopAll();

@@ -30,6 +30,7 @@ import {
   TELEGRAM_MAX_TEXT_CHARS,
   telegramHtmlOf,
 } from "./telegram-html.js";
+import { sanitizeTelegramCommands } from "../command-sync-helpers.js";
 
 const TRANSFER_TIMEOUT_MS = 60_000;
 
@@ -562,6 +563,30 @@ async function handleTelegramReactionAdd(
   };
 }
 
+async function handleTelegramCommandsSync(
+  host: TelegramActionsHost,
+  req: TelegramActionRequest,
+): Promise<WorldTransportActionResult> {
+  const commands = sanitizeTelegramCommands(req.args?.commands);
+  const res = await host.callMethod<unknown>("setMyCommands", { commands });
+  if (!res.ok) {
+    return tgActionFail(
+      req.action,
+      `telegram_commands_sync_${res.errorCode ?? res.status}`,
+      res.description ?? `同步 Telegram 指令菜单失败 (HTTP ${res.status})`,
+      host.secrets,
+    );
+  }
+  return {
+    ok: true,
+    action: req.action,
+    result: {
+      syncedCount: commands.length,
+      commands: commands.map((c) => c.command),
+    },
+  };
+}
+
 /** Dispatches a Telegram platform-specific action to its focused handler. */
 export async function callTelegramAction(
   host: TelegramActionsHost,
@@ -569,6 +594,9 @@ export async function callTelegramAction(
 ): Promise<WorldTransportActionResult> {
   try {
     switch (req.action) {
+      case "commands.sync":
+      case "telegram.commands.sync":
+        return await handleTelegramCommandsSync(host, req);
       case "telegram.chat.info":
         return await handleTelegramChatInfo(host, req);
       case "telegram.topic.create":

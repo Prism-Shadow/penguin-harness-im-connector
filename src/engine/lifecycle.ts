@@ -53,6 +53,7 @@ import {
   type ImCommandsPort,
 } from "./im-commands.js";
 import {
+  handleDiscordExtensionSlashCommand,
   handleDiscordSlashCommand,
   handleStopCallbackFrame,
   handleTextApprovalCommand,
@@ -431,6 +432,8 @@ export function normalizeInboundFrame(
 
 // ---- Fast-Path Callbacks & Inbound Frame Orchestration ----
 
+const BUILTIN_DISCORD_SLASH_VERBS = new Set(["status", "new", "share", "stop", "sessions", "relay"]);
+
 async function tryHandleFastPathCallbacks(
   host: ControllerLifecycleHost,
   req: WorldIngestRequest,
@@ -455,18 +458,13 @@ async function tryHandleFastPathCallbacks(
     return await runExtensionButtonInteraction(host, { parsed: extButton, nowMs });
   }
   const slashCmd = extractDiscordSlashCommand(req);
-  if (
-    slashCmd &&
-    (slashCmd.commandName === "status" ||
-      slashCmd.commandName === "new" ||
-      slashCmd.commandName === "share" ||
-      slashCmd.commandName === "stop" ||
-      slashCmd.commandName === "sessions" ||
-      slashCmd.commandName === "relay")
-  ) {
-    const res = await handleDiscordSlashCommand(host.getImCommandsPort(), slashCmd, req, nowMs);
-    if (slashCmd.commandName === "stop" && res.outcome !== "denied") await abortExtensionRunsForScope(res.scopeKey);
-    return res;
+  if (slashCmd) {
+    if (BUILTIN_DISCORD_SLASH_VERBS.has(slashCmd.commandName)) {
+      const res = await handleDiscordSlashCommand(host.getImCommandsPort(), slashCmd, req, nowMs);
+      if (slashCmd.commandName === "stop" && res.outcome !== "denied") await abortExtensionRunsForScope(res.scopeKey);
+      return res;
+    }
+    return await handleDiscordExtensionSlashCommand(host.getImCommandsPort(), host.extensionManager, slashCmd, nowMs);
   }
   return null;
 }
