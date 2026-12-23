@@ -12,10 +12,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AmspRecord } from "@prismshadow/penguin-core";
 import { extractExtensionButtonInteraction } from "../src/engine/extension-button-router.js";
 import { extractJsonFromText } from "../src/engine/extension-interactive-helpers.js";
+import { callDiscordAction } from "../src/transports/discord/discord-actions.js";
+import { callFeishuAction } from "../src/transports/feishu/feishu-api.js";
 import { callTelegramAction } from "../src/transports/telegram/telegram-actions.js";
 import {
   hasActiveExtensionRuns,
@@ -162,6 +164,9 @@ async function createInteractiveHarness(opts?: { nowMs?: number }) {
     calledActions.push({ platform, botId, action: req.action, ...(req.args ? { args: req.args } : {}) });
     const override = actionOverride?.(platform, req.action);
     if (override) return override;
+    if (req.action === "message.edit" && platform !== "telegram" && platform !== "discord" && platform !== "feishu") {
+      return { ok: false, errorCode: "unsupported_action" };
+    }
     return { ok: true };
   };
   supervisor.downloadAttachment = async (platform, botId, req) => {
@@ -233,7 +238,7 @@ describe("C19.1 wext: Automatic Platform ACK, updateOrigin: true In-Place Edit &
 };`,
     });
 
-    // 1. Telegram: immediate answerCallbackQuery + telegram.message.edit (no new sendMessage)
+    // 1. Telegram: immediate unified interaction.ack + message.edit (no new sendMessage)
     const tgRes = await h.controller.ingestFrame({
       platform: "telegram",
       botId: "tg1",
@@ -249,10 +254,10 @@ describe("C19.1 wext: Automatic Platform ACK, updateOrigin: true In-Place Edit &
     expect(tgRes).toMatchObject({ outcome: "observed", reason: "extension_button_updated" });
     expect(tgRes.receipts?.[0]?.text).toBe("UPDATED:page_2");
     expect(h.sentOutbound).toHaveLength(0);
-    expect(h.calledActions.some((a) => a.platform === "telegram" && a.action === "telegram.callback.answer" && a.args?.callbackQueryId === "cq_9001")).toBe(true);
-    expect(h.calledActions.some((a) => a.platform === "telegram" && a.action === "telegram.message.edit" && a.args?.messageId === "777" && a.args?.text === "UPDATED:page_2")).toBe(true);
+    expect(h.calledActions.some((a) => a.platform === "telegram" && a.action === "interaction.ack" && a.args?.callbackQueryId === "cq_9001")).toBe(true);
+    expect(h.calledActions.some((a) => a.platform === "telegram" && a.action === "message.edit" && a.args?.messageId === "777" && a.args?.text === "UPDATED:page_2" && Array.isArray(a.args?.buttons))).toBe(true);
 
-    // 2. Discord: extracts interactionToken, sends discord.interaction.ack + discord.message.edit with components
+    // 2. Discord: extracts interactionToken, sends unified interaction.ack + message.edit with unified buttons
     const dcParsed = extractExtensionButtonInteraction({
       platform: "discord",
       botId: "dc1",
@@ -291,13 +296,14 @@ describe("C19.1 wext: Automatic Platform ACK, updateOrigin: true In-Place Edit &
     });
     expect(dcRes).toMatchObject({ outcome: "observed", reason: "extension_button_updated" });
     expect(h.sentOutbound).toHaveLength(0);
-    expect(h.calledActions.some((a) => a.platform === "discord" && a.action === "discord.interaction.ack" && a.args?.interactionToken === "dc_tok_secret_55")).toBe(true);
-    const dcEdit = h.calledActions.find((a) => a.platform === "discord" && a.action === "discord.message.edit");
+    expect(h.calledActions.some((a) => a.platform === "discord" && a.action === "interaction.ack" && a.args?.interactionToken === "dc_tok_secret_55")).toBe(true);
+    const dcEdit = h.calledActions.find((a) => a.platform === "discord" && a.action === "message.edit");
     expect(dcEdit?.args?.messageId).toBe("dc_msg_55");
-    expect(dcEdit?.args?.content).toBe("UPDATED:approve_card");
-    expect(Array.isArray(dcEdit?.args?.components)).toBe(true);
+    expect(dcEdit?.args?.text).toBe("UPDATED:approve_card");
+    expect(Array.isArray(dcEdit?.args?.buttons)).toBe(true);
+    expect(dcEdit?.args?.components).toBeUndefined();
 
-    // 3. Feishu: calls feishu.card.update in-place
+    // 3. Feishu: calls unified message.edit in-place
     const fsRes = await h.controller.ingestFrame({
       platform: "feishu",
       botId: "fs1",
@@ -312,7 +318,7 @@ describe("C19.1 wext: Automatic Platform ACK, updateOrigin: true In-Place Edit &
     });
     expect(fsRes).toMatchObject({ outcome: "observed", reason: "extension_button_updated" });
     expect(h.sentOutbound).toHaveLength(0);
-    expect(h.calledActions.some((a) => a.platform === "feishu" && a.action === "feishu.card.update" && a.args?.messageId === "om_card_88")).toBe(true);
+    expect(h.calledActions.some((a) => a.platform === "feishu" && a.action === "message.edit" && a.args?.messageId === "om_card_88" && Array.isArray(a.args?.buttons))).toBe(true);
 
     // 4. Fallback A: unsupported platform (QQ) -> smoothly falls back to deliverOutbound
     const qqRes = await h.controller.ingestFrame({
@@ -347,7 +353,7 @@ describe("C19.1 wext: Automatic Platform ACK, updateOrigin: true In-Place Edit &
 
     // 6. Fallback C: edit fails -> gracefully falls back to deliverOutbound so user still sees reply
     h.setActionOverride((platform, action) =>
-      platform === "telegram" && action === "telegram.message.edit" ? { ok: false, errorCode: "telegram_edit_400" } : null,
+      platform === "telegram" && action === "message.edit" ? { ok: false, errorCode: "telegram_edit_400" } : null,
     );
     const failEditRes = await h.controller.ingestFrame({
       platform: "telegram",
@@ -399,47 +405,84 @@ describe("C19.1 wext: Automatic Platform ACK, updateOrigin: true In-Place Edit &
     });
     expect(fsRes).toMatchObject({ outcome: "observed", reason: "extension_button_updated" });
     expect(fsRes.receipts).toHaveLength(2);
-    expect(h.calledActions.some((a) => a.platform === "feishu" && a.action === "feishu.card.update" && a.args?.messageId === "om_board_1" && a.args?.text === "✅ 看板已原地更新")).toBe(true);
+    expect(h.calledActions.some((a) => a.platform === "feishu" && a.action === "message.edit" && a.args?.messageId === "om_board_1" && a.args?.text === "✅ 看板已原地更新")).toBe(true);
     expect(h.sentOutbound).toHaveLength(1);
     expect(h.sentOutbound[0]?.req.text).toContain("board.html");
     expect(h.sentOutbound[0]?.req.attachments?.length).toBe(1);
     expect(h.sentOutbound[0]?.req.buttons).toBeUndefined();
   }, 20_000);
 
-  it("serializes updated inline_keyboard buttons in telegram.message.edit reply_markup (live TG Web K regression)", async () => {
-    const calls: Array<{ method: string; payload?: Record<string, unknown> }> = [];
-    const res = await callTelegramAction(
-      {
-        botId: "tg1",
-        botToken: "fake_token",
-        secrets: [],
-        topicNameCache: new Map(),
-        getSelfId: () => "12345",
-        setSelfIdentity: () => {},
-        methodUrl: (m) => `https://example.invalid/${m}`,
-        callMethod: async <T>(method: string, payload?: Record<string, unknown>) => {
-          calls.push({ method, payload });
-          return { ok: true, status: 200, result: { message_id: 901 } as T };
-        },
+  it("handles unified L2 interaction.ack & message.edit (and legacy aliases) on Telegram, Discord, and Feishu", async () => {
+    const btnRows = [[{ label: "🔄 刷新看板", callbackData: "wext:group-digest:render_html", style: "primary" as const }]];
+
+    // 1. Telegram L2: interaction.ack / telegram.callback.answer + message.edit / telegram.message.edit
+    const tgCalls: Array<{ method: string; payload?: Record<string, unknown> }> = [];
+    const tgHost = {
+      botId: "tg1", botToken: "fake", secrets: [], topicNameCache: new Map<string, string>(),
+      getSelfId: () => "12345", setSelfIdentity: () => {}, methodUrl: (m: string) => `https://example.invalid/${m}`,
+      callMethod: async <T>(method: string, payload?: Record<string, unknown>) => {
+        tgCalls.push({ method, payload });
+        return { ok: true, status: 200, result: { message_id: 901 } as T };
       },
-      {
-        scopeKey: "telegram/tg1/group/-1001",
-        chatId: "-1001",
-        chatKind: "group",
-        action: "telegram.message.edit",
-        eventId: "901",
-        args: {
-          messageId: "901",
-          text: "✅ 网页看板已生成",
-          buttons: [[{ id: "refresh", label: "🔄 刷新网页看板", callbackData: "wext:group-digest:render_html" }]],
-        },
-      },
-    );
-    expect(res.ok).toBe(true);
-    expect(calls[0]?.method).toBe("editMessageText");
-    expect(calls[0]?.payload?.reply_markup).toEqual({
-      inline_keyboard: [[{ text: "🔄 刷新网页看板", callback_data: "wext:group-digest:render_html" }]],
+    };
+    const tgBase = { scopeKey: "telegram/tg1/group/-1001", chatId: "-1001", chatKind: "group" as const, eventId: "901" };
+    expect((await callTelegramAction(tgHost, { ...tgBase, action: "interaction.ack", args: { callbackQueryId: "cq_1", text: "OK" } })).ok).toBe(true);
+    expect((await callTelegramAction(tgHost, { ...tgBase, action: "telegram.callback.answer", args: { callbackQueryId: "cq_2" } })).ok).toBe(true);
+    expect((await callTelegramAction(tgHost, { ...tgBase, action: "message.edit", args: { messageId: "901", text: "✅ 已生成", buttons: btnRows } })).ok).toBe(true);
+    expect((await callTelegramAction(tgHost, { ...tgBase, action: "telegram.message.edit", args: { messageId: "901", text: "✅ 兼容", buttons: btnRows } })).ok).toBe(true);
+    expect(tgCalls[0]).toMatchObject({ method: "answerCallbackQuery", payload: { callback_query_id: "cq_1", text: "OK" } });
+    expect(tgCalls[1]).toMatchObject({ method: "answerCallbackQuery", payload: { callback_query_id: "cq_2" } });
+    expect(tgCalls[2]?.payload?.reply_markup).toEqual({ inline_keyboard: [[{ text: "🔄 刷新看板", callback_data: "wext:group-digest:render_html" }]] });
+    expect(tgCalls[3]?.payload?.reply_markup).toEqual(tgCalls[2]?.payload?.reply_markup);
+
+    // 2. Discord L2: interaction.ack / discord.interaction.ack + message.edit (unified buttons -> ActionRow) / discord.message.edit
+    const dcReqs: Array<{ url: string; method: string; body: Record<string, unknown> }> = [];
+    const dcHost = {
+      botId: "dc1", botToken: "fake", apiBaseUrl: "https://discord.invalid/api/v10", secrets: [], channelCache: new Map(),
+      authHeaders: (extra?: Record<string, string>) => ({ authorization: "Bot fake", ...extra }),
+      getSelfId: () => "dc_self", resolveApplicationId: async () => "dc_app",
+      cacheChannelRecord: () => {}, fetchChannelMeta: async () => null,
+      computeChannelPermissions: () => ({ sendMessages: true, createPublicThreads: true, addReactions: true, readMessageHistory: true, embedLinks: true, attachFiles: true, source: "test" }),
+      editInteractionOriginalResponse: async () => ({ ok: true, status: 200 }),
+    };
+    const dcBase = { scopeKey: "discord/dc1/group/ch_1", chatId: "ch_1", chatKind: "group" as const, eventId: "dc_msg_1" };
+    vi.stubGlobal("fetch", async (url: unknown, init?: { method?: string; body?: string }) => {
+      dcReqs.push({ url: String(url), method: init?.method ?? "GET", body: init?.body ? JSON.parse(init.body) : {} });
+      return new Response(JSON.stringify({ id: "dc_msg_1", content: "ok" }), { status: 200, headers: { "content-type": "application/json" } });
     });
+    try {
+      expect((await callDiscordAction(dcHost, { ...dcBase, action: "interaction.ack", args: { interactionId: "int_1", interactionToken: "tok_1" } })).ok).toBe(true);
+      expect((await callDiscordAction(dcHost, { ...dcBase, action: "discord.interaction.ack", args: { interactionId: "int_2", interactionToken: "tok_2" } })).ok).toBe(true);
+      expect((await callDiscordAction(dcHost, { ...dcBase, action: "message.edit", args: { messageId: "dc_msg_1", text: "✅ DC统一更新", buttons: btnRows } })).ok).toBe(true);
+      expect((await callDiscordAction(dcHost, { ...dcBase, action: "discord.message.edit", args: { messageId: "dc_msg_1", content: "✅ DC兼容", clearButtons: true } })).ok).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(dcReqs[0]).toMatchObject({ url: "https://discord.invalid/api/v10/interactions/int_1/tok_1/callback", method: "POST", body: { type: 6 } });
+    expect(dcReqs[1]).toMatchObject({ url: "https://discord.invalid/api/v10/interactions/int_2/tok_2/callback", method: "POST", body: { type: 6 } });
+    expect(dcReqs[2]?.body).toEqual({ content: "✅ DC统一更新", components: [{ type: 1, components: [{ type: 2, style: 1, label: "🔄 刷新看板", custom_id: "wext:group-digest:render_html" }] }] });
+    expect(dcReqs[3]?.body).toEqual({ content: "✅ DC兼容", components: [] });
+
+    // 3. Feishu L2: interaction.ack (sync no-op) + message.edit (boolean markdown + buttons) + legacy feishu.card.update
+    const fsCalls: Array<{ method: string; pathStr: string; body?: Record<string, unknown> }> = [];
+    const fsHost = {
+      apiBaseUrl: "https://feishu.invalid", secrets: [], getBotOpenId: () => "ou_bot", getTenantAccessToken: async () => "tok",
+      apiJson: async <T>(method: "GET" | "POST" | "PATCH" | "DELETE", pathStr: string, body?: Record<string, unknown>) => {
+        fsCalls.push({ method, pathStr, body });
+        return { ok: true, status: 200, code: 0, data: {} as T };
+      },
+    };
+    const fsBase = { scopeKey: "feishu/fs1/group/oc_1", chatId: "oc_1", chatKind: "group" as const, eventId: "om_1" };
+    expect(await callFeishuAction(fsHost, { ...fsBase, action: "interaction.ack" })).toEqual({ ok: true, action: "interaction.ack", result: { acknowledged: true } });
+    expect(fsCalls).toHaveLength(0);
+    expect((await callFeishuAction(fsHost, { ...fsBase, action: "message.edit", args: { messageId: "om_1", text: "✅ 飞书统一更新", markdown: true, buttons: btnRows } })).ok).toBe(true);
+    expect((await callFeishuAction(fsHost, { ...fsBase, action: "feishu.card.update", args: { messageId: "om_1", markdown: "✅ 飞书兼容", clearButtons: true } })).ok).toBe(true);
+    const fsInteractiveCard = JSON.parse(String(fsCalls[0]?.body?.content ?? "{}")) as { elements?: Array<{ tag?: string; content?: string }> };
+    expect(fsInteractiveCard.elements?.[0]).toEqual({ tag: "markdown", content: "✅ 飞书统一更新" });
+    expect(fsInteractiveCard.elements?.[1]?.tag).toBe("action");
+    const fsMdCard = JSON.parse(String(fsCalls[1]?.body?.content ?? "{}")) as { schema?: string; body?: { elements?: Array<{ content?: string }> } };
+    expect(fsMdCard.schema).toBe("2.0");
+    expect(fsMdCard.body?.elements?.[0]?.content).toBe("✅ 飞书兼容");
   });
 
   it("keeps built-in wstop:, wapp:, and wask: prefixes 100% untouched", async () => {

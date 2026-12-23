@@ -2,8 +2,8 @@
  * Telegram Outbound & Platform Actions Module:
  * - `sendMessage` (HTML + HTTP 400 plain-text fallback + `inline_keyboard` + 4096-char chunking)
  * - Multipart uploads (`sendPhoto` / `sendDocument`) & `sendChatAction` (typing)
- * - `telegram.chat.info`, `telegram.topic.create`, `telegram.callback.answer`,
- *   `telegram.message.edit`, `telegram.message.delete`, `reaction.add`
+ * - `interaction.ack` / `telegram.callback.answer`, `message.edit` / `telegram.message.edit`,
+ *   `telegram.chat.info`, `telegram.topic.create`, `telegram.message.delete`, `reaction.add`
  *
  * ZERO imports from `./telegram-transport.js` or `./telegram-polling.js`.
  */
@@ -407,7 +407,8 @@ async function handleTelegramCallbackAnswer(
       host.secrets,
     );
   }
-  const text = typeof req.args?.text === "string" ? req.args.text.trim() : undefined;
+  const rawText = typeof req.args?.text === "string" ? req.args.text : typeof req.args?.content === "string" ? req.args.content : undefined;
+  const text = rawText?.trim();
   const showAlert = req.args?.showAlert === true || req.args?.show_alert === true;
   const res = await host.callMethod<unknown>("answerCallbackQuery", {
     callback_query_id: callbackQueryId,
@@ -572,8 +573,10 @@ export async function callTelegramAction(
         return await handleTelegramChatInfo(host, req);
       case "telegram.topic.create":
         return await handleTelegramTopicCreate(host, req);
+      case "interaction.ack":
       case "telegram.callback.answer":
         return await handleTelegramCallbackAnswer(host, req);
+      case "message.edit":
       case "telegram.message.edit":
         return await handleTelegramMessageEdit(host, req);
       case "telegram.message.delete":

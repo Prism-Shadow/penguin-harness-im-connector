@@ -3,8 +3,9 @@
  * - 2000-char safe chunking (`splitDiscordMessage`) with balanced fenced code blocks
  * - Native Action Row buttons, reply references, typing indicators, multipart `payload_json` + `files[i]`
  * - Remote history (`GET /channels/:id/messages`)
- * - REST actions: `reaction.add`, `discord.channel.info`, `discord.commands.sync`,
- *   `discord.interaction.followup`, `discord.thread.create`, `discord.message.edit`, `discord.message.delete`
+ * - REST actions: `reaction.add`, `interaction.ack`, `message.edit`, `discord.channel.info`, `discord.commands.sync`,
+ *   `discord.interaction.ack`, `discord.interaction.followup`, `discord.thread.create`,
+ *   `discord.message.edit`, `discord.message.delete`
  *
  * ZERO imports from `./discord-transport.js`.
  */
@@ -14,6 +15,7 @@ import type {
   WorldChatKind,
   WorldHistoryAttachment,
   WorldHistoryMessage,
+  WorldOutboundButton,
 } from "../../shared/vocabulary.js";
 import {
   guessMimeType,
@@ -39,7 +41,40 @@ import {
 export { DISCORD_DEFAULT_CHUNK_LIMIT, DISCORD_MAX_MESSAGE_CHARS, normalizeDiscordEmojiForUrl, splitDiscordMessage };
 
 const CALL_TIMEOUT_MS = 15_000;
+const INTERACTION_ACK_TIMEOUT_MS = 2_500;
 const TRANSFER_TIMEOUT_MS = 60_000;
+
+/** Builds Discord ActionRow button component payloads from unified World button rows. */
+export function buildDiscordButtonComponents(
+  buttons: readonly (readonly WorldOutboundButton[])[],
+): Array<Record<string, unknown>> {
+  const rows: Array<Record<string, unknown>> = [];
+  for (const row of buttons.slice(0, 5)) {
+    if (!Array.isArray(row)) continue;
+    const comps: Array<Record<string, unknown>> = [];
+    for (const btn of row.slice(0, 5)) {
+      if (!btn || typeof btn !== "object") continue;
+      const label = typeof btn.label === "string" ? btn.label.slice(0, 80) : "";
+      const customId = typeof btn.callbackData === "string" ? btn.callbackData.slice(0, 100) : "";
+      if (!label || !customId) continue;
+      comps.push({
+        type: 2,
+        style:
+          btn.style === "success"
+            ? 3
+            : btn.style === "danger"
+              ? 4
+              : btn.style === "secondary"
+                ? 2
+                : 1,
+        label,
+        custom_id: customId,
+      });
+    }
+    if (comps.length > 0) rows.push({ type: 1, components: comps });
+  }
+  return rows;
+}
 
 function discordActionError(
   action: string,
@@ -138,25 +173,11 @@ export async function sendDiscordMessage(
       const chunkText = chunks[chunkIdx]!;
       const isFirst = chunkIdx === 0;
       const isLast = chunkIdx === chunks.length - 1;
-      const components =
+      const builtComponents =
         isLast && req.buttons && req.buttons.length > 0
-          ? req.buttons.slice(0, 5).map((row) => ({
-              type: 1,
-              components: row.slice(0, 5).map((btn) => ({
-                type: 2,
-                style:
-                  btn.style === "success"
-                    ? 3
-                    : btn.style === "danger"
-                      ? 4
-                      : btn.style === "secondary"
-                        ? 2
-                        : 1,
-                label: btn.label.slice(0, 80),
-                custom_id: btn.callbackData.slice(0, 100),
-              })),
-            }))
-          : undefined;
+          ? buildDiscordButtonComponents(req.buttons)
+          : [];
+      const components = builtComponents.length > 0 ? builtComponents : undefined;
       const payloadObj: Record<string, unknown> = {
         ...(chunkText.trim() !== "" ? { content: chunkText } : {}),
         ...(isFirst && req.mode === "reply" && req.replyToMessageId
@@ -490,6 +511,59 @@ async function handleDiscordCommandsSync(
   };
 }
 
+async function handleDiscordInteractionAck(
+  host: DiscordActionsHost,
+  req: DiscordActionRequest,
+): Promise<WorldTransportActionResult> {
+  const interactionId = String(req.args?.interactionId ?? req.eventId ?? "").trim();
+  const interactionToken = String(req.args?.interactionToken ?? req.args?.token ?? "").trim();
+  if (!interactionId || !interactionToken) {
+    return discordActionError(
+      req.action,
+      "missing_interaction_ack_args",
+      "缺少 interactionId 或 interactionToken，无法应答 Discord 交互。",
+      host.secrets,
+    );
+  }
+  const content = String(req.args?.content ?? req.args?.text ?? "").trim();
+  const explicitType = typeof req.args?.callbackType === "number" ? req.args.callbackType : undefined;
+  const callbackType = explicitType ?? (content ? 4 : 6);
+  const payload: Record<string, unknown> =
+    callbackType === 4 && content
+      ? { type: 4, data: { content: content.slice(0, DISCORD_MAX_MESSAGE_CHARS), flags: 64 } }
+      : { type: callbackType };
+  const res = await fetch(
+    `${host.apiBaseUrl}/interactions/${encodeURIComponent(interactionId)}/${encodeURIComponent(interactionToken)}/callback`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(INTERACTION_ACK_TIMEOUT_MS),
+    },
+  );
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (body?.code === 40060) {
+      return {
+        ok: true,
+        action: req.action,
+        result: { interactionId, acknowledged: true, alreadyAcknowledged: true },
+      };
+    }
+    return discordActionError(
+      req.action,
+      `discord_interaction_ack_${res.status}`,
+      discordRespMessage(body, res.status),
+      host.secrets,
+    );
+  }
+  return {
+    ok: true,
+    action: req.action,
+    result: { interactionId, acknowledged: true, callbackType },
+  };
+}
+
 async function handleDiscordInteractionFollowup(
   host: DiscordActionsHost,
   req: DiscordActionRequest,
@@ -614,13 +688,20 @@ async function handleDiscordMessageEdit(
     );
   }
   const clipped = content.slice(0, DISCORD_MAX_MESSAGE_CHARS);
+  const rawButtons = req.args?.buttons;
+  const builtButtons =
+    req.args?.clearButtons !== true && Array.isArray(rawButtons)
+      ? buildDiscordButtonComponents(rawButtons as readonly (readonly WorldOutboundButton[])[])
+      : [];
   const editPayload: Record<string, unknown> = {
     content: clipped,
     ...(req.args?.clearButtons === true
       ? { components: [] }
-      : Array.isArray(req.args?.components)
-        ? { components: req.args.components }
-        : {}),
+      : builtButtons.length > 0
+        ? { components: builtButtons }
+        : Array.isArray(req.args?.components)
+          ? { components: req.args.components }
+          : {}),
   };
   const res = await fetch(
     `${host.apiBaseUrl}/channels/${encodeURIComponent(targetChannel)}/messages/${encodeURIComponent(messageId)}`,
@@ -699,10 +780,14 @@ export async function callDiscordAction(
         return await handleDiscordChannelInfo(host, req);
       case "discord.commands.sync":
         return await handleDiscordCommandsSync(host, req);
+      case "interaction.ack":
+      case "discord.interaction.ack":
+        return await handleDiscordInteractionAck(host, req);
       case "discord.interaction.followup":
         return await handleDiscordInteractionFollowup(host, req);
       case "discord.thread.create":
         return await handleDiscordThreadCreate(host, req);
+      case "message.edit":
       case "discord.message.edit":
         return await handleDiscordMessageEdit(host, req);
       case "discord.message.delete":

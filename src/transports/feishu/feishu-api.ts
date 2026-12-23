@@ -603,7 +603,14 @@ async function execFeishuCardUpdate(
       errorMessage: "缺少待更新的飞书卡片消息 ID。",
     };
   }
-  const textBody = String(req.args?.markdown ?? req.args?.text ?? "已更新");
+  const rawMarkdown = typeof req.args?.markdown === "string" ? req.args.markdown : undefined;
+  const rawText =
+    typeof req.args?.text === "string"
+      ? req.args.text
+      : typeof req.args?.content === "string"
+        ? req.args.content
+        : undefined;
+  const textBody = rawMarkdown ?? rawText ?? "已更新";
   const rawButtons = req.args?.buttons;
   const keepButtons =
     req.args?.clearButtons !== true &&
@@ -746,7 +753,7 @@ async function execFeishuChatMembers(
   };
 }
 
-/** Executes Feishu platform-specific actions (`feishu.card.update`, `feishu.message.delete`, `feishu.chat.members`, `reaction.add`). */
+/** Executes Feishu actions (`message.edit`, `interaction.ack`, `feishu.card.update`, `feishu.message.delete`, `feishu.chat.members`, `reaction.add`). */
 export async function callFeishuAction(
   host: FeishuApiHost,
   req: {
@@ -760,8 +767,11 @@ export async function callFeishuAction(
   },
 ): Promise<WorldTransportActionResult> {
   try {
-    if (req.action === "feishu.card.update") {
+    if (req.action === "message.edit" || req.action === "feishu.card.update") {
       return await execFeishuCardUpdate(host, req);
+    }
+    if (req.action === "interaction.ack") {
+      return { ok: true, action: req.action, result: { acknowledged: true } };
     }
     if (req.action === "feishu.message.delete") {
       return await execFeishuMessageDelete(host, req);

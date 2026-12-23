@@ -5,7 +5,7 @@
  * `extension-packages.ts`, and `extension-runtime-wiring.ts`:
  * - Strict JSON extraction (`extractJsonFromText`) with markdown-fence & outer-brace fallback
  * - Lazy on-demand attachment confinement (`downloadExtensionAttachment`, max 20 MB under `.attachments/<extName>/`)
- * - Platform-native `wext:` button ACK (Telegram / Discord) & in-place edit (`updateOrigin: true`)
+ * - Platform-agnostic `wext:` button ACK (`interaction.ack`) & in-place edit (`message.edit`)
  *
  * Strict DAG: imports ONLY `node:*`, `../shared/vocabulary.js`, `../transports/index.js`,
  * and `./runtime-bridge.js`. Zero circular imports.
@@ -289,24 +289,7 @@ export async function downloadExtensionAttachment(args: {
   }
 }
 
-/** Builds Discord ActionRow button component payloads from World button rows. */
-export function buildDiscordButtonComponents(
-  buttons: readonly WorldOutboundButton[][],
-): Array<Record<string, unknown>> {
-  const rows: Array<Record<string, unknown>> = [];
-  for (const row of buttons.slice(0, 5)) {
-    const comps = row.slice(0, 5).map((btn) => ({
-      type: 2,
-      style: btn.style === "danger" ? 4 : btn.style === "secondary" ? 2 : 1,
-      label: btn.label.slice(0, 80),
-      custom_id: btn.callbackData.slice(0, 100),
-    }));
-    if (comps.length > 0) rows.push({ type: 1, components: comps });
-  }
-  return rows;
-}
-
-/** Best-effort non-blocking platform ACK for matched `wext:` button clicks (Telegram & Discord). */
+/** Best-effort non-blocking platform ACK for matched `wext:` button clicks via unified L2 `interaction.ack`. */
 export function ackExtensionButtonOnPlatform(args: {
   transportSupervisor?: WorldTransportSupervisor;
   ackButtonInteraction?: (
@@ -323,56 +306,37 @@ export function ackExtensionButtonOnPlatform(args: {
     return;
   }
   if (!transportSupervisor) return;
-
-  if (parsed.platform === "telegram" && parsed.callbackQueryId) {
-    if (!transportSupervisor.getTransport("telegram", botId)) return;
-    void transportSupervisor
-      .callAction("telegram", botId, {
-        scopeKey: parsed.scopeKey,
-        chatId: parsed.chatId,
-        chatKind: parsed.chatKind,
-        ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
-        action: "telegram.callback.answer",
-        args: {
-          callbackQueryId: parsed.callbackQueryId,
-          ...(text ? { text } : {}),
-        },
-      })
-      .catch(() => {});
+  const tr = transportSupervisor.getTransport(parsed.platform, botId) as
+    | { ackInteraction?: (interactionId: string, token: string) => Promise<void> | void }
+    | undefined;
+  if (!tr) return;
+  if (parsed.interactionToken && typeof tr.ackInteraction === "function") {
+    void Promise.resolve(tr.ackInteraction(parsed.interactionId, parsed.interactionToken)).catch(() => {});
     return;
   }
-
-  if (parsed.platform === "discord" && parsed.interactionToken) {
-    const tr = transportSupervisor.getTransport("discord", botId) as
-      | { ackInteraction?: (interactionId: string, token: string) => Promise<void> | void }
-      | undefined;
-    if (!tr) return;
-    if (typeof tr.ackInteraction === "function") {
-      void Promise.resolve(tr.ackInteraction(parsed.interactionId, parsed.interactionToken)).catch(() => {});
-      return;
-    }
-    void transportSupervisor
-      .callAction("discord", botId, {
-        scopeKey: parsed.scopeKey,
-        chatId: parsed.chatId,
-        chatKind: parsed.chatKind,
-        ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
-        action: "discord.interaction.ack",
-        args: {
-          interactionId: parsed.interactionId,
-          interactionToken: parsed.interactionToken,
-          ...(parsed.applicationId ? { applicationId: parsed.applicationId } : {}),
-          ...(text ? { content: text } : {}),
-        },
-        eventId: parsed.interactionId,
-      })
-      .catch(() => {});
-  }
+  void transportSupervisor
+    .callAction(parsed.platform, botId, {
+      scopeKey: parsed.scopeKey,
+      chatId: parsed.chatId,
+      chatKind: parsed.chatKind,
+      ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
+      action: "interaction.ack",
+      args: {
+        ...(parsed.callbackQueryId ? { callbackQueryId: parsed.callbackQueryId } : {}),
+        ...(parsed.interactionToken
+          ? { interactionId: parsed.interactionId, interactionToken: parsed.interactionToken }
+          : {}),
+        ...(parsed.applicationId ? { applicationId: parsed.applicationId } : {}),
+        ...(text ? { text, content: text } : {}),
+      },
+      eventId: parsed.interactionId,
+    })
+    .catch(() => {});
 }
 
 /**
- * Attempts in-place origin card/message update for `updateOrigin: true` replies on
- * Telegram (`telegram.message.edit`), Discord (`discord.message.edit`), and Feishu (`feishu.card.update`).
+ * Attempts in-place origin card/message update for `updateOrigin: true` replies
+ * via the unified L2 `message.edit` action.
  * Returns `{ ok: false }` cleanly when unsupported or on failure so callers fall back to `deliverOutbound`.
  */
 export async function tryUpdateOriginButtonMessage(args: {
@@ -408,15 +372,6 @@ export async function tryUpdateOriginButtonMessage(args: {
     }
   }
 
-  const editAction =
-    parsed.platform === "feishu"
-      ? "feishu.card.update"
-      : parsed.platform === "discord"
-        ? "discord.message.edit"
-        : parsed.platform === "telegram"
-          ? "telegram.message.edit"
-          : null;
-  if (!editAction) return { ok: false, reason: "platform_edit_unsupported" };
   if (!transportSupervisor?.getTransport(parsed.platform, botId)) {
     return { ok: false, reason: "transport_unavailable" };
   }
@@ -425,13 +380,8 @@ export async function tryUpdateOriginButtonMessage(args: {
   const actionArgs: Record<string, unknown> = {
     messageId: targetMessageId,
     text,
-    ...(parsed.platform === "feishu" ? { markdown: text } : {}),
-    ...(parsed.platform === "discord" ? { content: text } : {}),
-    ...(hasButtons
-      ? parsed.platform === "discord"
-        ? { components: buildDiscordButtonComponents(buttons!) }
-        : { buttons }
-      : { clearButtons: true }),
+    ...(markdown !== undefined ? { markdown } : {}),
+    ...(hasButtons ? { buttons } : { clearButtons: true }),
   };
 
   try {
@@ -440,7 +390,7 @@ export async function tryUpdateOriginButtonMessage(args: {
       chatId: parsed.chatId,
       chatKind: parsed.chatKind,
       ...(parsed.threadId ? { threadId: parsed.threadId } : {}),
-      action: editAction,
+      action: "message.edit",
       args: actionArgs,
       eventId: targetMessageId,
     });
