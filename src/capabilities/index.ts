@@ -47,6 +47,8 @@ export {
   platformSupportsCommandMenuSync,
   platformSupportsTurnReactions,
   platformSupportsLiveEdit,
+  platformSupportsMessageRecall,
+  platformSupportsMessageEdit,
   getPlatformPassiveReplyWindowMs,
   getPlatformInterimReplyBudget,
 } from "./capability-matrix-helpers.js";

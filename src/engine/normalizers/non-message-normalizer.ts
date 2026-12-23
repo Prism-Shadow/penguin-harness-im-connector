@@ -1,17 +1,19 @@
 /**
- * Four-Platform Non-Message Event Normalizer (Feishu, Discord, Telegram, QQ).
+ * Five-Platform Non-Message Event Normalizer (Feishu, Discord, Telegram, QQ, GitHub).
  *
  * Converts non-message platform frames (member join/leave, message recall,
- * reaction add/remove) into canonical `WorldEvent` envelopes for the World
- * Extension Runtime without touching normal message normalization paths.
+ * message edit, reaction add/remove) into canonical `WorldEvent` envelopes for
+ * the World Extension Runtime without touching normal message normalization paths.
  */
 import { randomUUID } from "node:crypto";
-import type {
-  WorldChatKind,
-  WorldEvent,
-  WorldEventKind,
-  WorldEventSubType,
-  WorldPlatform,
+import {
+  buildGitHubScopeKey,
+  type WorldChatKind,
+  type WorldEvent,
+  type WorldEventKind,
+  type WorldEventSubType,
+  type WorldGitHubResourceKind,
+  type WorldPlatform,
 } from "../../shared/vocabulary.js";
 import {
   asNonEmptyString,
@@ -40,6 +42,94 @@ function buildEvent(
   });
 }
 
+function extractFeishuUpdatedText(
+  event: Record<string, unknown>,
+  nestedMsg: Record<string, unknown> | null,
+): string | undefined {
+  const candidates: unknown[] = [
+    event.content,
+    asRecord(event.body).content,
+    nestedMsg?.content,
+    asRecord(nestedMsg?.body).content,
+    event.text,
+    nestedMsg?.text,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw === "string") {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (isRecord(parsed) && typeof parsed.text === "string") {
+          return parsed.text;
+        }
+      } catch {
+        // Fall back to raw string
+      }
+      return raw;
+    }
+    if (isRecord(raw) && typeof raw.text === "string") {
+      return raw.text;
+    }
+  }
+  return undefined;
+}
+
+function normalizeFeishuMessageEdit(args: {
+  botId: string;
+  eventType: string;
+  header: Record<string, unknown>;
+  event: Record<string, unknown>;
+  nestedMsg: Record<string, unknown> | null;
+  chatId: string;
+  chatKind: WorldChatKind;
+  scopeKey: string;
+  chatLabel?: string;
+  timestamp: string;
+}): WorldEvent {
+  const { botId, eventType, header, event, nestedMsg, chatId, chatKind, scopeKey, chatLabel, timestamp } = args;
+  const targetMessageId = firstString(event.message_id, nestedMsg?.message_id);
+  const topicId =
+    chatKind === "group"
+      ? firstString(event.thread_id, nestedMsg?.thread_id, event.root_id, nestedMsg?.root_id)
+      : undefined;
+  const editScopeKey = topicId ? `${scopeKey}/topic/${topicId}` : scopeKey;
+  const sender = asRecord(event.sender);
+  const senderIdObj = asRecord(sender.sender_id);
+  const opObj = asRecord(event.operator_id);
+  const senderId = firstString(
+    senderIdObj.open_id,
+    senderIdObj.user_id,
+    senderIdObj.union_id,
+    sender.open_id,
+    sender.user_id,
+    opObj.open_id,
+    opObj.user_id,
+    event.operator_id,
+  );
+  const senderLabel = firstString(sender.name, sender.user_name, event.operator_name);
+  const text = extractFeishuUpdatedText(event, nestedMsg);
+  const eventId =
+    firstString(header.event_id, event.event_id) ??
+    (targetMessageId ? `fs_edit_${targetMessageId}` : `fs_edit_${randomUUID().slice(0, 8)}`);
+  return buildEvent({
+    kind: "notice",
+    subType: "message_edit",
+    eventId,
+    platform: "feishu",
+    botId,
+    scopeKey: editScopeKey,
+    chatId,
+    chatKind,
+    threadId: topicId,
+    chatLabel,
+    senderId,
+    senderLabel,
+    targetMessageId,
+    text,
+    timestamp,
+    rawMeta: { eventType },
+  });
+}
+
 function normalizeFeishuNonMessage(
   botId: string,
   raw: Record<string, unknown>,
@@ -50,11 +140,12 @@ function normalizeFeishuNonMessage(
   const eventType = firstString(header.event_type, raw.event_type);
   if (!eventType) return null;
 
-  const chatId = firstString(event.chat_id, event.open_chat_id) ?? "fs_chat";
+  const nestedMsg = isRecord(event.message) ? event.message : null;
+  const chatId = firstString(event.chat_id, event.open_chat_id, nestedMsg?.chat_id) ?? "fs_chat";
   const chatKind: WorldChatKind =
-    (asNonEmptyString(event.chat_type) ?? "group") === "p2p" ? "private" : "group";
+    (firstString(event.chat_type, nestedMsg?.chat_type) ?? "group") === "p2p" ? "private" : "group";
   const scopeKey = `feishu/${botId}/${chatKind}/${chatId}`;
-  const chatLabel = firstString(event.name, event.chat_name);
+  const chatLabel = firstString(event.name, event.chat_name, nestedMsg?.chat_name);
 
   if (
     eventType === "im.chat.member.user.added_v1" ||
@@ -120,6 +211,21 @@ function normalizeFeishuNonMessage(
     });
   }
 
+  if (eventType === "im.message.updated_v1") {
+    return normalizeFeishuMessageEdit({
+      botId,
+      eventType,
+      header,
+      event,
+      nestedMsg,
+      chatId,
+      chatKind,
+      scopeKey,
+      chatLabel,
+      timestamp,
+    });
+  }
+
   if (eventType === "im.message.reaction.created_v1") {
     const targetMessageId = firstString(event.message_id);
     const reactionType = asRecord(event.reaction_type);
@@ -160,6 +266,53 @@ function normalizeFeishuNonMessage(
   }
 
   return null;
+}
+
+function normalizeDiscordMessageEdit(args: {
+  botId: string;
+  raw: Record<string, unknown>;
+  d: Record<string, unknown>;
+  guildId?: string;
+  threadId?: string;
+  timestamp: string;
+}): WorldEvent | null {
+  const { botId, raw, d, guildId, threadId, timestamp } = args;
+  const editedTs = typeof d.edited_timestamp === "string" ? d.edited_timestamp.trim() : "";
+  if (!editedTs || typeof d.content !== "string") return null;
+  const author = asRecord(d.author);
+  if (author.bot === true || author.system === true) return null;
+
+  const chatKind: WorldChatKind = guildId ? "group" : "private";
+  const chatId = firstTrimmedId(d.channel_id, guildId) ?? "dc_channel";
+  const scopeKey = threadId
+    ? `discord/${botId}/${chatKind}/${chatId}/thread/${threadId}`
+    : `discord/${botId}/${chatKind}/${chatId}`;
+  const targetMessageId = firstTrimmedId(d.id, d.message_id);
+  const member = asRecord(d.member);
+  const senderId = firstTrimmedId(author.id, d.user_id);
+  const senderLabel = firstString(member.nick, author.global_name, author.username);
+  const eventId = targetMessageId
+    ? `dc_edit_${targetMessageId}_${editedTs}`
+    : (firstTrimmedId(raw.s != null ? `dc_edit_${String(raw.s)}` : undefined) ??
+      `dc_edit_${randomUUID().slice(0, 8)}`);
+  return buildEvent({
+    kind: "notice",
+    subType: "message_edit",
+    eventId,
+    platform: "discord",
+    botId,
+    scopeKey,
+    chatId,
+    chatKind,
+    threadId,
+    chatLabel: asNonEmptyString(d.channel_name),
+    senderId,
+    senderLabel,
+    targetMessageId,
+    text: d.content,
+    timestamp,
+    rawMeta: { eventType: "MESSAGE_UPDATE", editedTimestamp: editedTs, ...(guildId ? { guildId } : {}) },
+  });
 }
 
 function normalizeDiscordNonMessage(
@@ -229,6 +382,10 @@ function normalizeDiscordNonMessage(
     });
   }
 
+  if (t === "MESSAGE_UPDATE") {
+    return normalizeDiscordMessageEdit({ botId, raw, d, guildId, threadId, timestamp });
+  }
+
   if (t === "MESSAGE_REACTION_ADD") {
     const chatKind: WorldChatKind = guildId ? "group" : "private";
     const chatId = firstTrimmedId(d.channel_id, guildId) ?? "dc_channel";
@@ -279,6 +436,59 @@ function extractTelegramReactionEmoji(list: readonly unknown[]): string | undefi
   return undefined;
 }
 
+function normalizeTelegramMessageEdit(args: {
+  botId: string;
+  raw: Record<string, unknown>;
+  editedMsg: Record<string, unknown>;
+  isEditedChannelPost: boolean;
+  timestamp: string;
+}): WorldEvent {
+  const { botId, raw, editedMsg, isEditedChannelPost, timestamp } = args;
+  const chat = asRecord(editedMsg.chat);
+  const chatKind: WorldChatKind =
+    (asNonEmptyString(chat.type) ?? "group") === "private" ? "private" : "group";
+  const chatId = firstTrimmedId(chat.id) ?? "0";
+  const threadId = firstTrimmedId(editedMsg.message_thread_id, editedMsg.messageThreadId);
+  const scopeKey = threadId
+    ? `telegram/${botId}/${chatKind}/${chatId}/topic/${threadId}`
+    : `telegram/${botId}/${chatKind}/${chatId}`;
+  const targetMessageId = firstTrimmedId(editedMsg.message_id);
+  const text =
+    typeof editedMsg.text === "string"
+      ? editedMsg.text
+      : typeof editedMsg.caption === "string"
+        ? editedMsg.caption
+        : "";
+  const from = asRecord(editedMsg.from);
+  const senderChat = asRecord(editedMsg.sender_chat);
+  const senderId = firstTrimmedId(from.id, senderChat.id);
+  const senderLabel = formatTelegramUserName(from) ?? asNonEmptyString(senderChat.title);
+  const editDate = firstTrimmedId(editedMsg.edit_date) ?? "";
+  const idSeed = firstTrimmedId(raw.update_id, editedMsg.message_id) ?? randomUUID().slice(0, 8);
+  const eventId = `tg_edit_${idSeed}_${editDate}`;
+  return buildEvent({
+    kind: "notice",
+    subType: "message_edit",
+    eventId,
+    platform: "telegram",
+    botId,
+    scopeKey,
+    chatId,
+    chatKind,
+    threadId,
+    chatLabel: asNonEmptyString(chat.title),
+    senderId,
+    senderLabel,
+    targetMessageId,
+    text,
+    timestamp,
+    rawMeta: {
+      eventType: isEditedChannelPost ? "edited_channel_post" : "edited_message",
+      ...(editDate ? { editDate } : {}),
+    },
+  });
+}
+
 function normalizeTelegramNonMessage(
   botId: string,
   raw: Record<string, unknown>,
@@ -323,6 +533,22 @@ function normalizeTelegramNonMessage(
       targetMessageId,
       timestamp,
       rawMeta: { eventType: "message_reaction" },
+    });
+  }
+
+  const isEditedChannelPost = isRecord(raw.edited_channel_post);
+  const editedMsg = isRecord(raw.edited_message)
+    ? raw.edited_message
+    : isEditedChannelPost
+      ? (raw.edited_channel_post as Record<string, unknown>)
+      : null;
+  if (editedMsg) {
+    return normalizeTelegramMessageEdit({
+      botId,
+      raw,
+      editedMsg,
+      isEditedChannelPost,
+      timestamp,
     });
   }
 
@@ -441,6 +667,94 @@ function normalizeQqNonMessage(
   });
 }
 
+function extractGitHubIssueNumber(raw: Record<string, unknown>, comment: Record<string, unknown>): number | null {
+  const issueObj = asRecord(raw.issue);
+  const prObj = asRecord(raw.pull_request);
+  const direct = firstTrimmedId(issueObj.number, prObj.number, raw.number);
+  if (direct && /^\d+$/.test(direct)) {
+    const n = Number(direct);
+    if (Number.isInteger(n) && n > 0) return n;
+  }
+  for (const url of [comment.issue_url, comment.html_url]) {
+    if (typeof url !== "string") continue;
+    const m = /\/(?:issues|pulls|pull)\/(\d+)(?:[/?#]|$)/.exec(url);
+    if (m?.[1]) {
+      const n = Number(m[1]);
+      if (Number.isInteger(n) && n > 0) return n;
+    }
+  }
+  return null;
+}
+
+function normalizeGitHubNonMessage(
+  botId: string,
+  raw: Record<string, unknown>,
+  timestamp: string,
+): WorldEvent | null {
+  const action = asNonEmptyString(raw.action)?.toLowerCase();
+  if (action !== "edited" || !isRecord(raw.comment)) return null;
+
+  const comment = raw.comment;
+  const targetMessageId = firstTrimmedId(comment.id);
+  if (!targetMessageId) return null;
+
+  const repoObj = asRecord(raw.repository);
+  const fullName = asNonEmptyString(repoObj.full_name);
+  const slashParts = fullName ? fullName.split("/").filter(Boolean) : [];
+  const owner =
+    (slashParts.length === 2 ? slashParts[0] : undefined) ??
+    firstString(asRecord(repoObj.owner).login, raw.owner);
+  const repo =
+    (slashParts.length === 2 ? slashParts[1] : undefined) ??
+    firstString(repoObj.name, raw.repo);
+  const issueObj = asRecord(raw.issue);
+  const issueNumber = extractGitHubIssueNumber(raw, comment);
+  const isPullRequest = Boolean(
+    issueObj.pull_request ||
+      isRecord(raw.pull_request) ||
+      raw.isPullRequest === true ||
+      (typeof comment.html_url === "string" && /\/pull\/\d+/i.test(comment.html_url)),
+  );
+  const resourceKind: WorldGitHubResourceKind =
+    raw.resourceKind === "discussion" ? "discussion" : isPullRequest ? "pr" : "issue";
+  const chatId = owner && repo ? `${owner}/${repo}` : "github/repo";
+  const scopeKey =
+    owner && repo && issueNumber !== null
+      ? buildGitHubScopeKey({ botId, owner, repo, resourceKind, number: issueNumber })
+      : `github/${botId}/group/${chatId}`;
+
+  const user = isRecord(comment.user) ? comment.user : asRecord(raw.sender);
+  const senderLabel = firstString(user.login, user.name);
+  const senderId = firstTrimmedId(user.id, senderLabel);
+  const updatedAt = asNonEmptyString(comment.updated_at) ?? "";
+  const text = typeof comment.body === "string" ? comment.body : "";
+  const eventId = `gh_edit_${targetMessageId}_${updatedAt}`;
+
+  return buildEvent({
+    kind: "notice",
+    subType: "message_edit",
+    eventId,
+    platform: "github",
+    botId,
+    scopeKey,
+    chatId,
+    chatKind: "group",
+    threadId: issueNumber !== null ? String(issueNumber) : undefined,
+    chatLabel: chatId,
+    senderId,
+    senderLabel,
+    targetMessageId,
+    text,
+    timestamp,
+    rawMeta: {
+      eventType: firstString(raw.event) ?? "issue_comment",
+      action: "edited",
+      resourceKind,
+      ...(updatedAt ? { updatedAt } : {}),
+    },
+  });
+}
+
 /**
  * Normalizes a non-message platform event frame (notice / reaction) into a canonical
  * `WorldEvent`. Returns `null` cleanly for normal user chat messages or unknown frames.
@@ -463,6 +777,8 @@ export function normalizeNonMessageFrame(
       return normalizeTelegramNonMessage(resolvedBotId, frame, timestamp);
     case "qq":
       return normalizeQqNonMessage(resolvedBotId, frame, timestamp);
+    case "github":
+      return normalizeGitHubNonMessage(resolvedBotId, frame, timestamp);
     default:
       return null;
   }

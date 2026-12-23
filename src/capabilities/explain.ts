@@ -537,6 +537,7 @@ function formatNonMessageEventLabel(
   if (eventSubType === "member_join") return `入群通知 (${code})`;
   if (eventSubType === "member_leave") return `退群通知 (${code})`;
   if (eventSubType === "message_recall") return `消息撤回 (${code})`;
+  if (eventSubType === "message_edit") return `消息编辑 (${code})`;
   return `系统通知 (${code})`;
 }
 

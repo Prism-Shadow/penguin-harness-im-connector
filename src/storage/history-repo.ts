@@ -52,6 +52,8 @@ export interface MessagingHistory {
   append(input: AppendHistoryMessageInput, nowMs?: number): boolean;
   query(scopeKey: string, options?: QueryHistoryOptions): WorldScopeMessagesResponse;
   findByEventId?(scopeKey: string, eventId: string): WorldHistoryMessage | null;
+  updateBodyByEventId?(scopeKey: string, eventId: string, body: string): boolean;
+  markRecalledByEventId?(scopeKey: string, eventId: string, placeholder?: string): boolean;
   countScope(scopeKey: string): number;
   purgeScope(scopeKey: string): number;
 }
@@ -283,6 +285,40 @@ export class MessagingHistoryRepo implements MessagingHistory {
       )
       .get(scopeKey, trimmedEventId) as Record<string, unknown> | undefined;
     return row ? mapMessageRow(row) : null;
+  }
+
+  /** Silently updates a stored message's body on platform `message_edit` (zero writes if absent). */
+  updateBodyByEventId(scopeKey: string, eventId: string, body: string): boolean {
+    this.ensureSchema();
+    const trimmedEventId = eventId.trim();
+    if (!trimmedEventId) return false;
+    const res = this.db
+      .prepare(
+        `UPDATE messaging_history_messages
+         SET body = ?
+         WHERE scope_key = ? AND event_id = ?`,
+      )
+      .run(body, scopeKey, trimmedEventId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  /** Silently erases a recalled message's body & attachments so summaries never leak recalled content. */
+  markRecalledByEventId(
+    scopeKey: string,
+    eventId: string,
+    placeholder = "[该消息已撤回]",
+  ): boolean {
+    this.ensureSchema();
+    const trimmedEventId = eventId.trim();
+    if (!trimmedEventId) return false;
+    const res = this.db
+      .prepare(
+        `UPDATE messaging_history_messages
+         SET body = ?, attachments_json = NULL
+         WHERE scope_key = ? AND event_id = ?`,
+      )
+      .run(placeholder, scopeKey, trimmedEventId);
+    return Number(res.changes ?? 0) > 0;
   }
 
   countScope(scopeKey: string): number {

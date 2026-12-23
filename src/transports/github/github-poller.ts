@@ -16,6 +16,7 @@ import {
   extractIssueNumberFromUrl,
   formatPrReviewCommentBody,
   GITHUB_MAX_DIFF_HUNK_CHARS,
+  GITHUB_MAX_SEEN_IDS,
   type GitHubAuthClient,
   parseIssueNumber,
   parseRepoSlug,
@@ -33,6 +34,7 @@ export interface GitHubPollerContext {
   readonly apiBaseUrl: string;
   readonly auth: GitHubAuthClient;
   readonly seenCommentIds: Set<string>;
+  readonly seenCommentUpdatedAt?: Map<string, string>;
   readonly seenIssueIds: Set<string>;
   readonly seenReviewCommentIds: Set<string>;
   readonly commentEtagByRepo: Map<string, string>;
@@ -81,6 +83,29 @@ export async function getOrFetchGitHubIssueMeta(
   return { title: "", isPullRequest: false };
 }
 
+const COMMENT_UPDATED_AT_FALLBACK = new WeakMap<Set<string>, Map<string, string>>();
+
+function getCommentUpdatedAtMap(ctx: GitHubPollerContext): Map<string, string> {
+  if (ctx.seenCommentUpdatedAt) return ctx.seenCommentUpdatedAt;
+  let map = COMMENT_UPDATED_AT_FALLBACK.get(ctx.seenCommentIds);
+  if (!map) {
+    map = new Map<string, string>();
+    COMMENT_UPDATED_AT_FALLBACK.set(ctx.seenCommentIds, map);
+  }
+  return map;
+}
+
+function pruneMap(map: Map<string, string>, maxSize = GITHUB_MAX_SEEN_IDS): void {
+  if (map.size <= maxSize) return;
+  const excess = map.size - maxSize;
+  let removed = 0;
+  for (const key of map.keys()) {
+    map.delete(key);
+    removed++;
+    if (removed >= excess) break;
+  }
+}
+
 function recordSeenIds(
   targetSet: Set<string>,
   repoFullName: string,
@@ -94,6 +119,25 @@ function recordSeenIds(
   pruneSet(targetSet);
 }
 
+function recordSeenComments(
+  targetSet: Set<string>,
+  updatedAtMap: Map<string, string>,
+  repoFullName: string,
+  items: unknown,
+): void {
+  if (!Array.isArray(items)) return;
+  for (const item of items) {
+    if (!isRecord(item) || item.id === undefined || item.id === null) continue;
+    const key = `${repoFullName}:${String(item.id)}`;
+    targetSet.add(key);
+    if (typeof item.updated_at === "string" && item.updated_at.trim() !== "") {
+      updatedAtMap.set(key, item.updated_at);
+    }
+  }
+  pruneSet(targetSet);
+  pruneMap(updatedAtMap);
+}
+
 async function seedCommentsBaseline(
   ctx: GitHubPollerContext,
   repoBase: string,
@@ -101,13 +145,19 @@ async function seedCommentsBaseline(
   baseSince: string,
   signal?: AbortSignal,
 ): Promise<void> {
+  const updatedAtMap = getCommentUpdatedAtMap(ctx);
   try {
     const histRes = await ctx.auth.fetchWithAuth(
       `${repoBase}/issues/comments?sort=updated&direction=desc&per_page=50`,
       { signal },
     );
     if (histRes.ok) {
-      recordSeenIds(ctx.seenCommentIds, repoFullName, await histRes.json().catch(() => null));
+      recordSeenComments(
+        ctx.seenCommentIds,
+        updatedAtMap,
+        repoFullName,
+        await histRes.json().catch(() => null),
+      );
     }
   } catch {
     // Best-effort baseline comment scan
@@ -121,7 +171,12 @@ async function seedCommentsBaseline(
     if (!primeRes.ok) return;
     const etag = primeRes.headers.get("etag");
     if (etag) ctx.commentEtagByRepo.set(repoFullName, etag);
-    recordSeenIds(ctx.seenCommentIds, repoFullName, await primeRes.json().catch(() => null));
+    recordSeenComments(
+      ctx.seenCommentIds,
+      updatedAtMap,
+      repoFullName,
+      await primeRes.json().catch(() => null),
+    );
   } catch {
     // Will retry in poll loop
   }
@@ -202,6 +257,72 @@ export async function seedBaselineForRepo(
   await seedDiscussionsBaseline(ctx.getDiscussionsContext(), owner, repo, repoFullName, signal);
 }
 
+async function handleSeenCommentEdit(
+  ctx: GitHubPollerContext,
+  updatedAtMap: Map<string, string>,
+  params: {
+    owner: string;
+    repo: string;
+    repoFullName: string;
+    seenKey: string;
+    comment: Record<string, unknown>;
+    currentUpdatedAt: string | undefined;
+  },
+): Promise<void> {
+  const { owner, repo, repoFullName, seenKey, comment, currentUpdatedAt } = params;
+  if (!currentUpdatedAt) return;
+  const prevUpdatedAt = updatedAtMap.get(seenKey);
+  if (prevUpdatedAt === undefined) {
+    updatedAtMap.set(seenKey, currentUpdatedAt);
+    pruneMap(updatedAtMap);
+    return;
+  }
+  if (currentUpdatedAt === prevUpdatedAt) return;
+
+  updatedAtMap.set(seenKey, currentUpdatedAt);
+  pruneMap(updatedAtMap);
+  if (ctx.auth.isBotOrSelfUser(comment.user)) return;
+
+  const issueNumber =
+    extractIssueNumberFromUrl(comment.issue_url) ?? extractIssueNumberFromUrl(comment.html_url);
+  if (!issueNumber) return;
+
+  const cachedMeta = ctx.issueMetaCache.get(`${repoFullName}#${issueNumber}`);
+  const isPullRequest =
+    cachedMeta?.isPullRequest ??
+    (typeof comment.html_url === "string" && /\/pull\/\d+/i.test(comment.html_url));
+  const resourceKind: WorldGitHubResourceKind = isPullRequest ? "pr" : "issue";
+
+  await ctx.onInbound({
+    platform: "github",
+    botId: ctx.botId,
+    scopeKey: buildGitHubScopeKey({
+      botId: ctx.botId,
+      owner,
+      repo,
+      resourceKind,
+      number: issueNumber,
+    }),
+    chatLabel: `${owner}/${repo}`,
+    frame: {
+      event: "issue_comment",
+      action: "edited",
+      repository: {
+        full_name: repoFullName,
+        name: repo,
+        owner: { login: owner },
+      },
+      issue: {
+        number: issueNumber,
+        ...(cachedMeta?.title ? { title: cachedMeta.title } : {}),
+        ...(isPullRequest ? { pull_request: {} } : {}),
+        ...(cachedMeta?.htmlUrl ? { html_url: cachedMeta.htmlUrl } : {}),
+      },
+      comment,
+    },
+  });
+}
+
 async function pollRepoCommentsOnce(
   ctx: GitHubPollerContext,
   params: {
@@ -235,14 +356,33 @@ async function pollRepoCommentsOnce(
   const rawComments = (await commentsRes.json().catch(() => null)) as unknown;
   if (!Array.isArray(rawComments)) return;
 
+  const updatedAtMap = getCommentUpdatedAtMap(ctx);
   for (const comment of rawComments) {
     if (ctx.isStopped() || signal.aborted) break;
     if (!isRecord(comment) || comment.id === undefined || comment.id === null) continue;
     const commentId = String(comment.id);
     const seenKey = `${repoFullName}:${commentId}`;
-    if (ctx.seenCommentIds.has(seenKey)) continue;
+    const currentUpdatedAt =
+      typeof comment.updated_at === "string" && comment.updated_at.trim() !== ""
+        ? comment.updated_at
+        : undefined;
+    if (ctx.seenCommentIds.has(seenKey)) {
+      await handleSeenCommentEdit(ctx, updatedAtMap, {
+        owner,
+        repo,
+        repoFullName,
+        seenKey,
+        comment,
+        currentUpdatedAt,
+      });
+      continue;
+    }
     ctx.seenCommentIds.add(seenKey);
     pruneSet(ctx.seenCommentIds);
+    if (currentUpdatedAt) {
+      updatedAtMap.set(seenKey, currentUpdatedAt);
+      pruneMap(updatedAtMap);
+    }
 
     if (ctx.auth.isBotOrSelfUser(comment.user)) continue;
     const issueNumber = extractIssueNumberFromUrl(comment.issue_url);

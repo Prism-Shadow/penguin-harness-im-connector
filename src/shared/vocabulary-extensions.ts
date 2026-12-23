@@ -20,6 +20,7 @@ export type WorldEventSubType =
   | "member_join"
   | "member_leave"
   | "message_recall"
+  | "message_edit"
   | "reaction_add"
   | "reaction_remove"
   | "cron"

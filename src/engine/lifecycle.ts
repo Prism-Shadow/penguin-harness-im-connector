@@ -49,6 +49,7 @@ import {
   enrichFrameQuotedMessage,
   recordInboundMessageQuoteRef,
 } from "./message-quote-index.js";
+import { applyMessageEditOrRecallMutation } from "./message-mutation.js";
 import type { DeferredScopeBuffer } from "./hook-filters.js";
 import {
   extractDiscordSlashCommand,
@@ -709,14 +710,6 @@ async function tryHandleNonMessageInbound(
     new Date(nowMs).toISOString(),
   );
   if (!nonMsg) return null;
-  if (!host.extensionManager) {
-    return {
-      outcome: "ignored",
-      reason: "non_message_event_unhandled",
-      scopeKey: req.scopeKey ?? nonMsg.scopeKey,
-      eventId: nonMsg.eventId,
-    };
-  }
   const targetScope = req.scopeKey ?? nonMsg.scopeKey;
   const nonMsgEvent = targetScope === nonMsg.scopeKey ? nonMsg : { ...nonMsg, scopeKey: targetScope };
   if (host.isDuplicateEvent(nonMsgEvent.scopeKey, nonMsgEvent.eventId)) {
@@ -724,6 +717,15 @@ async function tryHandleNonMessageInbound(
   }
   host.rememberEvent(nonMsgEvent.scopeKey, nonMsgEvent.eventId);
   host.bumpInbound(nowMs);
+  const mutation = await applyMessageEditOrRecallMutation(host, nonMsgEvent);
+  if (!host.extensionManager) {
+    return {
+      outcome: mutation.handled ? "observed" : "ignored",
+      reason: mutation.handled ? "message_mutation_synced" : "non_message_event_unhandled",
+      scopeKey: nonMsgEvent.scopeKey,
+      eventId: nonMsgEvent.eventId,
+    };
+  }
   const matched = host.worldState.listBindings().filter((b) => b.enabled && b.scopeKey === nonMsgEvent.scopeKey);
   return await runNonMessageExtensionEvent(host, { event: nonMsgEvent, bindings: matched, nowMs });
 }

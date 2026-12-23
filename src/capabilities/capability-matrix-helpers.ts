@@ -15,6 +15,29 @@ const RUNTIME_COMMAND_MENU_SYNC_PLATFORMS: ReadonlySet<WorldPlatform> = new Set<
 ]);
 
 /**
+ * Platforms that can push inbound message recall/delete events to World.
+ * Note: QQ supports `GROUP_MSG_RECALL` / OneBot compat (official QQ Open Platform restricts delivery).
+ * Telegram Bot API does not push delete events; GitHub polling & WeChat do not push recalls.
+ */
+const MESSAGE_RECALL_EVENT_PLATFORMS: ReadonlySet<WorldPlatform> = new Set<WorldPlatform>([
+  "feishu",
+  "discord",
+  "qq",
+]);
+
+/**
+ * Platforms that can deliver inbound message/comment edit events to World.
+ * Feishu (`im.message.updated_v1`), Discord (`MESSAGE_UPDATE`), Telegram (`edited_message` / `edited_channel_post`),
+ * and GitHub (comment `updated_at` / `issue_comment` edited). QQ and WeChat do not support edits.
+ */
+const MESSAGE_EDIT_EVENT_PLATFORMS: ReadonlySet<WorldPlatform> = new Set<WorldPlatform>([
+  "feishu",
+  "discord",
+  "telegram",
+  "github",
+]);
+
+/**
  * Platforms with a hard short passive-reply window on originating message IDs
  * (e.g. QQ Open Platform v2 `msg_id` expires 5 minutes after inbound receipt).
  */
@@ -72,6 +95,22 @@ export function platformSupportsLiveEdit(platform: WorldPlatform): boolean {
   return getPlatformManifest(platform).platformSpecificActions.some(
     (action) => action.endsWith(".message.edit") || action === "feishu.card.update",
   );
+}
+
+/**
+ * Single L3 source of truth for whether a platform delivers inbound message recall
+ * / delete events (`feishu`, `discord`, `qq`; `false` for `telegram`, `github`, `wechat`).
+ */
+export function platformSupportsMessageRecall(platform: WorldPlatform): boolean {
+  return MESSAGE_RECALL_EVENT_PLATFORMS.has(platform);
+}
+
+/**
+ * Single L3 source of truth for whether a platform delivers inbound message/comment edit
+ * events (`feishu`, `discord`, `telegram`, `github`; `false` for `qq`, `wechat`).
+ */
+export function platformSupportsMessageEdit(platform: WorldPlatform): boolean {
+  return MESSAGE_EDIT_EVENT_PLATFORMS.has(platform);
 }
 
 /**

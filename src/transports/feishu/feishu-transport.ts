@@ -69,6 +69,7 @@ const FEISHU_NON_MESSAGE_EVENTS = new Set([
   "im.chat.member.user.added_v1",
   "im.chat.member.user.deleted_v1",
   "im.message.recalled_v1",
+  "im.message.updated_v1",
   "im.message.reaction.created_v1",
 ]);
 
@@ -643,12 +644,19 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     header: Record<string, unknown>,
     event: Record<string, unknown>,
   ): Promise<void> {
-    const chatId = firstNonEmpty(event.chat_id, event.open_chat_id) ?? "fs_chat";
-    const chatType = typeof event.chat_type === "string" ? event.chat_type : "group";
+    const nestedMsg = isRecord(event.message) ? event.message : null;
+    const chatId = firstNonEmpty(event.chat_id, event.open_chat_id, nestedMsg?.chat_id) ?? "fs_chat";
+    const chatType = firstNonEmpty(event.chat_type, nestedMsg?.chat_type) ?? "group";
     const chatKind: WorldChatKind = chatType === "p2p" ? "private" : "group";
-    const scopeKey = `feishu/${this.botId}/${chatKind}/${chatId}`;
+    const topicId =
+      eventType === "im.message.updated_v1" && chatKind === "group"
+        ? firstNonEmpty(event.thread_id, nestedMsg?.thread_id, event.root_id, nestedMsg?.root_id)
+        : undefined;
+    const scopeKey = topicId
+      ? `feishu/${this.botId}/${chatKind}/${chatId}/topic/${topicId}`
+      : `feishu/${this.botId}/${chatKind}/${chatId}`;
     const chatName =
-      firstNonEmpty(event.chat_name, event.name) ??
+      firstNonEmpty(event.chat_name, event.name, nestedMsg?.chat_name) ??
       (chatKind === "group" && chatId !== "fs_chat"
         ? ((await this.enricher.resolveGroupName(chatId)) ?? undefined)
         : undefined);

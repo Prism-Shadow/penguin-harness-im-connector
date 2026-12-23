@@ -33,6 +33,7 @@ export { DISCORD_THREAD_TYPES, parsePermissionBits, parsePermissionOverwrites, t
 const CALL_TIMEOUT_MS = 15_000;
 const INTERACTION_ACK_TIMEOUT_MS = 2_500;
 const CHANNEL_FETCH_ERROR_BACKOFF_MS = 60_000;
+const MAX_SEEN_MESSAGE_EDITS = 500;
 
 // GUILDS (1<<0) | GUILD_MESSAGES (1<<9) | GUILD_MESSAGE_REACTIONS (1<<10) | DIRECT_MESSAGES (1<<12) | DIRECT_MESSAGE_REACTIONS (1<<13) | MESSAGE_CONTENT (1<<15)
 const DEFAULT_DISCORD_INTENTS = (1 << 0) | (1 << 9) | (1 << 10) | (1 << 12) | (1 << 13) | (1 << 15);
@@ -87,6 +88,7 @@ export class DiscordGatewayClient {
 
   private readonly channelFetchInflight = new Map<string, Promise<DiscordChannelMeta | null>>();
   private readonly channelFetchFailedUntil = new Map<string, number>();
+  private readonly seenMessageEdits = new Map<string, string>();
 
   private resolvedGatewayUrl: string | null = null;
   private sessionId: string | null = null;
@@ -576,6 +578,9 @@ export class DiscordGatewayClient {
       case "MESSAGE_CREATE":
         await this.handleMessageCreate(payload, d);
         return;
+      case "MESSAGE_UPDATE":
+        await this.handleMessageUpdate(payload, d);
+        return;
       case "GUILD_MEMBER_ADD":
       case "GUILD_MEMBER_REMOVE":
       case "MESSAGE_REACTION_ADD":
@@ -585,6 +590,41 @@ export class DiscordGatewayClient {
       default:
         return;
     }
+  }
+
+  /** Filters Discord embed unfurls & duplicate/self edits, forwarding genuine `MESSAGE_UPDATE` edits. */
+  private async handleMessageUpdate(
+    payload: Record<string, unknown>,
+    d: Record<string, unknown>,
+  ): Promise<void> {
+    const editedTs = typeof d.edited_timestamp === "string" ? d.edited_timestamp.trim() : "";
+    if (!editedTs || typeof d.content !== "string") return;
+
+    const author = isRecord(d.author) ? d.author : {};
+    const authorId = author.id != null ? String(author.id) : "";
+    const selfId = this.host.getSelfId();
+    if (
+      author.bot === true ||
+      author.system === true ||
+      (selfId !== null && authorId === selfId) ||
+      (authorId !== "" && authorId === this.host.botId)
+    ) {
+      return;
+    }
+
+    const messageId = d.id != null ? String(d.id).trim() : "";
+    if (!messageId) return;
+    const editedKey = `${editedTs}::${d.content}`;
+    if (this.seenMessageEdits.get(messageId) === editedKey) return;
+    if (this.seenMessageEdits.has(messageId)) {
+      this.seenMessageEdits.delete(messageId);
+    } else if (this.seenMessageEdits.size >= MAX_SEEN_MESSAGE_EDITS) {
+      const oldestKey = this.seenMessageEdits.keys().next().value;
+      if (oldestKey !== undefined) this.seenMessageEdits.delete(oldestKey);
+    }
+    this.seenMessageEdits.set(messageId, editedKey);
+
+    await this.handleNonMessageDispatch("MESSAGE_UPDATE", payload, d);
   }
 
   /** Forwards non-message guild/reaction/delete dispatches to `onInbound` without altering message paths. */

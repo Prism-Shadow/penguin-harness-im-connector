@@ -24,6 +24,14 @@ import {
 
 const MAX_QUOTED_TEXT_CHARS = 400;
 
+export const TELEGRAM_ALLOWED_UPDATES = [
+  "message",
+  "edited_message",
+  "edited_channel_post",
+  "callback_query",
+  "message_reaction",
+] as const;
+
 export interface PendingMediaGroup {
   key: string;
   scopeKey: string;
@@ -200,7 +208,7 @@ export class TelegramPollingController {
           {
             timeout: 0,
             limit: remaining,
-            allowed_updates: ["message", "callback_query", "message_reaction"],
+            allowed_updates: [...TELEGRAM_ALLOWED_UPDATES],
             ...(this.nextOffset !== undefined ? { offset: this.nextOffset } : {}),
           },
           { signal: opts?.signal, timeoutMs: 10_000 },
@@ -264,6 +272,14 @@ export class TelegramPollingController {
       await this.dispatchInboundUpdate(item, item.message);
       return;
     }
+    if (isRecord(item.edited_message)) {
+      await this.dispatchEditedMessage(item, item.edited_message);
+      return;
+    }
+    if (isRecord(item.edited_channel_post)) {
+      await this.dispatchEditedMessage(item, item.edited_channel_post);
+      return;
+    }
     if (isRecord(item.callback_query)) {
       await this.dispatchCallbackQuery(item, item.callback_query);
       return;
@@ -286,7 +302,7 @@ export class TelegramPollingController {
           "getUpdates",
           {
             timeout: pollTimeoutSec,
-            allowed_updates: ["message", "callback_query", "message_reaction"],
+            allowed_updates: [...TELEGRAM_ALLOWED_UPDATES],
             ...(this.nextOffset !== undefined ? { offset: this.nextOffset } : {}),
           },
           { signal, timeoutMs: (pollTimeoutSec + 10) * 1000 },
@@ -548,6 +564,24 @@ export class TelegramPollingController {
       ...(msgCaptionEntities ? { captionEntities: msgCaptionEntities } : {}),
       messageIds: msgId ? [msgId] : [],
       timer: scheduleFlush(),
+    });
+  }
+
+  private async dispatchEditedMessage(
+    update: Record<string, unknown>,
+    editedMessage: Record<string, unknown>,
+  ): Promise<void> {
+    const from = isRecord(editedMessage.from) ? editedMessage.from : {};
+    const fromId = from.id != null ? String(from.id) : "";
+    const selfId = this.host.getSelfId();
+    if (from.is_bot === true || (selfId !== null && fromId !== "" && fromId === selfId)) return;
+
+    const { scopeKey } = this.resolveMessageScope(editedMessage);
+    await this.host.callbacks.onInbound({
+      platform: "telegram",
+      botId: this.host.botId,
+      scopeKey,
+      frame: update,
     });
   }
 
