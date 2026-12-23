@@ -62,6 +62,7 @@ import {
   formatScopeStatusMessage,
   listActiveSessionsSummary,
   runInSessionFifoQueue,
+  trySteerActiveSessionTurn,
 } from "./turn-queue.js";
 
 export {
@@ -439,7 +440,7 @@ export async function dispatchInboundToBindings(
   };
 }
 
-/** Enqueues an inbound turn onto the binding session's FIFO queue (coalescing busy same-scope follow-ups). */
+/** Enqueues an inbound turn onto the binding session's FIFO queue (steering running same-tier turns or coalescing busy follow-ups). */
 export async function dispatchToSession(
   port: TurnDispatcherPort,
   binding: WorldBindingRecord,
@@ -448,6 +449,13 @@ export async function dispatchToSession(
   deliveryRecord: WorldDeliveryRecord,
   req: WorldIngestRequest,
 ): Promise<WorldOutboxReceipt[]> {
+  const steered = await trySteerActiveSessionTurn(port, {
+    binding,
+    frame,
+    inputRecords,
+    deliveryRecord,
+  });
+  if (steered.steered) return [];
   return enqueueCoalescedSessionTurn(port, {
     binding,
     frame,
@@ -651,6 +659,37 @@ function registerActiveInboundTracking(
   };
 }
 
+function createActiveSessionTurnRecord(
+  port: TurnDispatcherPort,
+  binding: WorldBindingRecord,
+  frame: NormalizedFrame,
+  onForceAbort: () => void,
+): ActiveSessionTurn {
+  const triggerTier: WorldSenderTrustTier = port.isTrustedController(
+    binding.platform,
+    binding.botId,
+    frame.senderId,
+  )
+    ? "trusted_controller"
+    : "untrusted_member";
+  const nowMs = port.now();
+  return {
+    scopeKey: binding.scopeKey,
+    sessionId: binding.sessionId,
+    ...(frame.senderId ? { senderId: frame.senderId } : {}),
+    ...(frame.senderLabel ? { senderLabel: frame.senderLabel } : {}),
+    senderTrustTier: triggerTier,
+    eventId: frame.eventId,
+    replyToMessageId: frame.replyToMessageId ?? frame.eventId,
+    replyWindowResetAtMs: nowMs,
+    aborted: false,
+    forceFinish: onForceAbort,
+    startedAtMs: nowMs,
+    lastUserVisibleSendAtMs: nowMs,
+    stepCount: 0,
+  };
+}
+
 /** Runs one serialized inbound turn on `binding.sessionId` with watcher/progress lifecycle cleanup. */
 export async function executeSerializedSessionTurn(
   port: TurnDispatcherPort,
@@ -691,21 +730,10 @@ export async function executeSerializedSessionTurn(
   const deliveryState = { finalDelivered: false };
   let releaseTracking = () => {};
 
-  const activeTurn: ActiveSessionTurn = {
-    scopeKey: binding.scopeKey,
-    sessionId: runSessionId,
-    ...(frame.senderId ? { senderId: frame.senderId } : {}),
-    ...(frame.senderLabel ? { senderLabel: frame.senderLabel } : {}),
-    eventId: frame.eventId,
-    aborted: false,
-    forceFinish: () => {
-      activeTurn.aborted = true;
-      cleanup("aborted");
-    },
-    startedAtMs: port.now(),
-    lastUserVisibleSendAtMs: port.now(),
-    stepCount: 0,
-  };
+  const activeTurn = createActiveSessionTurnRecord(port, binding, frame, () => {
+    activeTurn.aborted = true;
+    cleanup("aborted");
+  });
 
   const feedbackGuard = createTurnFeedbackGuard({
     port,
@@ -713,9 +741,6 @@ export async function executeSerializedSessionTurn(
     frame,
     activeTurn,
     isSettled: () => settled,
-    enqueueFeedbackSend: (task) => {
-      sendChain = sendChain.then(task);
-    },
   });
 
   const cleanup = (finishMode: "completed" | "aborted" | "error" | "timeout" = "completed") => {
@@ -750,12 +775,21 @@ export async function executeSerializedSessionTurn(
 
   const enqueueDelivery = (body: string, isInterimOpening = false) => {
     activeTurn.lastUserVisibleSendAtMs = port.now();
+    const effectiveReplyId = activeTurn.replyToMessageId ?? frame.replyToMessageId ?? frame.eventId;
+    const effectiveFrame: NormalizedFrame =
+      effectiveReplyId && effectiveReplyId !== frame.replyToMessageId
+        ? { ...frame, replyToMessageId: effectiveReplyId }
+        : frame;
+    const effectiveDelivery: WorldDeliveryRecord =
+      activeTurn.replyWindowResetAtMs && activeTurn.replyWindowResetAtMs > activeTurn.startedAtMs
+        ? { ...deliveryRecord, createdAt: new Date(activeTurn.replyWindowResetAtMs).toISOString() }
+        : deliveryRecord;
     sendChain = sendChain.then(() =>
       deliverInboundReply({
         port,
         binding,
-        frame,
-        deliveryRecord,
+        frame: effectiveFrame,
+        deliveryRecord: effectiveDelivery,
         req,
         runSessionId,
         activeTurn,

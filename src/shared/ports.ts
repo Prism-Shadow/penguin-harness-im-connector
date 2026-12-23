@@ -77,8 +77,8 @@ export interface WorldHostRunner {
   startTask(
     sessionId: string,
     input: WorldHostInputRecord[],
-    opts: { queueIfBusy: boolean; recall?: unknown },
-  ): Promise<{ sessionId: string; queued: boolean }>;
+    opts: { queueIfBusy: boolean; steerIfBusy?: boolean; recall?: unknown },
+  ): Promise<{ sessionId: string; queued: boolean; steered?: boolean }>;
   keepLoaded(sessionId: string, on: boolean): void;
   ensureLoaded?(sessionId: string): Promise<void>;
   abortTask?(sessionId: string): Promise<boolean> | boolean;

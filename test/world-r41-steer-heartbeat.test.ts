@@ -1,0 +1,278 @@
+/**
+ * Round 41 C44 Tests:
+ * - Native `steerIfBusy` mid-turn soft steering (same sender / trusted owner)
+ * - Strict zero-privilege-escalation (untrusted_member NEVER steers into trusted_controller turn)
+ * - Reply anchor (`replyToMessageId`) & passive-reply window refresh on live steer
+ * - Agent-aware silent-work & TTL heartbeat via `steerIfBusy: true` with ZERO hardcoded IM text
+ * - Pending coalesced queue cancel (recall) & update (edit) primitives
+ */
+import { describe, expect, it } from "vitest";
+import type { AmspRecord } from "@prismshadow/penguin-core";
+import type {
+  WorldBindingRecord,
+  WorldDeliveryRecord,
+  WorldOutboxReceipt,
+} from "../src/shared/vocabulary.js";
+import type { ActiveSessionTurn, NormalizedFrame } from "../src/engine/runtime-bridge.js";
+import type { TurnDispatcherPort } from "../src/engine/turn-progress.js";
+import {
+  cancelPendingCoalescedMessage,
+  enqueueCoalescedSessionTurn,
+  trySteerActiveSessionTurn,
+  updatePendingCoalescedMessage,
+} from "../src/engine/turn-queue.js";
+import { createTurnFeedbackGuard } from "../src/engine/turn-ack.js";
+
+function makeBinding(sessionId = "sess-r41-1"): WorldBindingRecord {
+  return {
+    name: "qq-r41",
+    scopeKey: "qq/bot1/group/g1",
+    platform: "qq",
+    botId: "bot1",
+    chatKind: "group",
+    chatLabel: "测试群",
+    sessionId,
+    enabled: true,
+    observe: false,
+    retainHistory: false,
+    on: "mention",
+    back: "reply",
+    emit: "final",
+    split: false,
+    markdown: false,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function makeFrame(eventId: string, senderId: string, text: string): NormalizedFrame {
+  return {
+    platform: "qq",
+    botId: "bot1",
+    chatKind: "group",
+    chatId: "g1",
+    chatLabel: "测试群",
+    eventId,
+    replyToMessageId: eventId,
+    senderId,
+    senderLabel: senderId,
+    text,
+    mentioned: true,
+    timestampMs: Date.now(),
+    attachments: [],
+    historyAttachments: [],
+    parts: [],
+    rawFrame: {},
+  };
+}
+
+function makeDelivery(binding: WorldBindingRecord, eventId: string): WorldDeliveryRecord {
+  return {
+    id: `del_${eventId}`,
+    bindingName: binding.name,
+    scopeKey: binding.scopeKey,
+    platform: binding.platform,
+    botId: binding.botId,
+    chatLabel: binding.chatLabel,
+    sessionId: binding.sessionId,
+    eventId,
+    accountFingerprint: "fp",
+    state: "waiting",
+    stateLabel: "等待中",
+    reason: "init",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+describe("Round 41 C44: steerIfBusy mid-turn soft steering & Agent-aware heartbeat", () => {
+  it("steers same-tier running turns immediately, refreshes replyToMessageId, and blocks untrusted->trusted steering", async () => {
+    const binding = makeBinding("sess-steer-1");
+    let fakeNow = 1_700_000_000_000;
+    const activeTurn: ActiveSessionTurn = {
+      scopeKey: binding.scopeKey,
+      sessionId: binding.sessionId,
+      senderId: "owner_1",
+      senderLabel: "主人",
+      senderTrustTier: "trusted_controller",
+      eventId: "msg_1",
+      replyToMessageId: "msg_1",
+      replyWindowResetAtMs: fakeNow,
+      aborted: false,
+      forceFinish: () => {},
+      startedAtMs: fakeNow,
+      lastUserVisibleSendAtMs: fakeNow,
+      stepCount: 2,
+    };
+    const activeTurns = new Map([[binding.sessionId, activeTurn]]);
+    const startCalls: Array<{ sid: string; opts: Record<string, unknown> }> = [];
+    const transitions: string[] = [];
+
+    const port = {
+      now: () => fakeNow,
+      activeTurnsBySession: activeTurns,
+      isTrustedController: (_p: string, _b: string, senderId?: string) => senderId === "owner_1" || senderId === "owner_2",
+      transitionDelivery: (_rec: WorldDeliveryRecord, state: string) => transitions.push(state),
+      recordActivity: () => ({}),
+      runner: {
+        statusOf: () => "running",
+        keepLoaded: () => {},
+        startTask: async (sid: string, _input: AmspRecord[], opts: Record<string, unknown>) => {
+          startCalls.push({ sid, opts });
+          return { sessionId: sid, queued: false, steered: opts.steerIfBusy === true };
+        },
+      },
+    } as unknown as TurnDispatcherPort;
+
+    // 1. Untrusted member MUST NOT steer into an active trusted_controller turn
+    const blocked = await trySteerActiveSessionTurn(port, {
+      binding,
+      frame: makeFrame("msg_untrusted", "random_user", "停下别合"),
+      inputRecords: [],
+      deliveryRecord: makeDelivery(binding, "msg_untrusted"),
+    });
+    expect(blocked.steered).toBe(false);
+    expect(startCalls).toHaveLength(0);
+    expect(activeTurn.replyToMessageId).toBe("msg_1");
+
+    // 2. Owner steering their running turn succeeds immediately & refreshes reply anchor + TTL clock
+    fakeNow += 120_000;
+    const ok = await trySteerActiveSessionTurn(port, {
+      binding,
+      frame: makeFrame("msg_owner_stop", "owner_1", "先别合并这两个啊"),
+      inputRecords: [],
+      deliveryRecord: makeDelivery(binding, "msg_owner_stop"),
+    });
+    expect(ok.steered).toBe(true);
+    expect(startCalls).toHaveLength(1);
+    expect(startCalls[0]?.opts).toEqual({ queueIfBusy: false, steerIfBusy: true });
+    expect(activeTurn.replyToMessageId).toBe("msg_owner_stop");
+    expect(activeTurn.replyWindowResetAtMs).toBe(fakeNow);
+    expect(transitions).toEqual(["delivered"]);
+  });
+
+  it("resets silent-work heartbeat clock when Agent emits a visible reply and never triggers on idle sessions", async () => {
+    const binding = makeBinding("sess-hb-1");
+    let fakeNow = 1_700_000_000_000;
+    const activeTurn: ActiveSessionTurn = {
+      scopeKey: binding.scopeKey,
+      sessionId: binding.sessionId,
+      eventId: "msg_hb_1",
+      aborted: false,
+      forceFinish: () => {},
+      startedAtMs: fakeNow,
+      lastUserVisibleSendAtMs: fakeNow,
+      stepCount: 0,
+    };
+    const steered: string[] = [];
+    let runnerState = "running";
+    const port = {
+      now: () => fakeNow,
+      transportSupervisor: { getTransport: () => ({}) },
+      runner: {
+        statusOf: () => runnerState,
+        keepLoaded: () => {},
+        startTask: async (sid: string, input: unknown[], opts: Record<string, unknown>) => {
+          const rec = input[0] as { payload?: { text?: string } } | undefined;
+          steered.push(String(rec?.payload?.text ?? ""));
+          return { sessionId: sid, queued: false, steered: opts.steerIfBusy === true };
+        },
+      },
+    } as unknown as TurnDispatcherPort;
+
+    const guard = createTurnFeedbackGuard({
+      port,
+      binding,
+      frame: makeFrame("msg_hb_1", "owner_1", "跑个长任务"),
+      activeTurn,
+      isSettled: () => false,
+      timings: { silentHeartbeatIntervalMs: 50, maxSilentHeartbeats: 2, passiveWindowSafetyDelayMs: 60_000, forceEnable: true },
+    });
+    guard.start();
+
+    // Advance fakeNow only 20ms -> still within threshold, should NOT fire yet
+    fakeNow += 20;
+    await new Promise((r) => setTimeout(r, 70));
+    expect(steered).toHaveLength(0);
+
+    // Advance fakeNow past 50ms -> heartbeat steers once
+    fakeNow += 60;
+    await new Promise((r) => setTimeout(r, 80));
+    expect(steered).toHaveLength(1);
+    expect(steered[0]).toContain("World 运行时时钟提醒");
+
+    // Once runner becomes idle, subsequent ticks must NOT spawn orphan turns
+    runnerState = "idle";
+    fakeNow += 100;
+    await new Promise((r) => setTimeout(r, 80));
+    guard.stop();
+    expect(steered).toHaveLength(1);
+  });
+
+  it("supports cancelling recalled messages and updating edited text in pending coalesced queues", async () => {
+    const binding = makeBinding("sess-queue-mut");
+    const chains = new Map<string, Promise<void>>();
+    const executed: Array<{ eventId: string; text: string }> = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    const transitions: string[] = [];
+    const port = {
+      sessionDispatchChains: chains,
+      adjustQueuedDispatchCount: () => {},
+      isTrustedController: () => false,
+      transitionDelivery: (_d: WorldDeliveryRecord, state: string) => transitions.push(state),
+      buildExternalInboundRecords: async (_b: WorldBindingRecord, f: { text: string }) => [
+        { type: "model_msg", payload: { role: "user", type: "text", text: f.text } },
+      ],
+    } as unknown as TurnDispatcherPort;
+
+    const executeTurn = async (p: { frame: NormalizedFrame }): Promise<WorldOutboxReceipt[]> => {
+      executed.push({ eventId: p.frame.eventId, text: p.frame.text });
+      if (executed.length === 1) await gate;
+      return [];
+    };
+
+    const p1 = enqueueCoalescedSessionTurn(port, {
+      binding,
+      frame: makeFrame("e1", "u1", "第一条"),
+      inputRecords: [],
+      deliveryRecord: makeDelivery(binding, "e1"),
+      req: { platform: "qq", botId: "bot1", frame: {} },
+      executeTurn,
+    });
+    const p2 = enqueueCoalescedSessionTurn(port, {
+      binding,
+      frame: makeFrame("e2", "u2", "我要撤回这条"),
+      inputRecords: [],
+      deliveryRecord: makeDelivery(binding, "e2"),
+      req: { platform: "qq", botId: "bot1", frame: {} },
+      executeTurn,
+    });
+    const p3 = enqueueCoalescedSessionTurn(port, {
+      binding,
+      frame: makeFrame("e3", "u3", "原错字文本"),
+      inputRecords: [],
+      deliveryRecord: makeDelivery(binding, "e3"),
+      req: { platform: "qq", botId: "bot1", frame: {} },
+      executeTurn,
+    });
+
+    // Recall e2 while pending, edit e3 while pending
+    expect(cancelPendingCoalescedMessage(chains, binding.scopeKey, "e2")).toEqual({
+      removed: true,
+      cancelledEntry: true,
+    });
+    expect(updatePendingCoalescedMessage(chains, binding.scopeKey, "e3", "修正后的清晰文本")).toBe(true);
+
+    releaseFirst();
+    await Promise.all([p1, p2, p3]);
+
+    expect(executed).toEqual([
+      { eventId: "e1", text: "第一条" },
+      { eventId: "e3", text: "修正后的清晰文本" },
+    ]);
+    expect(transitions).toContain("blocked_target_changed");
+  });
+});

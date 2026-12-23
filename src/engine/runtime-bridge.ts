@@ -39,6 +39,7 @@ import {
   type WorldOnMode,
   type WorldOutboxReceipt,
   type WorldPlatform,
+  type WorldSenderTrustTier,
   type WorldWorkerRunStatus,
 } from "../shared/vocabulary.js";
 import {
@@ -113,8 +114,8 @@ export interface WorldAmspRunnerPort {
   startTask(
     sessionId: string,
     input: AmspRecord[],
-    opts: { queueIfBusy: boolean; recall?: unknown },
-  ): Promise<{ sessionId: string; queued: boolean }>;
+    opts: { queueIfBusy: boolean; steerIfBusy?: boolean; recall?: unknown },
+  ): Promise<{ sessionId: string; queued: boolean; steered?: boolean }>;
   keepLoaded(sessionId: string, on: boolean): void;
   ensureLoaded?(sessionId: string): Promise<void>;
   abortTask?(sessionId: string): Promise<boolean> | boolean;
@@ -128,14 +129,14 @@ export function dispatchRunnerTask(
   runner: WorldTaskRunnerPort,
   sessionId: string,
   input: AmspRecord[],
-  opts: { queueIfBusy: boolean; recall?: unknown },
-): Promise<{ sessionId: string; queued: boolean }> {
+  opts: { queueIfBusy: boolean; steerIfBusy?: boolean; recall?: unknown },
+): Promise<{ sessionId: string; queued: boolean; steered?: boolean }> {
   return (
     runner.startTask as (
       sid: string,
       records: unknown[],
-      options: { queueIfBusy: boolean; recall?: unknown },
-    ) => Promise<{ sessionId: string; queued: boolean }>
+      options: { queueIfBusy: boolean; steerIfBusy?: boolean; recall?: unknown },
+    ) => Promise<{ sessionId: string; queued: boolean; steered?: boolean }>
   )(sessionId, input, opts);
 }
 
@@ -302,7 +303,10 @@ export interface ActiveSessionTurn {
   sessionId: string;
   senderId?: string;
   senderLabel?: string;
+  senderTrustTier?: WorldSenderTrustTier;
   eventId?: string;
+  replyToMessageId?: string;
+  replyWindowResetAtMs?: number;
   aborted: boolean;
   forceFinish: () => void;
   startedAtMs: number;

@@ -110,7 +110,7 @@ export class WorldPluginModule {
       startTask: (
         sessionId: string,
         input: unknown[],
-        opts: { queueIfBusy: boolean; recall?: unknown },
+        opts: { queueIfBusy: boolean; steerIfBusy?: boolean; recall?: unknown },
       ) =>
         hostRunner.startTask(
           sessionId,

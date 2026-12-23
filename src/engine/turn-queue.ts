@@ -23,6 +23,7 @@ import {
 } from "../shared/vocabulary.js";
 import {
   asNonEmptyString,
+  dispatchRunnerTask,
   isWorldPlatform,
   parseScopeKey,
   PLATFORM_LABELS,
@@ -79,6 +80,8 @@ interface PendingCoalescedEntry {
   latestReq: WorldIngestRequest;
   initialRecords: AmspRecord[];
   items: Array<{ senderLabel: string; text: string; eventId: string }>;
+  mutated?: boolean;
+  cancelled?: boolean;
   promise: Promise<WorldOutboxReceipt[]>;
 }
 
@@ -94,6 +97,129 @@ function getCoalesceBucket(chains: Map<string, Promise<void>>): Map<string, Pend
     pendingCoalescedByChains.set(chains, bucket);
   }
   return bucket;
+}
+
+/**
+ * Attempts a real-time mid-turn soft steer (`steerIfBusy: true`) into an actively running
+ * session turn when the incoming message belongs to the same `scopeKey` and trust tier
+ * (same sender, or trusted owner steering an active trusted-owner turn — NEVER allowing
+ * `untrusted_member` to steer into a `trusted_controller` turn).
+ */
+export async function trySteerActiveSessionTurn(
+  port: TurnDispatcherPort,
+  args: {
+    binding: WorldBindingRecord;
+    frame: NormalizedFrame;
+    inputRecords: AmspRecord[];
+    deliveryRecord: WorldDeliveryRecord;
+  },
+): Promise<{ steered: boolean }> {
+  const { binding, frame, inputRecords, deliveryRecord } = args;
+  const activeTurn = port.activeTurnsBySession.get(binding.sessionId);
+  if (!activeTurn || activeTurn.aborted) return { steered: false };
+  if (activeTurn.scopeKey !== binding.scopeKey) return { steered: false };
+
+  const incomingTier: WorldSenderTrustTier = port.isTrustedController(
+    binding.platform,
+    binding.botId,
+    frame.senderId,
+  )
+    ? "trusted_controller"
+    : "untrusted_member";
+  const activeTier = activeTurn.senderTrustTier ?? "untrusted_member";
+  if (incomingTier !== activeTier) return { steered: false };
+
+  const sameSender =
+    Boolean(frame.senderId && activeTurn.senderId && frame.senderId === activeTurn.senderId);
+  if (incomingTier !== "trusted_controller" && !sameSender) return { steered: false };
+
+  try {
+    if (port.runner.statusOf(binding.sessionId) !== "running") return { steered: false };
+    const res = await dispatchRunnerTask(port.runner, binding.sessionId, inputRecords, {
+      queueIfBusy: false,
+      steerIfBusy: true,
+    });
+    if (res?.steered !== true) return { steered: false };
+  } catch {
+    return { steered: false };
+  }
+
+  const nowMs = port.now();
+  activeTurn.eventId = frame.eventId;
+  activeTurn.replyToMessageId = frame.replyToMessageId ?? frame.eventId;
+  activeTurn.replyWindowResetAtMs = nowMs;
+  activeTurn.lastUserVisibleSendAtMs = nowMs;
+  port.transitionDelivery(
+    deliveryRecord,
+    "delivered",
+    "已通过 steerIfBusy 实时注入当前运行中的轮次，并刷新回复锚点。",
+  );
+  port.recordActivity({
+    kind: "delivery",
+    status: "info",
+    platform: binding.platform,
+    scopeKey: binding.scopeKey,
+    chatLabel: binding.chatLabel,
+    sessionId: binding.sessionId,
+    summary: `已实时软纠偏注入「${binding.chatLabel}」运行中的对话轮次`,
+  });
+  return { steered: true };
+}
+
+/** Removes a recalled message from any pending (not yet started) coalesced queue entry. */
+export function cancelPendingCoalescedMessage(
+  chains: Map<string, Promise<void>>,
+  scopeKey: string,
+  targetEventId: string,
+): { removed: boolean; cancelledEntry: boolean } {
+  const bucket = pendingCoalescedByChains.get(chains);
+  if (!bucket || !targetEventId) return { removed: false, cancelledEntry: false };
+  for (const [key, entry] of bucket.entries()) {
+    if (entry.binding.scopeKey !== scopeKey) continue;
+    const before = entry.items.length;
+    entry.items = entry.items.filter((it) => it.eventId !== targetEventId);
+    if (entry.items.length === before) continue;
+    entry.mutated = true;
+    if (entry.items.length === 0) {
+      entry.cancelled = true;
+      bucket.delete(key);
+      return { removed: true, cancelledEntry: true };
+    }
+    const last = entry.items[entry.items.length - 1]!;
+    if (entry.latestFrame.eventId === targetEventId) {
+      entry.latestFrame = {
+        ...entry.latestFrame,
+        eventId: last.eventId,
+        replyToMessageId: last.eventId,
+        text: last.text,
+      };
+    }
+    return { removed: true, cancelledEntry: false };
+  }
+  return { removed: false, cancelledEntry: false };
+}
+
+/** Updates an edited message's text inside a pending (not yet started) coalesced queue entry. */
+export function updatePendingCoalescedMessage(
+  chains: Map<string, Promise<void>>,
+  scopeKey: string,
+  targetEventId: string,
+  newText: string,
+): boolean {
+  const bucket = pendingCoalescedByChains.get(chains);
+  if (!bucket || !targetEventId) return false;
+  for (const entry of bucket.values()) {
+    if (entry.binding.scopeKey !== scopeKey) continue;
+    const item = entry.items.find((it) => it.eventId === targetEventId);
+    if (!item) continue;
+    item.text = newText;
+    entry.mutated = true;
+    if (entry.latestFrame.eventId === targetEventId) {
+      entry.latestFrame = { ...entry.latestFrame, text: newText };
+    }
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -166,6 +292,14 @@ export function enqueueCoalescedSessionTurn(
 
   const runPromise = runInSessionFifoQueue(port, binding.sessionId, async () => {
     if (bucket.get(coalesceKey) === entry) bucket.delete(coalesceKey);
+    if (entry.cancelled || entry.items.length === 0) {
+      port.transitionDelivery(
+        entry.latestDelivery,
+        "blocked_target_changed",
+        "排队中的原消息已被用户撤回，已取消本次处理。",
+      );
+      return [];
+    }
     let effectiveFrame = entry.latestFrame;
     let effectiveRecords = entry.initialRecords;
     if (entry.items.length > 1) {
@@ -174,6 +308,11 @@ export function enqueueCoalescedSessionTurn(
         ...entry.items.map((it) => `- ${it.senderLabel}: ${it.text}`),
       ].join("\n");
       effectiveFrame = { ...entry.latestFrame, text: mergedText };
+      const rebuilt = await port.buildExternalInboundRecords(entry.binding, effectiveFrame);
+      if (rebuilt && rebuilt.length > 0) effectiveRecords = rebuilt;
+    } else if (entry.mutated) {
+      const only = entry.items[0]!;
+      effectiveFrame = { ...entry.latestFrame, text: only.text, eventId: only.eventId, replyToMessageId: only.eventId };
       const rebuilt = await port.buildExternalInboundRecords(entry.binding, effectiveFrame);
       if (rebuilt && rebuilt.length > 0) effectiveRecords = rebuilt;
     }

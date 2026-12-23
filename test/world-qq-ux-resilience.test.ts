@@ -427,9 +427,19 @@ describe("Round 38 C42: L3 capability queries, pre-tool opening flush & feedback
     expect(sentTexts[3]?.text).toContain("全部改完并热加载生效了");
   });
 
-  it("does NOT send robotic hardcoded immediate acks on QQ, while still guarding the 5-min passive-reply window", async () => {
+  it("NEVER sends robotic hardcoded text on QQ, and instead steers Agent-aware TTL & silent-work reminders via steerIfBusy", async () => {
     const { port, binding, sentTexts } = buildMinimalTurnHarness("qq", true);
-    let chain = Promise.resolve();
+    const steeredInputs: Array<{ sessionId: string; text: string; opts: Record<string, unknown> }> = [];
+    port.runner = {
+      statusOf: () => "running",
+      keepLoaded: () => {},
+      startTask: async (sid: string, input: unknown[], opts: Record<string, unknown>) => {
+        const rec = input[0] as { payload?: { text?: string } } | undefined;
+        steeredInputs.push({ sessionId: sid, text: String(rec?.payload?.text ?? ""), opts });
+        return { sessionId: sid, queued: false, steered: opts.steerIfBusy === true };
+      },
+    } as never;
+
     const guard = createTurnFeedbackGuard({
       port,
       binding,
@@ -441,34 +451,36 @@ describe("Round 38 C42: L3 capability queries, pre-tool opening flush & feedback
         aborted: false,
         forceFinish: () => {},
         startedAtMs: Date.now(),
+        lastUserVisibleSendAtMs: Date.now(),
         stepCount: 0,
       },
       isSettled: () => false,
-      enqueueFeedbackSend: (task) => {
-        chain = chain.then(task);
-      },
-      timings: { passiveWindowSafetyDelayMs: 90 },
+      timings: { silentHeartbeatIntervalMs: 50, passiveWindowSafetyDelayMs: 90, forceEnable: true },
     });
 
     guard.start();
-    // No robotic ack before TTL window approaches
-    await new Promise((r) => setTimeout(r, 40));
-    await chain;
-    expect(sentTexts).toHaveLength(0);
-
-    // Wait for short passive-reply window safety notice
-    await new Promise((r) => setTimeout(r, 90));
-    await chain;
+    await new Promise((r) => setTimeout(r, 140));
     guard.stop();
 
-    expect(sentTexts).toHaveLength(1);
-    expect(sentTexts[0]?.text).toContain("即将超过平台 5 分钟被动回复时效");
-    expect(sentTexts[0]?.replyToMessageId).toBe("msg_qq_99");
+    // ZERO hardcoded robotic messages sent directly to IM!
+    expect(sentTexts).toHaveLength(0);
+    expect(steeredInputs.length).toBeGreaterThanOrEqual(2);
+    expect(steeredInputs.some((s) => s.text.includes("World 运行时时钟提醒") && s.opts.steerIfBusy === true && s.opts.queueIfBusy === false)).toBe(true);
+    expect(steeredInputs.some((s) => s.text.includes("World 平台时效提醒") && s.opts.steerIfBusy === true && s.opts.queueIfBusy === false)).toBe(true);
   });
 
-  it("does not fire passive-reply TTL notices on platforms without a short cutoff (Feishu)", async () => {
+  it("does not fire passive-reply TTL steer on platforms without a short cutoff (Feishu)", async () => {
     const { port, binding, sentTexts } = buildMinimalTurnHarness("feishu", true);
-    let chain = Promise.resolve();
+    const steeredInputs: string[] = [];
+    port.runner = {
+      statusOf: () => "running",
+      keepLoaded: () => {},
+      startTask: async (sid: string, input: unknown[], opts: Record<string, unknown>) => {
+        const rec = input[0] as { payload?: { text?: string } } | undefined;
+        steeredInputs.push(String(rec?.payload?.text ?? ""));
+        return { sessionId: sid, queued: false, steered: opts.steerIfBusy === true };
+      },
+    } as never;
     const guard = createTurnFeedbackGuard({
       port,
       binding,
@@ -480,20 +492,18 @@ describe("Round 38 C42: L3 capability queries, pre-tool opening flush & feedback
         aborted: false,
         forceFinish: () => {},
         startedAtMs: Date.now(),
+        lastUserVisibleSendAtMs: Date.now(),
         stepCount: 0,
       },
       isSettled: () => false,
-      enqueueFeedbackSend: (task) => {
-        chain = chain.then(task);
-      },
-      timings: { passiveWindowSafetyDelayMs: 50 },
+      timings: { silentHeartbeatIntervalMs: 5_000, passiveWindowSafetyDelayMs: 50, forceEnable: true },
     });
 
     guard.start();
-    await new Promise((r) => setTimeout(r, 80));
-    await chain;
+    await new Promise((r) => setTimeout(r, 90));
     guard.stop();
     expect(sentTexts).toHaveLength(0);
+    expect(steeredInputs.some((t) => t.includes("平台时效提醒"))).toBe(false);
   });
 
   it("injects IM_COLLAB_GUIDANCE once per (sessionId, scopeKey) for cache friendliness and exposes attachments + auto replyToMessageId on world_send_message", async () => {
