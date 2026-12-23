@@ -1,4 +1,4 @@
-# Penguin × World 架构设计与场景建模（v2.2 · 独立插件与演进规范）
+# Penguin × World 架构设计与场景建模（独立插件与演进规范）
 
 > **设计目标**：World 将 QQ、微信、Telegram、Discord、飞书、GitHub 等异构外部平台统一抽象为 **可寻址的 `Scope` 树 + 原子动作 `Action` + 双向可编程 Hook 与常驻扩展运行时**。
 >
