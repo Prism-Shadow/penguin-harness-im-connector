@@ -31,6 +31,7 @@ import type {
   WorldExtensionKvEntry,
   WorldExtensionRecord,
   WorldExtensionRevisionRecord,
+  WorldExtensionRunResult,
   WorldExtensionTemplateInfo,
   WorldOverviewResponse,
   WorldRegisteredCommandInfo,
@@ -819,5 +820,72 @@ describe("C9: Level 2 Multi-File Packages, Per-Scope Config, Data-Files & CLI", 
       expect(last.status).not.toBe("completed");
       expect(last.output).toContain("安全边界拦截");
     }
+  });
+});
+
+describe("C40: L6 POST /extensions/run & L7 CLI ext run", () => {
+  it("POST /api/world/extensions/run executes /签到, supports deliver:true, and rejects invalid/reserved calls", async () => {
+    const { app } = await createLiveFixture();
+    const scopeA = "telegram/b1/group/-100401";
+    const scopeB = "telegram/b1/group/-100402";
+    expect((await jsonReq(app, "POST", "/api/world/extensions", { name: "checkin-run", templateId: "point-checkin" })).status).toBe(201);
+
+    expect((await jsonReq(app, "POST", "/api/world/extensions/run", { commandText: "/签到" })).status).toBe(400);
+
+    const runRes = await jsonReq(app, "POST", "/api/world/extensions/run", { commandText: "/签到", scopeKey: scopeA });
+    expect(runRes.status).toBe(200);
+    const runBody = (await runRes.json()) as WorldExtensionRunResult;
+    expect(runBody).toMatchObject({ ok: true, delivered: false, extName: "checkin-run", command: "签到" });
+    expect(runBody.text).toContain("签到成功");
+    expect(typeof runBody.durationMs).toBe("number");
+
+    const deliverRes = await jsonReq(app, "POST", "/api/world/extensions/run", { commandText: "/签到", scopeKey: scopeB, deliver: true });
+    expect(deliverRes.status).toBe(200);
+    const deliverBody = (await deliverRes.json()) as WorldExtensionRunResult;
+    expect(deliverBody).toMatchObject({ ok: true, delivered: true });
+    expect(deliverBody.text).toContain("签到成功");
+    expect(deliverBody.hint).toContain("NO_REPLY");
+    expect(typeof deliverBody.receiptId).toBe("string");
+
+    const reservedRes = await jsonReq(app, "POST", "/api/world/extensions/run", { commandText: "/stop", scopeKey: scopeA });
+    expect(reservedRes.status).toBe(400);
+    expect((await reservedRes.json()) as WorldExtensionRunResult).toMatchObject({ ok: false, errorCode: "reserved_control_command" });
+
+    const unknownRes = await jsonReq(app, "POST", "/api/world/extensions/run", { commandText: "/nonexistent_cmd_xyz", scopeKey: scopeA });
+    expect(unknownRes.status).toBe(404);
+    expect((await unknownRes.json()) as WorldExtensionRunResult).toMatchObject({ ok: false, errorCode: "command_not_found" });
+  });
+
+  it("L7 CLI: penguin world ext run executes /签到 end-to-end (--json, human-readable, --deliver, errors)", async () => {
+    const { app } = await createLiveFixture();
+    const scopeJson = "telegram/b1/group/-100411";
+    const scopeHuman = "telegram/b1/group/-100412";
+
+    const helpRes = await execCli(app, ["ext", "--help"]);
+    expect(helpRes.code).toBe(0);
+    expect(helpRes.stdout).toContain("ext run <commandText>");
+    expect((await execCli(app, ["ext", "create", "cli-run-checkin", "--template", "point-checkin", "--json"])).code).toBe(0);
+
+    const jsonRun = await execCli(app, ["ext", "run", "/签到", "--scope", scopeJson, "--json"]);
+    expect(jsonRun.code).toBe(0);
+    const parsedJson = JSON.parse(jsonRun.stdout) as WorldExtensionRunResult;
+    expect(parsedJson).toMatchObject({ ok: true, delivered: false, extName: "cli-run-checkin", command: "签到" });
+    expect(parsedJson.text).toContain("签到成功");
+    expect(typeof parsedJson.durationMs).toBe("number");
+
+    const humanRun = await execCli(app, ["ext", "run", "/签到", "--scope", scopeHuman, "--name", "cli-run-checkin", "--deliver"]);
+    expect(humanRun.code).toBe(0);
+    expect(humanRun.stdout).toContain("cli-run-checkin");
+    expect(humanRun.stdout).toContain("/签到");
+    expect(humanRun.stdout).toContain("delivered=true");
+    expect(humanRun.stdout).toContain("签到成功");
+
+    const stopRun = await execCli(app, ["ext", "run", "/stop", "--scope", scopeJson]);
+    expect(stopRun.code).toBe(1);
+    expect(stopRun.stderr).toContain("保留指令");
+
+    const noScope = await execCli(app, ["ext", "run", "/签到"]);
+    expect(noScope.code).toBe(1);
+    expect(noScope.stderr).toContain("--scope");
   });
 });

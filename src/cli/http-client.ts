@@ -19,6 +19,8 @@ import type {
   WorldCursorRecord,
   WorldEmitMode,
   WorldExplainResponse,
+  WorldExtensionRunInput,
+  WorldExtensionRunResult,
   WorldFilterRevisionRecord,
   WorldFilterTestResult,
   WorldHistoryAttachment,
@@ -62,6 +64,8 @@ export type {
   WorldCursorRecord,
   WorldEmitMode,
   WorldExplainResponse,
+  WorldExtensionRunInput,
+  WorldExtensionRunResult,
   WorldFilterRevisionRecord,
   WorldFilterTestResult,
   WorldHistoryAttachment,
@@ -590,6 +594,21 @@ export async function worldServerFetch<T>(
 }
 
 export const requestWorldApi = worldServerFetch;
+
+export async function runExtensionCommand(
+  config: WorldServerRequestConfig,
+  input: Pick<
+    WorldExtensionRunInput,
+    "commandText" | "name" | "command" | "args" | "scopeKey" | "deliver"
+  >,
+): Promise<HttpCallOk<WorldExtensionRunResult> | HttpCallErr> {
+  return await requestWorldApi<WorldExtensionRunResult>(
+    config,
+    "POST",
+    "/api/world/extensions/run",
+    input,
+  );
+}
 
 export interface DerivedScopeParts {
   platform?: WorldPlatform | "board";

@@ -1,6 +1,7 @@
 /**
  * World Extension Runtime & Unified Command Registry HTTP routes (C5):
  * - `GET /extensions`, `POST /extensions`
+ * - `POST /extensions/run`
  * - `GET/PUT /extensions/:name/source`
  * - `PATCH /extensions/:name`, `DELETE /extensions/:name`
  * - `POST /extensions/:name/reload`
@@ -489,6 +490,50 @@ function handleGetExtensionSource(c: Context<AppEnv>, deps: WorldRouteDeps) {
   }
 }
 
+function mapRunExtensionErrorStatus(errorCode?: string): 400 | 403 | 404 {
+  if (errorCode === "permission_denied") return 403;
+  if (errorCode === "command_not_found" || errorCode === "extension_not_found") return 404;
+  return 400;
+}
+
+async function handleRunExtensionCommand(c: Context<AppEnv>, deps: WorldRouteDeps) {
+  if (!deps.controller) {
+    throw new HttpError(
+      503,
+      "world_controller_unavailable",
+      "World 实时控制器未就绪，无法执行扩展指令。",
+    );
+  }
+  const body = await readJson(c);
+  const scopeKey = requireString(body, "scopeKey", { minLen: 1, maxLen: 240 }).trim();
+  if (!scopeKey) throw badRequest("scopeKey 不能为空。");
+  const commandText = optionalString(body, "commandText", { maxLen: 2000 })?.trim() || undefined;
+  const name = optionalString(body, "name", { maxLen: 120 })?.trim() || undefined;
+  const command = optionalString(body, "command", { maxLen: 120 })?.trim() || undefined;
+  const args = optionalString(body, "args", { maxLen: 2000 });
+  const deliver = optionalBoolean(body, "deliver");
+
+  try {
+    const result = await deps.controller.runExtensionCommand({
+      ...(commandText ? { commandText } : {}),
+      ...(name ? { name } : {}),
+      ...(command ? { command } : {}),
+      ...(args !== undefined ? { args } : {}),
+      scopeKey,
+      ...(deliver !== undefined ? { deliver } : {}),
+      senderId: "local_desktop",
+      senderLabel: "本机调用",
+      senderTrustTier: "local_desktop",
+    });
+    if (result.ok) {
+      return c.json({ ...result }, 200);
+    }
+    return c.json({ ...result }, mapRunExtensionErrorStatus(result.errorCode));
+  } catch (err) {
+    rethrowExtensionError(err);
+  }
+}
+
 /** Registers static capability, curated pack, and runtime log endpoints before dynamic `:name` routes. */
 function registerExtensionMetaRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps): void {
   app.get("/extensions/capabilities", (c) => {
@@ -567,6 +612,7 @@ export function registerExtensionRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps)
   });
 
   app.post("/extensions", (c) => handleCreateExtension(c, deps));
+  app.post("/extensions/run", (c) => handleRunExtensionCommand(c, deps));
   registerExtensionMetaRoutes(app, deps);
   registerExtensionBundleRoutes(app, deps);
 

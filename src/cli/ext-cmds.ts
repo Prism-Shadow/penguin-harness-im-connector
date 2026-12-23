@@ -19,6 +19,7 @@ import type {
 import {
   parseSubcommandArgs,
   requestWorldApi,
+  runExtensionCommand,
   type WorldCliIo,
   type WorldServerRequestConfig,
 } from "./http-client.js";
@@ -50,6 +51,7 @@ function formatExtUsage(): string {
     "  penguin world [--server <url>] ext read <name> [--json]",
     "  penguin world [--server <url>] ext save <name> --file <path> [--scope <scopeKey>] [--note <n>] [--mode standard|restricted] [--json]",
     "  penguin world [--server <url>] ext test <name> [--text <t>] [--kind <k>] [--sub-type <st>] [--scope <scopeKey>] [--outbound-text <t>] [--schedule <id>] [--json]",
+    "  penguin world [--server <url>] ext run <commandText> [--scope <scopeKey>] [--name <extName>] [--deliver] [--json]",
     "  penguin world [--server <url>] ext reload <name> [--json]",
     "  penguin world [--server <url>] ext revisions <name> [--limit <n>] [--json]",
     "  penguin world [--server <url>] ext rollback <name> <rev> [--json]",
@@ -729,6 +731,121 @@ async function runExtKv(
   return 0;
 }
 
+async function runExtRun(
+  subRest: readonly string[],
+  config: WorldServerRequestConfig,
+  io: Pick<WorldCliIo, "stdout" | "stderr">,
+): Promise<number> {
+  const parsed = parseSubcommandArgs(subRest, {
+    stringFlags: ["scope", "name", "command", "args"],
+    booleanFlags: ["deliver", "json"],
+  });
+  if (parsed.booleans.help) {
+    io.stdout.write(
+      "用法：penguin world [--server <url>] ext run <commandText> [--scope <scopeKey>] [--name <extName>] [--deliver] [--json]\n",
+    );
+    return 0;
+  }
+  if (parsed.error) {
+    io.stderr.write(`${parsed.error}\n`);
+    return 1;
+  }
+  const commandText = parsed.positionals.join(" ").trim() || undefined;
+  const command = parsed.strings.command?.trim() || undefined;
+  const args = parsed.strings.args !== undefined ? parsed.strings.args : undefined;
+  const name = parsed.strings.name?.trim() || undefined;
+  const scopeKey = parsed.strings.scope?.trim();
+  if (!commandText && !command) {
+    io.stderr.write("ext run 缺少必填参数 <commandText>（例如 /签到 或 \"/群梳理 48\"）。\n");
+    return 1;
+  }
+  if (!scopeKey) {
+    io.stderr.write("ext run 缺少必填参数 --scope <scopeKey>。\n");
+    return 1;
+  }
+  const res = await runExtensionCommand(config, {
+    ...(commandText ? { commandText } : {}),
+    ...(command ? { command } : {}),
+    ...(args !== undefined ? { args } : {}),
+    ...(name ? { name } : {}),
+    scopeKey,
+    ...(parsed.booleans.deliver ? { deliver: true } : {}),
+  });
+  if (!res.ok) {
+    if (parsed.booleans.json && res.data && typeof res.data === "object") {
+      io.stdout.write(`${JSON.stringify(res.data, null, 2)}\n`);
+    }
+    io.stderr.write(`${res.message}\n`);
+    return 1;
+  }
+  const r = res.data;
+  if (parsed.booleans.json) {
+    io.stdout.write(`${JSON.stringify(r, null, 2)}\n`);
+    return r.ok ? 0 : 1;
+  }
+  if (!r.ok) {
+    io.stderr.write(`${r.error ?? r.errorCode ?? "扩展指令执行失败"}\n`);
+    return 1;
+  }
+  const target = r.extName ? `${r.extName} ` : "";
+  const cmdLabel = r.command ? `/${r.command}` : (commandText ?? "");
+  const deliveredLabel = r.delivered ? "已直投" : "仅返回";
+  const lines = [
+    `✅ 扩展执行：${target}${cmdLabel} (${r.durationMs}ms, delivered=${r.delivered ? "true" : "false"} · ${deliveredLabel})`,
+  ];
+  if (r.text !== undefined) lines.push(r.text);
+  if (r.files && r.files.length > 0) {
+    lines.push(`  附件：${r.files.map((f) => f.name ?? f.dataFile ?? f.filePath ?? "file").join(", ")}`);
+  }
+  if (r.receiptId) lines.push(`  回执：${r.receiptId}`);
+  io.stdout.write(`${lines.join("\n")}\n`);
+  return 0;
+}
+
+type ExtSubHandler = (
+  subRest: readonly string[],
+  config: WorldServerRequestConfig,
+  io: Pick<WorldCliIo, "stdout" | "stderr" | "cwd">,
+) => Promise<number>;
+
+const EXT_SUBCOMMAND_HANDLERS: Readonly<Record<string, ExtSubHandler>> = {
+  capabilities: runExtCapabilities,
+  caps: runExtCapabilities,
+  packs: runExtPacks,
+  install: runExtInstall,
+  logs: runExtLogs,
+  ls: runExtLs,
+  list: runExtLs,
+  templates: runExtTemplates,
+  create: runExtCreate,
+  scaffold: runExtCreate,
+  read: runExtRead,
+  cat: runExtRead,
+  save: runExtSave,
+  test: runExtTest,
+  "dry-run": runExtTest,
+  run: runExtRun,
+  reload: (s, c, io) => runExtReloadOrDelete("reload", s, c, io),
+  revisions: runExtRevisions,
+  rev: runExtRevisions,
+  rollback: runExtRollback,
+  toggle: runExtToggle,
+  mode: runExtMode,
+  "scope-policy": runExtScopePolicy,
+  scope: runExtScopePolicy,
+  delete: (s, c, io) => runExtReloadOrDelete("delete", s, c, io),
+  rm: (s, c, io) => runExtReloadOrDelete("delete", s, c, io),
+  remove: (s, c, io) => runExtReloadOrDelete("delete", s, c, io),
+  commands: runExtCommands,
+  cmds: runExtCommands,
+  kv: runExtKv,
+  files: runExtFiles,
+  config: runExtConfig,
+  data: runExtData,
+  export: runExtExport,
+  import: runExtImport,
+};
+
 /** Dispatches `penguin world ext <subcommand>` commands. */
 export async function runExtSubcommand(
   rest: readonly string[],
@@ -740,35 +857,11 @@ export async function runExtSubcommand(
     io.stdout.write(formatExtUsage());
     return 0;
   }
-  if (sub === "capabilities" || sub === "caps") return await runExtCapabilities(subRest, config, io);
-  if (sub === "packs") return await runExtPacks(subRest, config, io);
-  if (sub === "install") return await runExtInstall(subRest, config, io);
-  if (sub === "logs") return await runExtLogs(subRest, config, io);
-  if (sub === "ls" || sub === "list") return await runExtLs(subRest, config, io);
-  if (sub === "templates") return await runExtTemplates(subRest, config, io);
-  if (sub === "create" || sub === "scaffold") return await runExtCreate(subRest, config, io);
-  if (sub === "read" || sub === "cat") return await runExtRead(subRest, config, io);
-  if (sub === "save") return await runExtSave(subRest, config, io);
-  if (sub === "test" || sub === "dry-run") return await runExtTest(subRest, config, io);
-  if (sub === "reload") return await runExtReloadOrDelete("reload", subRest, config, io);
-  if (sub === "revisions" || sub === "rev") return await runExtRevisions(subRest, config, io);
-  if (sub === "rollback") return await runExtRollback(subRest, config, io);
-  if (sub === "toggle") return await runExtToggle(subRest, config, io);
-  if (sub === "mode") return await runExtMode(subRest, config, io);
-  if (sub === "scope-policy" || sub === "scope") return await runExtScopePolicy(subRest, config, io);
-  if (sub === "delete" || sub === "rm" || sub === "remove") {
-    return await runExtReloadOrDelete("delete", subRest, config, io);
-  }
-  if (sub === "commands" || sub === "cmds") return await runExtCommands(subRest, config, io);
-  if (sub === "kv") return await runExtKv(subRest, config, io);
-  if (sub === "files") return await runExtFiles(subRest, config, io);
-  if (sub === "config") return await runExtConfig(subRest, config, io);
-  if (sub === "data") return await runExtData(subRest, config, io);
-  if (sub === "export") return await runExtExport(subRest, config, io);
-  if (sub === "import") return await runExtImport(subRest, config, io);
+  const handler = EXT_SUBCOMMAND_HANDLERS[sub];
+  if (handler) return await handler(subRest, config, io);
 
   io.stderr.write(
-    `未知的 ext 子命令：${sub}（支持 capabilities、packs、install、logs、ls、templates、create、read、save、test、reload、revisions、rollback、toggle、mode、scope-policy、delete、commands、kv、files、config、data、export、import）。\n`,
+    `未知的 ext 子命令：${sub}（支持 capabilities、packs、install、logs、ls、templates、create、read、save、test、run、reload、revisions、rollback、toggle、mode、scope-policy、delete、commands、kv、files、config、data、export、import）。\n`,
   );
   return 1;
 }
