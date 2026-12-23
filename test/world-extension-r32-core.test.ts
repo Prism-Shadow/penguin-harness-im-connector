@@ -313,7 +313,8 @@ describe("Round 32 C13 — Extension Runtime Core Foundation", () => {
     if (dispatched.decision.action === "reply") {
       expect(dispatched.decision.text).toBe("handled-by-responder:[tagged]hello world");
     }
-    // Observer side effects persisted even though it did not short-circuit
+    // Wait for background observe: true task to settle, then verify its side effects persisted
+    await mgr.flushObserveTasks();
     expect(h.worldState.getExtensionKv("ext-observer", scope, "seen")).toBe(1);
     expect(h.worldState.getExtensionKv("ext-observer", scope, "lastText")).toBe("hello world");
   });

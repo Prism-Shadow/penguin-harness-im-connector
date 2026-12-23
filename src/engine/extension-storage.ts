@@ -781,15 +781,16 @@ export async function runBeforeSendStage(args: {
   return { action: "next" };
 }
 
-/** Executes ordered `onEvent` / `onBeforeAgent` extension hooks with priority ordering, observer mode, and chained `modify` support. */
+/** Executes ordered `onEvent` / `onBeforeAgent` extension hooks with priority ordering, non-blocking observer mode, and chained `modify` support. */
 export async function runOrderedEventStage(args: {
   hook: "onEvent" | "onBeforeAgent";
   candidates: readonly WorldExtensionRecord[];
   baseEvent: WorldEvent;
   invoke: (ext: WorldExtensionRecord, hook: WorldExtensionHookName, scopeKey: string, payload: unknown) => Promise<ExtensionInvokeResult>;
   log: (line: string) => void;
+  trackBackgroundTask?: (task: Promise<void>) => void;
 }): Promise<{ handled: boolean; decision: WorldExtensionDecision; extName?: string }> {
-  const { hook, candidates, baseEvent, invoke, log } = args;
+  const { hook, candidates, baseEvent, invoke, log, trackBackgroundTask } = args;
   if (candidates.length === 0) return { handled: false, decision: { action: "next" } };
   const ordered = sortExtensionsByPriority(candidates);
   let currentEvent = baseEvent;
@@ -798,14 +799,23 @@ export async function runOrderedEventStage(args: {
   let lastReason: string | undefined;
 
   for (const ext of ordered) {
+    if (ext.manifest.observe === true) {
+      const eventSnapshot = currentEvent;
+      const bgTask = Promise.resolve()
+        .then(() => invoke(ext, hook, eventSnapshot.scopeKey, eventSnapshot))
+        .then((res) => {
+          if (res.decision.action !== "next") {
+            log(`[world:ext] observe-mode ${ext.name} returned ${res.decision.action} on ${hook}; ignored in background`);
+          }
+        })
+        .catch((err) => {
+          log(`[world:ext] observe-mode ${hook} failed for ${ext.name}: ${err instanceof Error ? err.message : String(err)}`);
+        });
+      trackBackgroundTask?.(bgTask);
+      continue;
+    }
     try {
       const res = await invoke(ext, hook, currentEvent.scopeKey, currentEvent);
-      if (ext.manifest.observe === true) {
-        if (res.decision.action !== "next") {
-          log(`[world:ext] observe-mode ${ext.name} returned ${res.decision.action} on ${hook}; continuing pipeline`);
-        }
-        continue;
-      }
       if (res.decision.action === "modify") {
         currentEvent = { ...currentEvent, text: res.decision.textOverride };
         modified = true;

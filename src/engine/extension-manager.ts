@@ -162,6 +162,7 @@ export class WorldExtensionManager {
   private readonly scheduler: WorldExtensionScheduler<ExtensionInvokeResult>;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
+  private readonly pendingObserveTasks = new Set<Promise<void>>();
 
   private resolvedExtensionsDir: string | null = null;
   private ownedTempRoot: string | null = null;
@@ -673,10 +674,25 @@ export class WorldExtensionManager {
     return sortExtensionsByPriority(active);
   }
 
+  private trackObserveTask(task: Promise<void>): void {
+    this.pendingObserveTasks.add(task);
+    void task.finally(() => {
+      this.pendingObserveTasks.delete(task);
+    });
+  }
+
+  /** Waits for all background `observe: true` extension tasks currently in flight to settle. */
+  async flushObserveTasks(): Promise<void> {
+    while (this.pendingObserveTasks.size > 0) {
+      await Promise.allSettled([...this.pendingObserveTasks]);
+    }
+  }
+
   private async runOrderedHookStage(hook: "onEvent" | "onBeforeAgent", baseEvent: WorldEvent): Promise<ExtensionStageDispatchResult> {
     return await runOrderedEventStage({
       hook, candidates: this.getActiveHookExtensions(hook, baseEvent.scopeKey), baseEvent,
       invoke: (ext, h, sk, p) => this.invokeWithCircuitBreaker(ext, h, sk, p), log: this.log,
+      trackBackgroundTask: (task) => this.trackObserveTask(task),
     });
   }
 
@@ -719,6 +735,7 @@ export class WorldExtensionManager {
   }
 
   async stopAsync(): Promise<void> {
+    await this.flushObserveTasks();
     await Promise.all([this.host.stopAsync(), this.restrictedHost.stopAsync()]);
     this.dispose();
   }

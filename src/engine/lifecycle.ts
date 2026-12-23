@@ -8,55 +8,24 @@
  * ZERO imports from `controller.ts`.
  */
 import type { MessagingHistory, WorldState } from "../storage/index.js";
+import type { WorldTransportInboundPayload, WorldTransportSupervisor } from "../transports/index.js";
 import type {
-  WorldTransportInboundPayload,
-  WorldTransportSupervisor,
-} from "../transports/index.js";
-import type {
-  WorldAccountRecord,
-  WorldActivityEntry,
-  WorldBindingRecord,
-  WorldOutboxReceipt,
-  WorldPlatform,
-  WorldQuestionRecord,
-  WorldRuntimeReceiverInfo,
-  WorldRuntimeStatus,
-  WorldSessionTriggerOrigin,
+  WorldAccountRecord, WorldActivityEntry, WorldBindingRecord, WorldOutboxReceipt,
+  WorldPlatform, WorldQuestionRecord, WorldRuntimeReceiverInfo, WorldRuntimeStatus, WorldSessionTriggerOrigin,
 } from "../shared/vocabulary.js";
 import {
-  detectApprovalIntent,
-  extractApprovalInteraction,
-  handleApprovalInteractionFrame,
-  processNaturalApprovalIntent,
-  type ApprovalsPort,
+  detectApprovalIntent, extractApprovalInteraction, handleApprovalInteractionFrame,
+  processNaturalApprovalIntent, type ApprovalsPort,
 } from "./approvals.js";
 import type { WorldExtensionManager } from "./extension-manager.js";
-import {
-  extractExtensionButtonInteraction,
-  runExtensionButtonInteraction,
-} from "./extension-button-router.js";
-import {
-  runExtensionBeforeAgent,
-  runExtensionPreGate,
-  runNonMessageExtensionEvent,
-} from "./extension-pipeline.js";
-import {
-  abortExtensionRunsForScope,
-  tryStopExtensionRunsForTextCommand,
-} from "./extension-interactive-helpers.js";
+import { extractExtensionButtonInteraction, runExtensionButtonInteraction } from "./extension-button-router.js";
+import { runExtensionBeforeAgent, runExtensionPreGate, runNonMessageExtensionEvent } from "./extension-pipeline.js";
+import { abortExtensionRunsForScope, tryStopExtensionRunsForTextCommand } from "./extension-interactive-helpers.js";
 import { normalizeNonMessageFrame } from "./frame-normalizers.js";
-import {
-  enrichFrameQuotedMessage,
-  recordInboundMessageQuoteRef,
-} from "./message-quote-index.js";
+import { enrichFrameQuotedMessage, recordInboundMessageQuoteRef } from "./message-quote-index.js";
 import { applyMessageEditOrRecallMutation } from "./message-mutation.js";
 import type { DeferredScopeBuffer } from "./hook-filters.js";
-import {
-  extractDiscordSlashCommand,
-  extractStopCallback,
-  isUnifiedControlCommand,
-  type ImCommandsPort,
-} from "./im-commands.js";
+import { extractDiscordSlashCommand, extractStopCallback, isUnifiedControlCommand, type ImCommandsPort } from "./im-commands.js";
 import {
   handleDiscordExtensionSlashCommand,
   handleDiscordSlashCommand,
@@ -772,6 +741,13 @@ export async function runInboundIngest(
   recordInboundMessageQuoteRef(host.messagingHistory, scopeKey, normalized);
 
   let effectiveFrame = enrichFrameQuotedMessage(host.messagingHistory, scopeKey, normalized);
+  const initialTrimmed = effectiveFrame.text.trim();
+  const isSlashLikeCommand = /^\/[\p{L}\p{N}_-]+/u.test(initialTrimmed);
+  let inboundHistoryRecorded = false;
+  if (initialBindings.length > 0 && !isSlashLikeCommand) {
+    recordInboundHistory(host.messagingHistory, scopeKey, effectiveFrame, initialBindings[0]!, isSensitiveOrControlText);
+    inboundHistoryRecorded = true;
+  }
   let extensionHandoff = false;
   if (host.extensionManager) {
     const preGate = await runExtensionPreGate(host, {
@@ -799,9 +775,10 @@ export async function runInboundIngest(
   }
 
   const primary = bindings[0]!;
-  recordInboundHistory(host.messagingHistory, scopeKey, effectiveFrame, primary, isSensitiveOrControlText);
-
   const trimmedText = effectiveFrame.text.trim();
+  if (!inboundHistoryRecorded && !isUnifiedControlCommand(trimmedText)) {
+    recordInboundHistory(host.messagingHistory, scopeKey, effectiveFrame, primary, isSensitiveOrControlText);
+  }
   const baseWakingBindings = deduplicateBindingsByScopeSession(
     bindings.filter(
       (b) => b.enabled && b.on !== "off" && !(b.chatKind === "group" && b.on === "mention" && !effectiveFrame.mentioned),

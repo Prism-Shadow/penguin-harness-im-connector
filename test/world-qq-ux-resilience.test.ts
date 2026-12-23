@@ -122,7 +122,7 @@ describe("Round 38 C41: QQ 40054005 URL defang & feed-catcher @mention yield", (
     expect(receivedBodies[1]?.msg_seq).toBe(2);
   });
 
-  it("feed-catcher silently archives URL and yields { action: 'next' } on @mention questions", async () => {
+  it("feed-catcher yields immediately (0ms, no fetch) on @mention questions and captures casual URLs", async () => {
     const extPath = path.resolve(process.cwd(), "examples/extensions/feed-catcher/index.mjs");
     const extMod = (await import(pathToFileURL(extPath).href)) as {
       default: { onEvent: (payload: unknown, ctx: unknown) => Promise<unknown> };
@@ -131,6 +131,7 @@ describe("Round 38 C41: QQ 40054005 URL defang & feed-catcher @mention yield", (
 
     const kvStore = new Map<string, unknown>();
     const filesStore = new Map<string, string>();
+    let fetchCalls = 0;
     const fakeCtx = {
       config: { get: async () => ({ autoCatchUrls: true, maxBodyChars: 2000 }) },
       kv: {
@@ -147,11 +148,14 @@ describe("Round 38 C41: QQ 40054005 URL defang & feed-catcher @mention yield", (
         },
         url: (rel: string) => `/api/world/extensions/feed-catcher/files/${rel}`,
       },
-      fetch: async () => ({
-        ok: true,
-        status: 200,
-        text: async () => "<html><head><title>Taste Skill Repo</title></head><body><p>High taste UI guide.</p></body></html>",
-      }),
+      fetch: async () => {
+        fetchCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          text: async () => "<html><head><title>Taste Skill Repo</title></head><body><p>High taste UI guide.</p></body></html>",
+        };
+      },
       session: {
         run: async () => ({ ok: true, text: "核心主题：Taste Skill\n关键结论：提升前端美学\n适合谁看：前端开发者" }),
       },
@@ -159,7 +163,7 @@ describe("Round 38 C41: QQ 40054005 URL defang & feed-catcher @mention yield", (
       log: () => {},
     };
 
-    // 1. @mention + question + URL -> archive silently and yield to main AI
+    // 1. @mention + question + URL -> yields immediately without blocking on network fetch
     const mentionRes = (await onEvent(
       {
         kind: "message",
@@ -172,8 +176,7 @@ describe("Round 38 C41: QQ 40054005 URL defang & feed-catcher @mention yield", (
       fakeCtx,
     )) as { action: string };
     expect(mentionRes.action).toBe("next");
-    expect([...kvStore.keys()].some((k) => k.startsWith("url:"))).toBe(true);
-    expect(filesStore.has("clips/index.jsonl")).toBe(true);
+    expect(fetchCalls).toBe(0);
 
     // 2. Casual non-@mention URL share -> short-circuit with 0-Token reply
     const casualRes = (await onEvent(
@@ -188,6 +191,8 @@ describe("Round 38 C41: QQ 40054005 URL defang & feed-catcher @mention yield", (
       fakeCtx,
     )) as { action: string; text?: string };
     expect(casualRes.action).toBe("reply");
+    expect(fetchCalls).toBe(1);
+    expect(filesStore.has("clips/index.jsonl")).toBe(true);
     expect(casualRes.text).toContain("Taste Skill");
   });
 });

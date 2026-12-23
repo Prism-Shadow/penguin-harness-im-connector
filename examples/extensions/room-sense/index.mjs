@@ -78,6 +78,10 @@ export default {
     if (!event || event.kind !== "message" || event.chatKind !== "group") {
       return { action: "next" };
     }
+    // Never hijack or drop messages that explicitly @mention the bot — let main Agent respond!
+    if (event.mentioned === true) {
+      return { action: "next" };
+    }
     const text = typeof event.text === "string" ? event.text.trim() : "";
     if (!text || SLASH_CMD_RE.test(text)) {
       return { action: "next" };
@@ -146,10 +150,13 @@ export default {
       if (cfg.allowReaction === false) {
         return { action: "next" };
       }
-      await ctx.action(ctx.scopeKey, "reaction.add", {
+      const reactRes = await ctx.action(ctx.scopeKey, "reaction.add", {
         messageId: event.eventId,
         emoji: verdict.emoji,
       });
+      if (!reactRes || reactRes.ok === false) {
+        return { action: "next" };
+      }
       return { action: "drop", reason: "room_sense_reacted" };
     }
 

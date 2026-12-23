@@ -285,19 +285,17 @@ export default {
     }
 
     // When a user explicitly @mentions the bot with a question alongside a URL,
-    // let the main AI handle the question instead of short-circuiting with a cached link card.
+    // immediately yield (0ms) to the main AI instead of blocking pre_gate for network fetch + summary.
     const textWithoutUrls = text.replace(/https?:\/\/\S+/gi, "").trim();
-    const isMentionQuestion = event.mentioned === true && textWithoutUrls.length >= 2;
+    if (event.mentioned === true && textWithoutUrls.length >= 2) {
+      return { action: "next" };
+    }
 
     const evTs = event.timestamp ? Date.parse(event.timestamp) : NaN;
     const nowMs = Number.isFinite(evTs) ? evTs : Date.now();
     const res = await summarizeUrlWithCache(ctx, matchedUrl, { kind: "url", nowMs });
     if (res.failed || !res.entry) {
       ctx.log(`feed-catcher skipped unreachable url=${matchedUrl}: ${res.error || "unknown"}`);
-      return { action: "next" };
-    }
-    if (isMentionQuestion) {
-      ctx.log(`feed-catcher archived url=${matchedUrl} silently and yielded to @mention question`);
       return { action: "next" };
     }
 
