@@ -90,6 +90,34 @@ function buildPassiveWindowUrgencyReminder(minutes: number, remainSec: number): 
   );
 }
 
+function resolveHeartbeatTimings(
+  port: TurnDispatcherPort,
+  binding: WorldBindingRecord,
+  timings?: TurnFeedbackTimings,
+) {
+  const hasLiveTransport = Boolean(
+    port.transportSupervisor.getTransport(binding.platform, binding.botId),
+  );
+  const subsequentIntervalMs = Math.max(
+    40,
+    timings?.silentHeartbeatIntervalMs ?? DEFAULT_SILENT_HEARTBEAT_INTERVAL_MS,
+  );
+  const initialIntervalMs = Math.max(
+    40,
+    timings?.initialSilentHeartbeatMs ??
+      timings?.silentHeartbeatIntervalMs ??
+      DEFAULT_INITIAL_SILENT_HEARTBEAT_MS,
+  );
+  return {
+    activeChannelReady: hasLiveTransport || timings?.forceEnable === true,
+    passiveWindowMs: getPlatformPassiveReplyWindowMs(binding.platform),
+    subsequentIntervalMs,
+    initialIntervalMs,
+    maxSilentHeartbeats: Math.max(0, timings?.maxSilentHeartbeats ?? DEFAULT_MAX_SILENT_HEARTBEATS),
+    passiveWindowSafetyDelayMs: timings?.passiveWindowSafetyDelayMs,
+  };
+}
+
 export function createTurnFeedbackGuard(args: {
   port: TurnDispatcherPort;
   binding: WorldBindingRecord;
@@ -101,26 +129,14 @@ export function createTurnFeedbackGuard(args: {
   timings?: TurnFeedbackTimings;
 }): TurnFeedbackGuard {
   const { port, binding, activeTurn, isSettled, timings } = args;
-
-  const hasLiveTransport = Boolean(
-    port.transportSupervisor.getTransport(binding.platform, binding.botId),
-  );
-  const activeChannelReady = hasLiveTransport || timings?.forceEnable === true;
-  const passiveWindowMs = getPlatformPassiveReplyWindowMs(binding.platform);
-  const subsequentIntervalMs = Math.max(
-    40,
-    timings?.silentHeartbeatIntervalMs ?? DEFAULT_SILENT_HEARTBEAT_INTERVAL_MS,
-  );
-  const initialIntervalMs = Math.max(
-    40,
-    timings?.initialSilentHeartbeatMs ??
-      timings?.silentHeartbeatIntervalMs ??
-      DEFAULT_INITIAL_SILENT_HEARTBEAT_MS,
-  );
-  const maxSilentHeartbeats = Math.max(
-    0,
-    timings?.maxSilentHeartbeats ?? DEFAULT_MAX_SILENT_HEARTBEATS,
-  );
+  const {
+    activeChannelReady,
+    passiveWindowMs,
+    subsequentIntervalMs,
+    initialIntervalMs,
+    maxSilentHeartbeats,
+    passiveWindowSafetyDelayMs,
+  } = resolveHeartbeatTimings(port, binding, timings);
 
   let silentSentCount = 0;
   let lastTtlSteerBaselineMs = -1;
@@ -129,30 +145,20 @@ export function createTurnFeedbackGuard(args: {
   let stopped = false;
 
   const clearTimers = () => {
-    if (silentTimer) {
-      clearTimeout(silentTimer);
-      silentTimer = null;
-    }
-    if (windowTimer) {
-      clearTimeout(windowTimer);
-      windowTimer = null;
-    }
+    if (silentTimer) { clearTimeout(silentTimer); silentTimer = null; }
+    if (windowTimer) { clearTimeout(windowTimer); windowTimer = null; }
   };
 
   const currentThresholdMs = () => (silentSentCount === 0 ? initialIntervalMs : subsequentIntervalMs);
 
   const scheduleNextSilentCheck = (delayMs: number) => {
-    if (stopped || isSettled() || activeTurn.aborted) return;
-    if (silentSentCount >= maxSilentHeartbeats) return;
-    silentTimer = setTimeout(() => {
-      void checkSilentHeartbeat();
-    }, Math.max(25, delayMs));
+    if (stopped || isSettled() || activeTurn.aborted || silentSentCount >= maxSilentHeartbeats) return;
+    silentTimer = setTimeout(() => { void checkSilentHeartbeat(); }, Math.max(25, delayMs));
   };
 
   const checkSilentHeartbeat = async () => {
     silentTimer = null;
-    if (stopped || isSettled() || activeTurn.aborted) return;
-    if (silentSentCount >= maxSilentHeartbeats) return;
+    if (stopped || isSettled() || activeTurn.aborted || silentSentCount >= maxSilentHeartbeats) return;
 
     // Pause during host context compaction, single-shot 0-tool replies, finalized draft replies,
     // and never stack duplicate unconsumed heartbeats.
@@ -193,22 +199,18 @@ export function createTurnFeedbackGuard(args: {
     const baselineMs = activeTurn.replyWindowResetAtMs ?? activeTurn.startedAtMs;
     if (lastTtlSteerBaselineMs === baselineMs) return;
 
-    const defaultDelay = Math.max(
-      10_000,
-      passiveWindowMs - DEFAULT_PASSIVE_WINDOW_URGENT_MARGIN_MS,
-    );
-    const targetDelayMs = timings?.passiveWindowSafetyDelayMs ?? defaultDelay;
+    const defaultDelay = Math.max(10_000, passiveWindowMs - DEFAULT_PASSIVE_WINDOW_URGENT_MARGIN_MS);
+    const targetDelayMs = passiveWindowSafetyDelayMs ?? defaultDelay;
     const elapsedSinceBaseline = Math.max(0, port.now() - baselineMs);
     const remainingDelay = Math.max(40, targetDelayMs - elapsedSinceBaseline);
 
-    windowTimer = setTimeout(() => {
-      void triggerPassiveWindowSteer(baselineMs);
-    }, remainingDelay);
+    windowTimer = setTimeout(() => { void triggerPassiveWindowSteer(baselineMs); }, remainingDelay);
   };
 
   const triggerPassiveWindowSteer = async (scheduledBaselineMs: number) => {
     windowTimer = null;
     if (stopped || isSettled() || activeTurn.aborted || passiveWindowMs === null) return;
+    if (activeTurn.repliedInTurn === true) return;
 
     const latestBaseline = activeTurn.replyWindowResetAtMs ?? activeTurn.startedAtMs;
     if (latestBaseline > scheduledBaselineMs) {
@@ -216,26 +218,19 @@ export function createTurnFeedbackGuard(args: {
       return;
     }
     if (activeTurn.inCompaction === true) {
-      windowTimer = setTimeout(() => {
-        void triggerPassiveWindowSteer(scheduledBaselineMs);
-      }, Math.min(subsequentIntervalMs, 5_000));
+      windowTimer = setTimeout(() => { void triggerPassiveWindowSteer(scheduledBaselineMs); }, Math.min(subsequentIntervalMs, 5_000));
       return;
     }
 
     lastTtlSteerBaselineMs = latestBaseline;
     const minutes = Math.max(1, Math.round(passiveWindowMs / 60_000));
-    const remainSec = Math.max(
-      15,
-      Math.round((passiveWindowMs - (port.now() - latestBaseline)) / 1000),
-    );
+    const remainSec = Math.max(15, Math.round((passiveWindowMs - (port.now() - latestBaseline)) / 1000));
     const steered = await trySteerInternalReminder(
       port,
       activeTurn,
       buildPassiveWindowUrgencyReminder(minutes, remainSec),
     );
-    if (steered) {
-      activeTurn.lastNudgeAtMs = port.now();
-    }
+    if (steered) activeTurn.lastNudgeAtMs = port.now();
   };
 
   return {
@@ -244,7 +239,6 @@ export function createTurnFeedbackGuard(args: {
       scheduleNextSilentCheck(initialIntervalMs);
       schedulePassiveWindowUrgency();
     },
-
     stop: () => {
       stopped = true;
       clearTimers();

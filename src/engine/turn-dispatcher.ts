@@ -788,6 +788,7 @@ export async function executeSerializedSessionTurn(
   const enqueueDelivery = (body: string, isInterimOpening = false) => {
     activeTurn.lastUserVisibleSendAtMs = port.now();
     activeTurn.pendingHeartbeatSteer = false;
+    activeTurn.repliedInTurn = true;
     const effectiveReplyId = activeTurn.replyToMessageId ?? frame.replyToMessageId ?? frame.eventId;
     const effectiveFrame: NormalizedFrame =
       effectiveReplyId && effectiveReplyId !== frame.replyToMessageId

@@ -322,6 +322,8 @@ export interface ActiveSessionTurn {
   pendingHeartbeatSteer?: boolean;
   /** True once the assistant emitted a non-empty final draft text (cleared if another tool_call follows). */
   hasDraftReply?: boolean;
+  /** True once a user-visible reply has been delivered to this turn's scope (via enqueueDelivery or successful same-scope world_send_message). */
+  repliedInTurn?: boolean;
 }
 
 export interface ObservedNativeUsage {

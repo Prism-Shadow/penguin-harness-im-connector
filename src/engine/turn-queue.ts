@@ -65,6 +65,7 @@ export function markTurnUserVisibleReply(
   now: () => number,
   sessionId?: string,
   scopeKey?: string,
+  opts?: { replied?: boolean },
 ): void {
   if (!sessionId) return;
   const turn = activeTurnsBySession.get(sessionId);
@@ -72,6 +73,9 @@ export function markTurnUserVisibleReply(
   if (scopeKey && turn.scopeKey !== scopeKey) return;
   turn.lastUserVisibleSendAtMs = now();
   turn.pendingHeartbeatSteer = false;
+  if (opts?.replied !== false) {
+    turn.repliedInTurn = true;
+  }
 }
 
 interface PendingCoalescedEntry {

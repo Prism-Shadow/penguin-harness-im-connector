@@ -18,10 +18,13 @@ import type { TurnDispatcherPort } from "../src/engine/turn-progress.js";
 import {
   cancelPendingCoalescedMessage,
   enqueueCoalescedSessionTurn,
+  markTurnUserVisibleReply,
   trySteerActiveSessionTurn,
   updatePendingCoalescedMessage,
 } from "../src/engine/turn-queue.js";
 import { createTurnFeedbackGuard } from "../src/engine/turn-ack.js";
+import { buildSendMessageTool } from "../src/agent/tool-defs-messaging.js";
+import type { WorldAgentToolsDeps } from "../src/agent/tool-types.js";
 
 function makeBinding(sessionId = "sess-r41-1"): WorldBindingRecord {
   return {
@@ -404,5 +407,189 @@ describe("Round 41 C44: steerIfBusy mid-turn soft steering & Agent-aware heartbe
     await new Promise((r) => setTimeout(r, 90));
     guard.stop();
     expect(steered).toHaveLength(0);
+  });
+
+  it("Round 42 C51: pre-send { replied: false } resets heartbeat timer without marking repliedInTurn, while post-send { replied: true } marks repliedInTurn", () => {
+    const binding = makeBinding("sess-c51-mark");
+    let fakeNow = 1_700_000_000_000;
+    const activeTurn: ActiveSessionTurn = {
+      scopeKey: binding.scopeKey,
+      sessionId: binding.sessionId,
+      eventId: "msg_c51_1",
+      aborted: false,
+      forceFinish: () => {},
+      startedAtMs: fakeNow,
+      lastUserVisibleSendAtMs: fakeNow,
+      pendingHeartbeatSteer: true,
+      stepCount: 3,
+    };
+    const activeTurns = new Map([[binding.sessionId, activeTurn]]);
+
+    // Pre-send reset during multi-image upload: refreshes clock & clears pending steer, NOT repliedInTurn
+    fakeNow += 40_000;
+    markTurnUserVisibleReply(activeTurns, () => fakeNow, binding.sessionId, binding.scopeKey, {
+      replied: false,
+    });
+    expect(activeTurn.lastUserVisibleSendAtMs).toBe(fakeNow);
+    expect(activeTurn.pendingHeartbeatSteer).toBe(false);
+    expect(activeTurn.repliedInTurn).toBeUndefined();
+
+    // Post-send confirmation once sendProactiveMessage succeeds: marks repliedInTurn = true
+    fakeNow += 9_000;
+    markTurnUserVisibleReply(activeTurns, () => fakeNow, binding.sessionId, binding.scopeKey, {
+      replied: true,
+    });
+    expect(activeTurn.lastUserVisibleSendAtMs).toBe(fakeNow);
+    expect(activeTurn.pendingHeartbeatSteer).toBe(false);
+    expect(activeTurn.repliedInTurn).toBe(true);
+  });
+
+  it("Round 42 C51: suppresses short passive-reply window urgency steer once activeTurn.repliedInTurn === true", async () => {
+    const binding = makeBinding("sess-c51-ttl");
+    const fakeNow = 1_700_000_000_000;
+    const activeTurn: ActiveSessionTurn = {
+      scopeKey: binding.scopeKey,
+      sessionId: binding.sessionId,
+      eventId: "msg_c51_ttl",
+      aborted: false,
+      forceFinish: () => {},
+      startedAtMs: fakeNow,
+      replyWindowResetAtMs: fakeNow,
+      lastUserVisibleSendAtMs: fakeNow,
+      stepCount: 2,
+      repliedInTurn: true,
+    };
+    const steered: string[] = [];
+    const port = {
+      now: () => fakeNow,
+      transportSupervisor: { getTransport: () => ({}) },
+      runner: {
+        statusOf: () => "running",
+        keepLoaded: () => {},
+        startTask: async (sid: string, input: unknown[], opts: Record<string, unknown>) => {
+          const rec = input[0] as { payload?: { text?: string } } | undefined;
+          steered.push(String(rec?.payload?.text ?? ""));
+          return { sessionId: sid, queued: false, steered: opts.steerIfBusy === true };
+        },
+      },
+    } as unknown as TurnDispatcherPort;
+
+    const guard = createTurnFeedbackGuard({
+      port,
+      binding,
+      frame: makeFrame("msg_c51_ttl", "owner_1", "总结并画图发群里"),
+      activeTurn,
+      isSettled: () => false,
+      timings: {
+        initialSilentHeartbeatMs: 60_000,
+        silentHeartbeatIntervalMs: 60_000,
+        maxSilentHeartbeats: 1,
+        passiveWindowSafetyDelayMs: 45,
+        forceEnable: true,
+      },
+    });
+    guard.start();
+
+    await new Promise((r) => setTimeout(r, 110));
+    guard.stop();
+    expect(steered).toHaveLength(0);
+
+    // Control check: when repliedInTurn is false, passive-reply TTL urgency steer DOES fire
+    activeTurn.repliedInTurn = false;
+    const guardUnreplied = createTurnFeedbackGuard({
+      port,
+      binding,
+      frame: makeFrame("msg_c51_ttl", "owner_1", "总结并画图发群里"),
+      activeTurn,
+      isSettled: () => false,
+      timings: {
+        initialSilentHeartbeatMs: 60_000,
+        silentHeartbeatIntervalMs: 60_000,
+        maxSilentHeartbeats: 1,
+        passiveWindowSafetyDelayMs: 45,
+        forceEnable: true,
+      },
+    });
+    guardUnreplied.start();
+    await new Promise((r) => setTimeout(r, 110));
+    guardUnreplied.stop();
+    expect(steered).toHaveLength(1);
+    expect(steered[0]).toContain("World 平台时效提醒");
+  });
+
+  it("Round 42 C51: world_send_message calls markTurnUserVisibleReply({ replied: false }) before slow upload resolves and { replied: true } after res.ok", async () => {
+    const binding = makeBinding("sess-c51-tool");
+    const timeline: string[] = [];
+    let shouldSucceed = true;
+
+    const deps = {
+      worldState: {
+        listBindings: () => [binding],
+        listDiscoveredScopes: () => [],
+      },
+      messagingHistory: {},
+      controller: {
+        getActiveTriggerOrigin: () => ({
+          tier: "trusted_controller" as const,
+          platform: "qq" as const,
+          botId: "bot1",
+          scopeKey: binding.scopeKey,
+          chatKind: "group" as const,
+          chatLabel: binding.chatLabel,
+          senderId: "owner_1",
+          eventId: "evt_c51_img",
+          startedAtMs: Date.now(),
+        }),
+        markTurnUserVisibleReply: (
+          sessionId?: string,
+          scopeKey?: string,
+          opts?: { replied?: boolean },
+        ) => {
+          timeline.push(`mark:${sessionId}:${scopeKey}:replied=${String(opts?.replied)}`);
+        },
+        sendProactiveMessage: async () => {
+          timeline.push("send:start");
+          await new Promise((r) => setTimeout(r, 60));
+          timeline.push("send:end");
+          return shouldSucceed
+            ? { ok: true, reason: "sent" }
+            : { ok: false, code: "upload_failed", reason: "network timeout" };
+        },
+      },
+    } as unknown as WorldAgentToolsDeps;
+
+    const tool = buildSendMessageTool(deps, {
+      sessionId: binding.sessionId,
+      agentId: "main",
+      workspaceDir: process.cwd(),
+    });
+    const execCtx = {
+      toolCallId: "tc_c51_1",
+      workspaceDir: process.cwd(),
+      signal: new AbortController().signal,
+    };
+
+    // 1. Successful slow upload: pre-send { replied: false } -> send:start -> send:end -> post-send { replied: true }
+    for await (const _ of tool.execute({ text: "最终报告 + 2张图" }, execCtx)) {
+      // drain generator
+    }
+    expect(timeline).toEqual([
+      `mark:${binding.sessionId}:${binding.scopeKey}:replied=false`,
+      "send:start",
+      "send:end",
+      `mark:${binding.sessionId}:${binding.scopeKey}:replied=true`,
+    ]);
+
+    // 2. Failed slow upload: pre-send { replied: false } fires, post-send { replied: true } must NOT fire
+    timeline.length = 0;
+    shouldSucceed = false;
+    for await (const _ of tool.execute({ text: "重试上传" }, execCtx)) {
+      // drain generator
+    }
+    expect(timeline).toEqual([
+      `mark:${binding.sessionId}:${binding.scopeKey}:replied=false`,
+      "send:start",
+      "send:end",
+    ]);
   });
 });

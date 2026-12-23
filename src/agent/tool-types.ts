@@ -377,7 +377,7 @@ export interface WorldAgentToolsController extends WorldControllerRound18Methods
   getGlobalSettings?(): WorldGlobalSettings;
   patchGlobalSettings?(patch: PatchWorldGlobalSettingsInput): WorldGlobalSettings;
   getSilentTurnNudge?(sessionId?: string): string | null;
-  markTurnUserVisibleReply?(sessionId?: string, scopeKey?: string): void;
+  markTurnUserVisibleReply?(sessionId?: string, scopeKey?: string, opts?: { replied?: boolean }): void;
   setAccountOfflineCatchUp?(
     accountName: string,
     mode: WorldOfflineCatchUpMode,

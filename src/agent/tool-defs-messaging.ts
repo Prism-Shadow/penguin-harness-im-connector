@@ -256,10 +256,13 @@ export function buildSendMessageTool(
 
       const markdown = typeof args["markdown"] === "boolean" ? args["markdown"] : undefined;
       const explicitReplyId = asNonEmptyString(args["replyToMessageId"]);
+      const isSameTriggerScope = Boolean(trigger.scopeKey && trigger.scopeKey === resolved.target.scopeKey);
       const replyToMessageId =
-        explicitReplyId ??
-        (trigger.eventId && trigger.scopeKey === resolved.target.scopeKey ? trigger.eventId : undefined);
+        explicitReplyId ?? (trigger.eventId && isSameTriggerScope ? trigger.eventId : undefined);
       try {
+        if (isSameTriggerScope) {
+          controller.markTurnUserVisibleReply?.(ctx.sessionId, resolved.target.scopeKey, { replied: false });
+        }
         const result = await controller.sendProactiveMessage({
           scopeKey: resolved.target.scopeKey,
           text,
@@ -268,9 +271,8 @@ export function buildSendMessageTool(
           ...(replyToMessageId ? { replyToMessageId } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
         });
-        const isSameTriggerScope = Boolean(trigger.scopeKey && trigger.scopeKey === resolved.target.scopeKey);
         if (result.ok && isSameTriggerScope) {
-          controller.markTurnUserVisibleReply?.(ctx.sessionId, resolved.target.scopeKey);
+          controller.markTurnUserVisibleReply?.(ctx.sessionId, resolved.target.scopeKey, { replied: true });
         }
         return yield* emitJsonResult(execCtx, {
           ok: result.ok,

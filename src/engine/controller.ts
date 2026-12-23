@@ -668,7 +668,7 @@ export class WorldLiveController {
     return handoverScope(buildWorkersHost(this.portsSource), args);
   }
   getSilentTurnNudge(sessionId?: string): string | null { return getSilentTurnNudge(this.activeTurnsBySession, this.now, sessionId); }
-  markTurnUserVisibleReply(sessionId?: string, scopeKey?: string): void { markTurnUserVisibleReply(this.activeTurnsBySession, this.now, sessionId, scopeKey); }
+  markTurnUserVisibleReply(sessionId?: string, scopeKey?: string, opts?: { replied?: boolean }): void { markTurnUserVisibleReply(this.activeTurnsBySession, this.now, sessionId, scopeKey, opts); }
 
   // ---- Auth Vault, One-Time Tokens, First-Owner Claim & Diagnostics ----
 
