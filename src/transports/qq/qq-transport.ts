@@ -54,6 +54,28 @@ interface QQSendResponseData {
   err_code?: number;
 }
 
+function isQQDisallowedUrlError(errMsg: string, errCode: number | undefined): boolean {
+  return (
+    errCode === 40054005 ||
+    /不允许发送\s*url|禁止发送\s*url|url\s*not\s*allowed|不允许携带链接/i.test(errMsg)
+  );
+}
+
+/**
+ * Replaces raw `http(s)://domain/...` URLs with QQ-safe readable text (`domain` dots -> `[.]`)
+ * so QQ Open Platform error 40054005 ("不允许发送 URL") does not silently drop replies.
+ */
+export function defangQQUrlsForSend(raw: string): string {
+  const withoutProto = raw.replace(
+    /https?:\/\/([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)(\/[^\s)\]>'"`]*|)/g,
+    (_m, host: string, rest: string) => `${host.replace(/\./g, "[.]")}${rest}`,
+  );
+  return withoutProto.replace(
+    /(?<![a-zA-Z0-9_[\].])([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.(?:com|org|net|io|ai|dev|app|cn|me|gg|co|edu|gov|tv|cc|xyz|top|site|wiki|docs))(\/[^\s)\]>'"`]*|\b)/gi,
+    (_m, host: string, rest: string) => `${host.replace(/\./g, "[.]")}${rest}`,
+  );
+}
+
 function isNonMarkdownQQError(errMsg: string, errCode: number | undefined): boolean {
   return (
     /主动消息|主动在群聊内发言|proactive|频率|限流|rate\s*limit|too\s*many|msg_id|msg_seq|过期|expired/i.test(
@@ -599,6 +621,23 @@ export class QQWorldTransport implements WorldPlatformTransport {
           this.markdownRejectedByPlatform = true;
           res = plainRetry;
         }
+      }
+    }
+
+    if (!res.ok) {
+      const errMsg = String(res.data?.message ?? "");
+      const errCode = res.data?.code ?? res.data?.err_code;
+      const defanged = isQQDisallowedUrlError(errMsg, errCode) ? defangQQUrlsForSend(chunkText) : chunkText;
+      if (defanged !== chunkText) {
+        res = await this.apiRequest<QQSendResponseData>(
+          "POST",
+          `${scenePrefix}/messages`,
+          {
+            content: defanged,
+            msg_type: 0,
+            ...this.replyFields(req),
+          },
+        );
       }
     }
 
