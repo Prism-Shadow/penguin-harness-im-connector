@@ -20,6 +20,7 @@ export * from "./extension-zip.js";
 export * from "./extension-bundle.js";
 export * from "./extension-manager.js";
 export * from "./extension-pipeline.js";
+export * from "./extension-runner.js";
 export * from "./extension-runtime-wiring.js";
 export {
   MAX_RUNTIME_LOGS_PER_EXT,

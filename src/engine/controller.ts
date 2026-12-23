@@ -8,16 +8,17 @@ import { randomUUID } from "node:crypto";
 import type { PatchWorldGlobalSettingsInput, UpsertWorldInboundFilterInput, WorldGlobalSettings } from "../storage/index.js";
 import { buildScopeCapabilityMatrix, checkBindingCompatibility, evaluateExplain, getPlatformManifest, getScopePromptExamples, getSetupGuides, redactDiagnosticSecrets, type BindingCompatibilityInput, type BuildScopeCapabilityMatrixInput } from "../capabilities/index.js";
 import { WorldTransportSupervisor, type WorldPlatformTransport, type WorldTransportCredentials, type WorldTransportWatermarkUpdate } from "../transports/index.js";
-import type { WorldAccountTestRequest, WorldActivityEntry, WorldApprovalEffect, WorldApprovalRecord, WorldBindingRecord, WorldCompatibilityResult, WorldDeliveryRecord, WorldDeliveryState, WorldDiagnosticResult, WorldExplainRequest, WorldExplainResponse, WorldExtensionRecord, WorldFilterRevisionRecord, WorldFilterSourceRecord, WorldFilterTestResult, WorldHookFilterDirection, WorldHookFilterRule, WorldInboundFilterFn, WorldInboundFilterRule, WorldMemberToolPolicy, WorldOfflineCatchUpMode, WorldOneTimeAuthSubmit, WorldOutboundFilterContext, WorldOutboundFilterDecision, WorldOutboxReceipt, WorldPendingOwnerClaim, WorldPlatform, WorldPlatformManifest, WorldPlatformSetupGuide, WorldPromptExample, WorldQuestionRecord, WorldQuestionStatus, WorldRecentSpeakerRecord, WorldRegisteredCommandInfo, WorldRelaySessionResult, WorldRuntimeStatus, WorldScopeCapabilityItem, WorldScopeMessagesResponse, WorldSessionGranularity, WorldSessionTriggerOrigin, WorldStopTurnResult, WorldTransportStatusInfo, WorldTransportWatermarkRecord, WorldTrustedControllerRecord, WorldTurnProgressMode } from "../shared/vocabulary.js";
+import type { WorldAccountTestRequest, WorldActivityEntry, WorldApprovalEffect, WorldApprovalRecord, WorldBindingRecord, WorldCompatibilityResult, WorldDeliveryRecord, WorldDeliveryState, WorldDiagnosticResult, WorldExplainRequest, WorldExplainResponse, WorldExtensionRecord, WorldExtensionRunInput, WorldExtensionRunResult, WorldFilterRevisionRecord, WorldFilterSourceRecord, WorldFilterTestResult, WorldHookFilterDirection, WorldHookFilterRule, WorldInboundFilterFn, WorldInboundFilterRule, WorldMemberToolPolicy, WorldOfflineCatchUpMode, WorldOneTimeAuthSubmit, WorldOutboundFilterContext, WorldOutboundFilterDecision, WorldOutboxReceipt, WorldPendingOwnerClaim, WorldPlatform, WorldPlatformManifest, WorldPlatformSetupGuide, WorldPromptExample, WorldQuestionRecord, WorldQuestionStatus, WorldRecentSpeakerRecord, WorldRegisteredCommandInfo, WorldRelaySessionResult, WorldRuntimeStatus, WorldScopeCapabilityItem, WorldScopeMessagesResponse, WorldSessionGranularity, WorldSessionTriggerOrigin, WorldStopTurnResult, WorldTransportStatusInfo, WorldTransportWatermarkRecord, WorldTrustedControllerRecord, WorldTurnProgressMode } from "../shared/vocabulary.js";
 
 // ---- Subsystem Modules (strict DAG, zero circular imports) ----
 import { getAccountTurnProgressMode, getMemberToolPolicy, grantAccountController, isTrustedController, listBotControllers, listBotRecentSpeakers, revokeAccountController, setAccountMemberToolPolicy, setAccountOfflineCatchUp, setAccountSecuritySettings, setAccountSessionGranularity, setAccountTurnProgressMode } from "./account-settings.js";
 import { dispatchNativeApprovalCard, executeApproval, maybeAutoDispatchApprovalCard, requestCrossGroupShare, requestFileSendApproval, requestGitHubPrMerge, requestGroupReopenApproval, resolveApprovalGuarded, type TrackedApprovalCard, type WorldApprovalRequestResult, type WorldNativeApprovalCardResult, type WorldRequestCrossGroupShareOptions, type WorldRequestCrossGroupShareResult, type WorldRequestFileSendOptions, type WorldRequestGitHubPrMergeOptions, type WorldRequestGroupReopenOptions, type WorldResolveGuardedOutcome } from "./approvals.js";
 import { claimFirstOwner, getAuthStatus, listPendingOwnerClaims, OneTimeAuthTokenManager, startAuthFlow, testAccountConnection, testLiveConnection, type WorldAuthStatusResponse, type WorldClaimFirstOwnerInput, type WorldClaimFirstOwnerResult, type WorldStartAuthFlowResult } from "./auth-flows.js";
 import { manageScopeBinding, splitScopeToIndependentSession } from "./binding-manager.js";
-import { buildAccountSettingsPort, buildApprovalsPort, buildAuthVaultHost, buildAutoSessionPort, buildDeliveryPort, buildImCommandsPort, buildLifecycleHost, buildProactiveOpsPort, buildQuestionsPort, buildTransportStatusPort, buildTurnDispatcherPort, buildWorkersHost, type ControllerPortsSource } from "./controller-ports.js";
+import { buildAccountSettingsPort, buildApprovalsPort, buildAuthVaultHost, buildAutoSessionPort, buildDeliveryPort, buildExtensionRunnerHost, buildImCommandsPort, buildLifecycleHost, buildProactiveOpsPort, buildQuestionsPort, buildTransportStatusPort, buildTurnDispatcherPort, buildWorkersHost, type ControllerPortsSource } from "./controller-ports.js";
 import { WorldExtensionManager } from "./extension-manager.js";
 import { buildExtWriteApprovalInput, type WorldRequestExtensionWriteApprovalInput } from "./extension-pipeline.js";
+import { runExtensionCommandByIntent, SessionExtensionHintTracker } from "./extension-runner.js";
 import { abortScopeTurnWithExtensions, buildExtensionManagerDeps, wireCommandMenuSync, type CommandMenuSyncCoordinator } from "./extension-runtime-wiring.js";
 import { captureScriptSnapshotForRule, dispatchCircuitBreakerAlert, FilterCircuitBreakerTracker, FilterSourceError, readFilterSource, rollbackFilterRevision, syncFilterRulesFromDir, testFilterRule, writeFilterSource, type FilterCircuitBreakerTripEvent, type SyncFilterRulesFromDirOptions, type TestFilterRuleInput, type WorldFilterDirSyncResult, type WorldFilterRollbackResult, type WriteFilterSourceResult } from "./filter-revisions.js";
 import { compilePersistedInboundRule, compilePersistedOutboundRule, evaluateOutboundFilterChain, PERSISTED_FILTER_PREFIX, validatePersistedFilterInput, type CompiledPersistedInboundRule, type CompiledPersistedOutboundRule, type DeferredScopeBuffer, type WorldOutboundFilterFn } from "./hook-filters.js";
@@ -49,6 +50,7 @@ export class WorldLiveController {
   private readonly extensionManager: WorldExtensionManager;
   private readonly oneTimeAuthManager: OneTimeAuthTokenManager;
   private readonly filterCircuitBreaker = new FilterCircuitBreakerTracker();
+  private readonly sessionExtensionHints = new SessionExtensionHintTracker();
   private readonly watermarkTracker: TransportWatermarkTracker;
   private readonly commandMenuSync: CommandMenuSyncCoordinator;
   private readonly portsSource: ControllerPortsSource;
@@ -150,6 +152,7 @@ export class WorldLiveController {
       deps: this.deps,
       transportSupervisor: this.transportSupervisor,
       extensionManager: this.extensionManager,
+      sessionExtensionHints: this.sessionExtensionHints,
       mounted: this.mounted,
       outbox: this.outbox,
       deliveries: this.deliveries,
@@ -231,15 +234,9 @@ export class WorldLiveController {
     };
   }
 
-  getMaxConcurrentWorkers(): number {
-    return this.deps.worldState.getGlobalSettings(this.defaultMaxConcurrentWorkers).maxConcurrentWorkers;
-  }
-  getGlobalSettings(): WorldGlobalSettings {
-    return this.deps.worldState.getGlobalSettings(this.defaultMaxConcurrentWorkers);
-  }
-  patchGlobalSettings(patch: PatchWorldGlobalSettingsInput): WorldGlobalSettings {
-    return this.deps.worldState.patchGlobalSettings(patch);
-  }
+  getMaxConcurrentWorkers(): number { return this.deps.worldState.getGlobalSettings(this.defaultMaxConcurrentWorkers).maxConcurrentWorkers; }
+  getGlobalSettings(): WorldGlobalSettings { return this.deps.worldState.getGlobalSettings(this.defaultMaxConcurrentWorkers); }
+  patchGlobalSettings(patch: PatchWorldGlobalSettingsInput): WorldGlobalSettings { return this.deps.worldState.patchGlobalSettings(patch); }
   listTransportWatermarks(filter?: { accountName?: string; platform?: WorldPlatform }): WorldTransportWatermarkRecord[] {
     this.watermarkTracker.flushAll();
     return this.deps.worldState.listTransportWatermarks(filter);
@@ -298,6 +295,7 @@ export class WorldLiveController {
   }
 
   stop(): void {
+    this.sessionExtensionHints.clear();
     this.commandMenuSync.dispose();
     this.flushTransportWatermarks();
     disposeControllerResources(buildLifecycleHost(this.portsSource));
@@ -307,6 +305,7 @@ export class WorldLiveController {
   }
 
   async stopAsync(): Promise<void> {
+    this.sessionExtensionHints.clear();
     this.commandMenuSync.dispose();
     this.flushTransportWatermarks();
     disposeControllerResources(buildLifecycleHost(this.portsSource));
@@ -627,6 +626,7 @@ export class WorldLiveController {
   getExtensionManager(): WorldExtensionManager { return this.extensionManager; }
   listExtensions(filter?: { enabled?: boolean; scopeKey?: string }): WorldExtensionRecord[] { return this.extensionManager.listExtensions(filter); }
   listRegisteredCommands(scopeKey?: string): WorldRegisteredCommandInfo[] { return this.extensionManager.listCommands(scopeKey); }
+  runExtensionCommand(input: WorldExtensionRunInput): Promise<WorldExtensionRunResult> { return runExtensionCommandByIntent(buildExtensionRunnerHost(this.portsSource), input); }
   requestExtensionWriteApproval(input: WorldRequestExtensionWriteApprovalInput): WorldApprovalRequestResult {
     const approval = this.deps.worldState.createApproval(buildExtWriteApprovalInput(input));
     this.recordActivity({ kind: "approval", status: "warning", ...(approval.sourceScopeKey ? { scopeKey: approval.sourceScopeKey } : {}), ...(approval.sessionId ? { sessionId: approval.sessionId } : {}), summary: `已发起扩展写入审批：${approval.title}`, detail: approval.summary });

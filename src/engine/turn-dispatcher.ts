@@ -360,8 +360,12 @@ export async function dispatchInboundToBindings(
     port.rememberDispatchedEventSession(dispatchKey);
     const deliveryRec = port.createDeliveryRecord(binding, normalized.eventId, req);
     trackedDeliveries.push(deliveryRec);
+    const bindingRecords =
+      binding.sessionId === activePrimary.sessionId
+        ? inputRecords
+        : ((await port.buildExternalInboundRecords(binding, normalized)) ?? inputRecords);
     replyPromises.push(
-      dispatchToSession(port, binding, normalized, inputRecords, deliveryRec, req),
+      dispatchToSession(port, binding, normalized, bindingRecords, deliveryRec, req),
     );
   }
 

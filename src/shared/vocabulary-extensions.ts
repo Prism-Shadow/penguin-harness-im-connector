@@ -8,6 +8,7 @@
 import type {
   WorldChatKind,
   WorldHistoryAttachment,
+  WorldOutboundButton,
   WorldPlatform,
 } from "./vocabulary-core.js";
 import type { WorldSenderTrustTier } from "./vocabulary-governance.js";
@@ -545,4 +546,43 @@ export interface WorldExtensionImportInspection {
   files: Array<{ relPath: string; size: number; content: string }>;
   bundle: WorldExtensionBundle;
   upgradeDiff?: WorldExtensionUpgradeDiffEntry[];
+}
+
+export interface WorldExtensionRunInput {
+  /** Full slash command string, e.g. `"/群梳理 48"` or `"/签到"`. Optional if `command` is provided. */
+  commandText?: string;
+  /** Optional explicit extension name disambiguator (e.g. `"group-digest"`). */
+  name?: string;
+  /** Command verb without leading slash (alternative to `commandText`). */
+  command?: string;
+  /** Optional argument string (alternative to `commandText`). */
+  args?: string;
+  /** Target scopeKey (e.g. `"qq/1906706705/group/..."`). */
+  scopeKey: string;
+  /** Real caller senderId inherited from `triggerOrigin` (never spoofed). */
+  senderId?: string;
+  /** Real caller display label. */
+  senderLabel?: string;
+  /** Real caller trust tier inherited from `triggerOrigin`. Defaults conservatively to `"untrusted_member"`. */
+  senderTrustTier?: WorldSenderTrustTier;
+  /** When true, delivers extension reply/attachments/buttons directly to `scopeKey` and returns a `NO_REPLY` hint. Default false. */
+  deliver?: boolean;
+}
+
+export interface WorldExtensionRunResult {
+  ok: boolean;
+  extName?: string;
+  command?: string;
+  scopeKey: string;
+  action?: string;
+  text?: string;
+  markdown?: boolean;
+  files?: Array<{ name?: string; dataFile?: string; filePath?: string; mimeType?: string }>;
+  buttons?: WorldOutboundButton[][];
+  durationMs: number;
+  delivered: boolean;
+  receiptId?: string;
+  hint?: string;
+  errorCode?: string;
+  error?: string;
 }

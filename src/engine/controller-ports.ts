@@ -41,6 +41,7 @@ import {
 } from "./approvals.js";
 import type { AuthVaultHost } from "./auth-flows.js";
 import type { WorldExtensionManager } from "./extension-manager.js";
+import type { ExtensionRunnerHost, SessionExtensionHintTracker } from "./extension-runner.js";
 import type {
   CompiledPersistedInboundRule,
   DeferredScopeBuffer,
@@ -91,6 +92,7 @@ export interface ControllerPortsSource {
   deps: WorldLiveControllerDeps;
   transportSupervisor: WorldTransportSupervisor;
   extensionManager: WorldExtensionManager;
+  sessionExtensionHints: SessionExtensionHintTracker;
   mounted: Map<string, MountedReceiverEntry>;
   outbox: WorldOutboxReceipt[];
   deliveries: WorldDeliveryRecord[];
@@ -427,9 +429,29 @@ export function buildTurnDispatcherPort(src: ControllerPortsSource): TurnDispatc
       void src.extensionManager.dispatchAfterSend(receipt);
     },
     buildExternalInboundRecords: (binding, frame) =>
-      buildExternalInboundRecords({ binding, frame, isTrustedController: src.isTrustedController }),
+      buildExternalInboundRecords({
+        binding,
+        frame,
+        isTrustedController: src.isTrustedController,
+        getExtensionHint: () =>
+          src.sessionExtensionHints.getHintIfChanged(
+            binding.sessionId,
+            binding.scopeKey,
+            src.extensionManager.getCommandRegistry(),
+          ),
+      }),
     rememberDispatchedEventSession: src.rememberDispatchedEventSession,
     listWorkerRuns: src.listWorkerRuns,
+  };
+}
+
+export function buildExtensionRunnerHost(src: ControllerPortsSource): ExtensionRunnerHost {
+  return {
+    worldState: src.deps.worldState,
+    extensionManager: src.extensionManager,
+    now: src.now,
+    recordActivity: src.recordActivity,
+    deliverOutbound: src.deliverOutbound,
   };
 }
 
