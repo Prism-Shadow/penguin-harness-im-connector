@@ -1,8 +1,8 @@
 /**
  * Responsive SplitPane Spaces Workbench ("空间"):
- * - Full-height adaptive SplitPane immediately at the top with zero status-strip clutter
- * - Wide (>= 680px): Penguin native SplitPane (left tree + right inspector)
- * - Narrow (< 680px): Single-column master/detail toggle with "← 返回空间列表"
+ * - Full-height adaptive layout immediately at the top with zero status-strip clutter
+ * - Narrow / normal sidebar (< half laptop viewport, min 820px): Single-column drill-down with "← 返回空间列表"
+ * - Wide / maximized (>= threshold): Penguin native SplitPane (left tree + right inspector)
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -37,6 +37,7 @@ import { BotTreeSection } from "./BotTreeSection";
 import { CurrentSessionScopesSection } from "./CurrentSessionScopesSection";
 import { WorldBotFallbackCard } from "./WorldBotSettingsBar";
 import { countBotBoundSessions } from "../hooks/workspace-helpers";
+import { useContainerNarrow } from "../hooks/use-container-narrow";
 import { WorldScopeDetailCard } from "./scope-detail/WorldScopeDetailCard";
 import {
   buildBotTree,
@@ -47,8 +48,7 @@ import {
   type WorldScopeFilter,
 } from "./WorldTreeToolbar";
 
-const NARROW_BREAKPOINT_PX = 680;
-const DEFAULT_PANE_WIDTH_PX = 250;
+const DEFAULT_PANE_WIDTH_PX = 260;
 
 export interface WorldTreeViewProps {
   overview: WorldOverviewResponse;
@@ -79,27 +79,6 @@ export interface WorldTreeViewProps {
     platform?: WorldPlatform;
     granularity?: WorldSessionGranularity;
   }) => void;
-}
-
-function useContainerNarrow(ref: React.RefObject<HTMLDivElement | null>): boolean {
-  const [narrow, setNarrow] = useState(false);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const update = (width: number) => {
-      if (width > 0) setNarrow(width < NARROW_BREAKPOINT_PX);
-    };
-    update(el.getBoundingClientRect().width);
-    const ro = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (entry) update(entry.contentRect.width);
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [ref]);
-
-  return narrow;
 }
 
 function useWorldTreeActions(

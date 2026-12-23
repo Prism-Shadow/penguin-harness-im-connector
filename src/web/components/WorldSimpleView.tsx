@@ -31,9 +31,9 @@ import { SimpleScopeCommandsRow } from "./extensions/SimpleScopeCommandsRow";
 import { MultiSessionBindingRow } from "./MultiSessionBindingRow";
 import { WorldUnboundSessionPane } from "./WorldUnboundSessionPane";
 import { countBotBoundSessions } from "../hooks/workspace-helpers";
+import { useContainerNarrow } from "../hooks/use-container-narrow";
 
-const NARROW_BREAKPOINT_PX = 680;
-const DEFAULT_PANE_WIDTH_PX = 250;
+const DEFAULT_PANE_WIDTH_PX = 260;
 
 export interface WorldSimpleViewProps {
   overview: WorldOverviewResponse;
@@ -53,20 +53,6 @@ export interface WorldSimpleViewProps {
   onOpenSession?: (sessionId: string) => void;
   onOpenAdvanced: (targetSubView?: "tree" | "scripts" | "explain" | "bindings", scopeKey?: string | null) => void;
   onRefresh: () => Promise<void>;
-}
-
-function useContainerNarrow(ref: React.RefObject<HTMLDivElement | null>): boolean {
-  const [narrow, setNarrow] = useState(false);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const update = (w: number) => { if (w > 0) setNarrow(w < NARROW_BREAKPOINT_PX); };
-    update(el.getBoundingClientRect().width);
-    const ro = new ResizeObserver((entries) => { if (entries[0]) update(entries[0].contentRect.width); });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [ref]);
-  return narrow;
 }
 
 function useSimpleViewState(props: WorldSimpleViewProps) {

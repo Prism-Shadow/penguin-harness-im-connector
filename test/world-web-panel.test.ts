@@ -4031,4 +4031,39 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(html).toContain("宽屏对比");
     expect(html).toContain("快照历史与变更日志");
   });
+
+  it("R46: keeps World master-detail views in single-column drill-down for normal sidebars and only splits above half-screen threshold", async () => {
+    const {
+      WORLD_SPLIT_MAX_THRESHOLD_PX,
+      WORLD_SPLIT_MIN_WIDTH_PX,
+      resolveSplitPaneThresholdPx,
+      shouldUseNarrowMasterDetail,
+    } = await importWeb<{
+      WORLD_SPLIT_MIN_WIDTH_PX: number;
+      WORLD_SPLIT_MAX_THRESHOLD_PX: number;
+      resolveSplitPaneThresholdPx: (viewportWidth?: number) => number;
+      shouldUseNarrowMasterDetail: (containerWidth: number, viewportWidth?: number) => boolean;
+    }>("../src/web/hooks/use-container-narrow.ts");
+
+    expect(WORLD_SPLIT_MIN_WIDTH_PX).toBe(820);
+    expect(WORLD_SPLIT_MAX_THRESHOLD_PX).toBe(960);
+
+    // 1440px laptop: threshold is 820px -> normal sidebar (360-760px) stays single-column drill-down
+    expect(resolveSplitPaneThresholdPx(1440)).toBe(820);
+    expect(shouldUseNarrowMasterDetail(420, 1440)).toBe(true);
+    expect(shouldUseNarrowMasterDetail(700, 1440)).toBe(true);
+    expect(shouldUseNarrowMasterDetail(819, 1440)).toBe(true);
+    // Maximized panel (~1120px) switches cleanly to side-by-side SplitPane
+    expect(shouldUseNarrowMasterDetail(820, 1440)).toBe(false);
+    expect(shouldUseNarrowMasterDetail(1120, 1440)).toBe(false);
+
+    // 1920px desktop: threshold scales to 960px (half-screen cap)
+    expect(resolveSplitPaneThresholdPx(1920)).toBe(960);
+    expect(shouldUseNarrowMasterDetail(780, 1920)).toBe(true);
+    expect(shouldUseNarrowMasterDetail(959, 1920)).toBe(true);
+    expect(shouldUseNarrowMasterDetail(960, 1920)).toBe(false);
+
+    // Unmeasured/zero width stays narrow-first
+    expect(shouldUseNarrowMasterDetail(0, 1440)).toBe(true);
+  });
 });

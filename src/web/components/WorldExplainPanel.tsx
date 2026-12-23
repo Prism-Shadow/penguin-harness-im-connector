@@ -47,11 +47,11 @@ import {
   type ActivityViewFilter,
   type CollapsedActivityItem,
 } from "./explain-pipeline-helpers";
+import { useContainerNarrow } from "../hooks/use-container-narrow";
 
 type PipelineSourceChoice = { kind: "activity"; id: string } | { kind: "dryrun" } | null;
 
 const DEFAULT_PANE_WIDTH_PX = 310;
-const NARROW_BREAKPOINT_PX = 680;
 
 export interface WorldExplainPanelProps {
   overview: WorldOverviewResponse;
@@ -59,23 +59,6 @@ export interface WorldExplainPanelProps {
   selectedScopeKey?: string | null;
   onOpenFilterDrawer?: (filterName: string) => void;
   onOpenExtensionDrawer?: (extensionName: string) => void;
-}
-
-function useContainerNarrow(ref: React.RefObject<HTMLDivElement | null>): boolean {
-  const [isNarrow, setIsNarrow] = useState(false);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const sync = (w: number) => setIsNarrow(w > 0 && w < NARROW_BREAKPOINT_PX);
-    sync(el.getBoundingClientRect().width);
-    const ro = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width;
-      if (typeof w === "number") sync(w);
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [ref]);
-  return isNarrow;
 }
 
 export function toStepLineItems(
