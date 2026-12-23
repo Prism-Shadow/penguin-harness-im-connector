@@ -365,3 +365,134 @@ export function readExtensionSourceText(worldState: WorldState, ext: WorldExtens
   }
   return rev.sourceCode;
 }
+
+function extractApprovedWriteFilePath(payload: Record<string, unknown>): string | null {
+  if (typeof payload.relPath === "string" && payload.relPath.trim()) {
+    return payload.relPath.trim();
+  }
+  if (typeof payload.note === "string") {
+    const match = /(?:^|\|\s*)write_file:([^\s|]+)/.exec(payload.note);
+    if (match?.[1]) return match[1].trim();
+  }
+  return null;
+}
+
+export interface ExtensionWriteApprovalExecutors {
+  saveSource: (input: {
+    name: string;
+    sourceCode: string;
+    scopeKey?: string;
+    title?: string;
+    description?: string;
+    mode?: "standard" | "restricted";
+    enabled?: boolean;
+    note?: string;
+    source?: "ai";
+  }) => Promise<{ extension: WorldExtensionRecord; revision: { revision: number } }>;
+  writePackageFile?: (
+    name: string,
+    relPath: string,
+    content: string,
+  ) => Promise<{ extension: WorldExtensionRecord; file: { relPath: string } }>;
+  saveDirectoryPackage?: (input: {
+    name: string;
+    entrySource: string;
+    manifest?: Record<string, unknown>;
+    skillMd?: string;
+    files?: Record<string, string>;
+    scopeKey?: string;
+    title?: string;
+    description?: string;
+    mode?: "standard" | "restricted";
+    enabled?: boolean;
+    note?: string;
+    source?: "ai";
+  }) => Promise<{ extension: WorldExtensionRecord; revision: { revision: number } }>;
+  setScopePolicy?: (
+    name: string,
+    policy: { mode: "only"; scopes: string[] },
+  ) => WorldExtensionRecord;
+}
+
+/** Executes an approved `extension_write` local approval request (Level 1 source, Level 2 file, or Level 2 package). */
+export async function applyExtensionWriteApproval(
+  approval: { id: string; payload: Record<string, unknown> },
+  executors: ExtensionWriteApprovalExecutors | ExtensionWriteApprovalExecutors["saveSource"],
+): Promise<{ applied: boolean; kind: "extension_write"; summary: string }> {
+  const ops: ExtensionWriteApprovalExecutors =
+    typeof executors === "function" ? { saveSource: executors } : executors;
+  const p = approval.payload;
+  const name = typeof p.name === "string" ? p.name.trim() : "";
+  const sourceCode = typeof p.sourceCode === "string" ? p.sourceCode : "";
+  if (!name || !sourceCode.trim()) {
+    return { applied: false, kind: "extension_write", summary: "审批载荷缺少有效的扩展名称或源码内容，未写入扩展。" };
+  }
+  const note = typeof p.note === "string" && p.note.trim() ? p.note.trim() : `approval:${approval.id}`;
+  const mode = p.mode === "restricted" || p.mode === "standard" ? p.mode : undefined;
+  const relPath = p.writeKind === "write_file" || !p.writeKind ? extractApprovedWriteFilePath(p) : null;
+  try {
+    if (relPath && ops.writePackageFile) {
+      const updated = await ops.writePackageFile(name, relPath, sourceCode);
+      return {
+        applied: true,
+        kind: "extension_write",
+        summary: `已批准并更新目录扩展「${updated.extension.title}」的文件 ${updated.file.relPath}。`,
+      };
+    }
+    if (p.writeKind === "save_package" && ops.saveDirectoryPackage) {
+      const files =
+        p.files && typeof p.files === "object" && !Array.isArray(p.files)
+          ? (p.files as Record<string, string>)
+          : undefined;
+      const manifest =
+        p.manifest && typeof p.manifest === "object" && !Array.isArray(p.manifest)
+          ? (p.manifest as Record<string, unknown>)
+          : undefined;
+      const saved = await ops.saveDirectoryPackage({
+        name,
+        entrySource: sourceCode,
+        ...(manifest ? { manifest } : {}),
+        ...(typeof p.skillMd === "string" ? { skillMd: p.skillMd } : {}),
+        ...(files ? { files } : {}),
+        ...(typeof p.scopeKey === "string" ? { scopeKey: p.scopeKey } : {}),
+        ...(typeof p.title === "string" ? { title: p.title } : {}),
+        ...(typeof p.description === "string" ? { description: p.description } : {}),
+        ...(mode ? { mode } : {}),
+        ...(typeof p.enabled === "boolean" ? { enabled: p.enabled } : {}),
+        note,
+        source: "ai",
+      });
+      if (Array.isArray(p.initialScopes) && ops.setScopePolicy) {
+        const scopes = p.initialScopes.filter((s): s is string => typeof s === "string" && s.trim().length > 0);
+        ops.setScopePolicy(saved.extension.name, { mode: "only", scopes });
+      }
+      return {
+        applied: true,
+        kind: "extension_write",
+        summary: `已批准并热加载目录扩展包「${saved.extension.title}」（${saved.extension.name} rev #${saved.revision.revision}）。`,
+      };
+    }
+    const saved = await ops.saveSource({
+      name,
+      sourceCode,
+      ...(typeof p.scopeKey === "string" ? { scopeKey: p.scopeKey } : {}),
+      ...(typeof p.title === "string" ? { title: p.title } : {}),
+      ...(typeof p.description === "string" ? { description: p.description } : {}),
+      ...(mode ? { mode } : {}),
+      ...(typeof p.enabled === "boolean" ? { enabled: p.enabled } : {}),
+      note,
+      source: "ai",
+    });
+    return {
+      applied: true,
+      kind: "extension_write",
+      summary: `已批准并热加载扩展「${saved.extension.title}」（${saved.extension.name} rev #${saved.revision.revision}）。`,
+    };
+  } catch (err) {
+    return {
+      applied: false,
+      kind: "extension_write",
+      summary: `扩展写入失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}

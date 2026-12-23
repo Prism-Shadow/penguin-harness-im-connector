@@ -42,6 +42,18 @@ export interface ExtensionPipelinePort {
 export interface WorldRequestExtensionWriteApprovalInput {
   name: string;
   sourceCode: string;
+  /** Write operation subtype for Level 2 directory packages. */
+  writeKind?: "save_source" | "write_file" | "save_package";
+  /** Target file path inside a directory package (`writeKind === "write_file"`). */
+  relPath?: string;
+  /** Additional package files (`writeKind === "save_package"`). */
+  files?: Record<string, string>;
+  /** Optional `manifest.json` object (`writeKind === "save_package"`). */
+  manifest?: Record<string, unknown>;
+  /** Optional `SKILL.md` body (`writeKind === "save_package"`). */
+  skillMd?: string;
+  /** Optional initial scope whitelist (e.g. community bundle soft-landing). */
+  initialScopes?: string[];
   scopeKey?: string;
   title?: string;
   description?: string;
@@ -559,20 +571,45 @@ export function buildExtWriteApprovalInput(
   requestedBy: string;
   payload: Record<string, unknown>;
 } {
-  const safeTitle = input.title?.trim() || input.name.trim();
+  const safeName = input.name.trim();
+  const safeTitle = input.title?.trim() || safeName;
   const modeLabel = input.mode === "restricted" ? "受限模式（禁止外网）" : "标准模式";
   const scopeLabel = input.scopeKey?.trim() || "*";
+  const writeKind = input.writeKind ?? "save_source";
+  const relPath = input.relPath?.trim();
+  const fileCount =
+    writeKind === "save_package"
+      ? 1 + Object.keys(input.files ?? {}).length + (input.manifest ? 1 : 0) + (input.skillMd !== undefined ? 1 : 0)
+      : 1;
+  const summary =
+    writeKind === "write_file" && relPath
+      ? `请求修改目录扩展「${safeName}」内的文件 ${relPath} 并按需热加载（范围 ${scopeLabel}，${modeLabel}）。`
+      : writeKind === "save_package"
+        ? `请求将目录扩展包「${safeName}/」（${fileCount} 个文件）写入本地受控目录并热加载（范围 ${scopeLabel}，${modeLabel}）。`
+        : `请求将扩展「${safeName}」源码写入本地受控目录并热加载（范围 ${scopeLabel}，${modeLabel}）。`;
+  const impact =
+    writeKind === "write_file" && relPath
+      ? `批准后将校验并更新目录扩展「${safeName}/${relPath}」，若为代码或 manifest 将立即热加载；拒绝则不会写入任何文件。`
+      : writeKind === "save_package"
+        ? `批准后将执行校验、写入目录扩展包「${safeName}/」并在常驻扩展 Worker 中热加载；拒绝则不会写入任何代码。`
+        : `批准后将执行语法校验、保存 ${safeName}.mjs 并在常驻扩展 Worker 中热加载；拒绝则不会写入任何代码。`;
   return {
     kind: "extension_write",
     title: `写入扩展插件代码：${safeTitle}`,
-    summary: `请求将扩展「${input.name.trim()}」源码写入本地受控目录并热加载（范围 ${scopeLabel}，${modeLabel}）。`,
-    impact: `批准后将执行语法校验、保存 ${input.name.trim()}.mjs 并在常驻扩展 Worker 中热加载；拒绝则不会写入任何代码。`,
+    summary,
+    impact,
     ...(scopeLabel !== "*" ? { sourceScopeKey: scopeLabel } : {}),
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     requestedBy: input.requestedBy?.trim() || "agent",
     payload: {
-      name: input.name.trim(),
+      name: safeName,
       sourceCode: input.sourceCode,
+      ...(writeKind !== "save_source" ? { writeKind } : {}),
+      ...(relPath ? { relPath } : {}),
+      ...(input.files ? { files: input.files } : {}),
+      ...(input.manifest ? { manifest: input.manifest } : {}),
+      ...(input.skillMd !== undefined ? { skillMd: input.skillMd } : {}),
+      ...(input.initialScopes !== undefined ? { initialScopes: input.initialScopes } : {}),
       scopeKey: scopeLabel,
       ...(input.title ? { title: input.title } : {}),
       ...(input.description ? { description: input.description } : {}),

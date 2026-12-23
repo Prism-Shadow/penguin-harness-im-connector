@@ -380,56 +380,7 @@ export async function handleExtensionCircuitBreakerFailure(args: {
   });
 }
 
-/** Executes an approved `extension_write` local approval request safely via `saveSource`. */
-export async function applyExtensionWriteApproval(
-  approval: { id: string; payload: Record<string, unknown> },
-  saveSource: (input: {
-    name: string;
-    sourceCode: string;
-    scopeKey?: string;
-    title?: string;
-    description?: string;
-    mode?: "standard" | "restricted";
-    enabled?: boolean;
-    note?: string;
-    source?: "ai";
-  }) => Promise<{ extension: WorldExtensionRecord; revision: { revision: number } }>,
-): Promise<{ applied: boolean; kind: "extension_write"; summary: string }> {
-  const name = typeof approval.payload.name === "string" ? approval.payload.name.trim() : "";
-  const sourceCode = typeof approval.payload.sourceCode === "string" ? approval.payload.sourceCode : "";
-  if (!name || !sourceCode.trim()) {
-    return { applied: false, kind: "extension_write", summary: "审批载荷缺少有效的扩展名称或源码内容，未写入扩展。" };
-  }
-  try {
-    const saved = await saveSource({
-      name,
-      sourceCode,
-      ...(typeof approval.payload.scopeKey === "string" ? { scopeKey: approval.payload.scopeKey } : {}),
-      ...(typeof approval.payload.title === "string" ? { title: approval.payload.title } : {}),
-      ...(typeof approval.payload.description === "string" ? { description: approval.payload.description } : {}),
-      ...(approval.payload.mode === "restricted" || approval.payload.mode === "standard"
-        ? { mode: approval.payload.mode }
-        : {}),
-      ...(typeof approval.payload.enabled === "boolean" ? { enabled: approval.payload.enabled } : {}),
-      note:
-        typeof approval.payload.note === "string" && approval.payload.note.trim()
-          ? approval.payload.note.trim()
-          : `approval:${approval.id}`,
-      source: "ai",
-    });
-    return {
-      applied: true,
-      kind: "extension_write",
-      summary: `已批准并热加载扩展「${saved.extension.title}」（${saved.extension.name} rev #${saved.revision.revision}）。`,
-    };
-  } catch (err) {
-    return {
-      applied: false,
-      kind: "extension_write",
-      summary: `扩展写入失败：${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-}
+
 
 /** Commits a loaded extension + revision snapshot to SQLite and syncs runtime registries. */
 export async function commitLoadedExtensionRecord(args: {

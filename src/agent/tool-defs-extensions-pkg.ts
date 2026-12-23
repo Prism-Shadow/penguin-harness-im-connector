@@ -559,7 +559,9 @@ export async function* handleSavePackageAction(
       : `package | dryRunError=${dryRun.error ?? "failed"}`;
     const { approval } = deps.controller.requestExtensionWriteApproval(
       stripUndefined({
-        name: parsed.safeName, sourceCode: parsed.entrySource, scopeKey, title, description, mode, enabled,
+        name: parsed.safeName, sourceCode: parsed.entrySource, writeKind: "save_package" as const,
+        files: parsed.files, manifest: parsed.manifest, skillMd: parsed.skillMd,
+        scopeKey, title, description, mode, enabled,
         note: [note ?? "ai_save_package", dryRunTag].filter(Boolean).join(" | "),
         requestedBy: resolveRequestedBy(ctx), sessionId: ctx.sessionId,
       }),
@@ -617,7 +619,7 @@ export async function* handleWriteFileAction(
       return yield* failFatal(execCtx, "approval_unavailable", "当前运行时未启用扩展写入审批通道。", { action: "write_file", name: ext.name, relPath: norm });
     }
     const { approval } = deps.controller.requestExtensionWriteApproval({
-      name: ext.name, sourceCode: content, scopeKey: ext.scopeKey,
+      name: ext.name, sourceCode: content, writeKind: "write_file", relPath: norm, scopeKey: ext.scopeKey,
       title: `修改扩展文件：${ext.title} (${norm})`, description: ext.description,
       mode: ext.mode, enabled: ext.enabled,
       note: [asNonEmptyString(args["note"]), `write_file:${norm}`].filter(Boolean).join(" | "),
@@ -854,9 +856,23 @@ export async function* handleImportBundleAction(
       `warns=${warnCount}`,
       initialScopes?.length ? `scopes=${initialScopes.join(",")}` : "scopes=soft_landing_empty",
     ].join(" | ");
+    const extraFiles: Record<string, string> = {};
+    for (const [rel, body] of Object.entries(bundle.files)) {
+      if (rel !== entryRel && rel !== "manifest.json" && rel !== "SKILL.md") extraFiles[rel] = body;
+    }
     const { approval } = deps.controller.requestExtensionWriteApproval(
       stripUndefined({
-        name: bundle.name, sourceCode: entrySource, scopeKey: initialScopes?.[0] ?? "*",
+        name: bundle.name, sourceCode: entrySource,
+        ...(bundle.packageKind === "directory"
+          ? {
+              writeKind: "save_package" as const,
+              files: extraFiles,
+              manifest: bundle.manifest as unknown as Record<string, unknown>,
+              skillMd: bundle.files["SKILL.md"],
+            }
+          : {}),
+        initialScopes: initialScopes ?? [],
+        scopeKey: initialScopes?.[0] ?? "*",
         title: `导入扩展分享包：${inspection.title}`, description: inspection.description,
         mode: "restricted" as const, enabled: true, note,
         requestedBy: resolveRequestedBy(ctx), sessionId: ctx.sessionId,

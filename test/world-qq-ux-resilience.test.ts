@@ -1,0 +1,530 @@
+/**
+ * Round 38 Real-World IM/QQ Resilience & UX Regression Suite:
+ * - C41: QQ `40054005` disallowed-URL auto-defang retry & `feed-catcher` `@mention` passthrough
+ * - C42: L3 capability queries, pre-tool opening text flush, reactionless immediate ack,
+ *        and short passive-reply window expiry guard
+ * - C43: Level 2 directory package `write_file` / `save_package` `extension_write` approval execution
+ *        (including backward compatibility for legacy `note: "write_file:<relPath>"` records)
+ */
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  getPlatformPassiveReplyWindowMs,
+  platformSupportsLiveEdit,
+  platformSupportsTurnReactions,
+} from "../src/capabilities/index.js";
+import { WorldExtensionManager } from "../src/engine/extension-manager.js";
+import { buildExtWriteApprovalInput } from "../src/engine/extension-pipeline.js";
+import type { NormalizedFrame } from "../src/engine/runtime-bridge.js";
+import { createTurnFeedbackGuard } from "../src/engine/turn-ack.js";
+import { executeSerializedSessionTurn } from "../src/engine/turn-dispatcher.js";
+import type { TurnDispatcherPort } from "../src/engine/turn-progress.js";
+import { MessagingHistoryRepo, openWorldDb, WorldStateRepo } from "../src/storage/index.js";
+import { defangQQUrlsForSend, QQWorldTransport } from "../src/transports/qq/qq-transport.js";
+import type { WorldBindingRecord, WorldDeliveryRecord, WorldOutboxReceipt } from "../src/shared/vocabulary.js";
+
+const cleanups: Array<() => Promise<void> | void> = [];
+
+afterEach(async () => {
+  while (cleanups.length > 0) {
+    const fn = cleanups.pop()!;
+    await fn();
+  }
+});
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  cleanups.push(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+describe("Round 38 C41: QQ 40054005 URL defang & feed-catcher @mention yield", () => {
+  it("defangQQUrlsForSend neutralizes protocol URLs and bare domains while preserving text", () => {
+    const raw = "参考仓库 https://github.com/Leonxlnx/taste-skill 以及 docs.example.org/guide，数字 3.14 保持不变";
+    const defanged = defangQQUrlsForSend(raw);
+    expect(defanged).toContain("github[.]com/Leonxlnx/taste-skill");
+    expect(defanged).toContain("docs[.]example[.]org/guide");
+    expect(defanged).toContain("3.14");
+    expect(defanged).not.toContain("https://");
+  });
+
+  it("QQWorldTransport retries msg_type:0 with defanged URLs on error 40054005", async () => {
+    const receivedBodies: Array<Record<string, unknown>> = [];
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const body = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>) : {};
+        if (req.url === "/app/getAppAccessToken") {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ access_token: "tok_test_123", expires_in: 7200 }));
+          return;
+        }
+        if (req.url?.includes("/messages")) {
+          receivedBodies.push(body);
+          if (receivedBodies.length === 1) {
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(JSON.stringify({ code: 40054005, message: "不允许发送 URL" }));
+            return;
+          }
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ id: "qq_msg_ok_2" }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    const transport = new QQWorldTransport({
+      botId: "1906706705",
+      credentials: { appId: "1906706705", appSecret: "sec_test" },
+      endpoints: { apiBaseUrl: `http://127.0.0.1:${port}` },
+      callbacks: { onInbound: async () => {} },
+    });
+
+    const result = await transport.sendMessage({
+      scopeKey: "qq/1906706705/group/G1",
+      chatKind: "group",
+      chatId: "G1",
+      mode: "reply",
+      replyToMessageId: "in_msg_1",
+      text: "请看 https://github.com/Leonxlnx/taste-skill 的设计规范",
+      markdown: false,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.remoteMessageId).toBe("qq_msg_ok_2");
+    expect(receivedBodies).toHaveLength(2);
+    expect(receivedBodies[0]?.content).toContain("https://github.com");
+    expect(receivedBodies[1]?.content).toContain("github[.]com/Leonxlnx/taste-skill");
+    expect(receivedBodies[1]?.msg_seq).toBe(2);
+  });
+
+  it("feed-catcher silently archives URL and yields { action: 'next' } on @mention questions", async () => {
+    const extPath = path.resolve(process.cwd(), "examples/extensions/feed-catcher/index.mjs");
+    const extMod = (await import(pathToFileURL(extPath).href)) as {
+      default: { onEvent: (payload: unknown, ctx: unknown) => Promise<unknown> };
+    };
+    const onEvent = extMod.default.onEvent;
+
+    const kvStore = new Map<string, unknown>();
+    const filesStore = new Map<string, string>();
+    const fakeCtx = {
+      config: { get: async () => ({ autoCatchUrls: true, maxBodyChars: 2000 }) },
+      kv: {
+        get: async (k: string) => kvStore.get(k) ?? null,
+        set: async (k: string, v: unknown) => {
+          kvStore.set(k, v);
+        },
+      },
+      files: {
+        read: async (rel: string) => filesStore.get(rel) ?? null,
+        write: async (rel: string, data: string) => {
+          filesStore.set(rel, data);
+          return { relPath: rel };
+        },
+        url: (rel: string) => `/api/world/extensions/feed-catcher/files/${rel}`,
+      },
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        text: async () => "<html><head><title>Taste Skill Repo</title></head><body><p>High taste UI guide.</p></body></html>",
+      }),
+      session: {
+        run: async () => ({ ok: true, text: "核心主题：Taste Skill\n关键结论：提升前端美学\n适合谁看：前端开发者" }),
+      },
+      reply: (payload: unknown) => ({ action: "reply", ...(typeof payload === "string" ? { text: payload } : (payload as object)) }),
+      log: () => {},
+    };
+
+    // 1. @mention + question + URL -> archive silently and yield to main AI
+    const mentionRes = (await onEvent(
+      {
+        kind: "message",
+        chatKind: "group",
+        scopeKey: "qq/1906706705/group/G1",
+        mentioned: true,
+        senderLabel: "Helian Nuits",
+        text: "请帮我参考 https://github.com/Leonxlnx/taste-skill 重构群分析插件",
+      },
+      fakeCtx,
+    )) as { action: string };
+    expect(mentionRes.action).toBe("next");
+    expect([...kvStore.keys()].some((k) => k.startsWith("url:"))).toBe(true);
+    expect(filesStore.has("clips/index.jsonl")).toBe(true);
+
+    // 2. Casual non-@mention URL share -> short-circuit with 0-Token reply
+    const casualRes = (await onEvent(
+      {
+        kind: "message",
+        chatKind: "group",
+        scopeKey: "qq/1906706705/group/G1",
+        mentioned: false,
+        senderLabel: "Alice",
+        text: "分享一个项目 https://github.com/vercel/next.js",
+      },
+      fakeCtx,
+    )) as { action: string; text?: string };
+    expect(casualRes.action).toBe("reply");
+    expect(casualRes.text).toContain("Taste Skill");
+  });
+});
+
+describe("Round 38 C42: L3 capability queries, pre-tool opening flush & feedback guards", () => {
+  it("L3 capability helpers accurately classify reaction, live_edit, and short passive-reply windows", () => {
+    expect(platformSupportsTurnReactions("feishu")).toBe(true);
+    expect(platformSupportsTurnReactions("discord")).toBe(true);
+    expect(platformSupportsTurnReactions("telegram")).toBe(true);
+    expect(platformSupportsTurnReactions("github")).toBe(true);
+    expect(platformSupportsTurnReactions("qq")).toBe(false);
+    expect(platformSupportsTurnReactions("wechat")).toBe(false);
+
+    expect(platformSupportsLiveEdit("feishu")).toBe(true);
+    expect(platformSupportsLiveEdit("discord")).toBe(true);
+    expect(platformSupportsLiveEdit("telegram")).toBe(true);
+    expect(platformSupportsLiveEdit("qq")).toBe(false);
+    expect(platformSupportsLiveEdit("wechat")).toBe(false);
+    expect(platformSupportsLiveEdit("github")).toBe(false);
+
+    expect(getPlatformPassiveReplyWindowMs("qq")).toBe(5 * 60_000);
+    expect(getPlatformPassiveReplyWindowMs("feishu")).toBeNull();
+    expect(getPlatformPassiveReplyWindowMs("discord")).toBeNull();
+    expect(getPlatformPassiveReplyWindowMs("telegram")).toBeNull();
+  });
+
+  function buildMinimalTurnHarness(platform: "qq" | "feishu", hasLiveTransport: boolean) {
+    const listeners = new Set<(evt: { event?: unknown; data?: unknown }) => void>();
+    const sentTexts: Array<{ text: string; replyToMessageId?: string }> = [];
+    const binding: WorldBindingRecord = {
+      name: `bind-${platform}`,
+      scopeKey: `${platform}/bot1/group/g1`,
+      platform,
+      botId: "bot1",
+      chatKind: "group",
+      chatLabel: "测试群",
+      sessionId: "sess-r38",
+      enabled: true,
+      observe: false,
+      retainHistory: false,
+      on: "mention",
+      back: "reply",
+      emit: "final",
+      split: false,
+      markdown: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const deliveryRecord: WorldDeliveryRecord = {
+      id: "del_1",
+      bindingName: binding.name,
+      scopeKey: binding.scopeKey,
+      platform: binding.platform,
+      botId: binding.botId,
+      chatLabel: binding.chatLabel,
+      sessionId: binding.sessionId,
+      eventId: "ev_1",
+      accountFingerprint: "fp_1",
+      state: "waiting",
+      stateLabel: "等待中",
+      reason: "init",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    const fakeTransport = hasLiveTransport ? ({ platform, botId: "bot1" } as unknown) : undefined;
+    const port = {
+      worldState: { findBinding: () => binding },
+      messagingHistory: { getPolicy: () => ({ retain: false }) },
+      runner: {
+        statusOf: () => "idle",
+        startTask: async () => ({ sessionId: binding.sessionId, queued: false }),
+        keepLoaded: () => {},
+      },
+      channels: {
+        get: () => ({
+          subscribe: (fn: (evt: { event?: unknown; data?: unknown }) => void) => {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+          },
+        }),
+      },
+      transportSupervisor: {
+        getTransport: () => fakeTransport,
+        sendTyping: async () => {},
+        callAction: async () => ({ ok: true }),
+      },
+      outbox: [] as WorldOutboxReceipt[],
+      deliveries: [deliveryRecord],
+      activeWatchers: new Set(),
+      activeInboundSessions: new Map(),
+      activeTriggerBySession: new Map(),
+      activeTurnsBySession: new Map(),
+      stopCallbackSessionAliases: new Map(),
+      lastObservedUsageBySession: new Map(),
+      sessionDispatchChains: new Map(),
+      dispatchedEventSessions: new Set(),
+      deferredScopes: new Map(),
+      programmaticInboundFilters: new Map(),
+      getPersistedInboundRules: () => [],
+      maxConcurrentWorkers: 4,
+      isOnline: () => true,
+      now: () => Date.now(),
+      log: () => {},
+      getQueuedDispatchCount: () => 0,
+      adjustQueuedDispatchCount: () => {},
+      bumpOutbound: () => {},
+      recordActivity: () => ({}) as never,
+      isTrustedController: () => true,
+      getAccountTurnProgressMode: () => "reaction" as const,
+      isDesktopOutputSyncEnabled: () => false,
+      computeAccountFingerprint: () => "fp_1",
+      createDeliveryRecord: () => deliveryRecord,
+      transitionDelivery: () => {},
+      deliverOutbound: async (args: { text: string; replyToMessageId?: string }) => {
+        sentTexts.push({ text: args.text, ...(args.replyToMessageId ? { replyToMessageId: args.replyToMessageId } : {}) });
+        return {
+          id: `out_${sentTexts.length}`,
+          scopeKey: binding.scopeKey,
+          platform: binding.platform,
+          botId: binding.botId,
+          chatId: "g1",
+          sessionId: binding.sessionId,
+          text: args.text,
+          markdown: false,
+          deliveredAt: new Date().toISOString(),
+          transportDelivered: true,
+        };
+      },
+      evaluateOutboundFilters: async () => ({ action: "send" as const }),
+      buildExternalInboundRecords: async () => [],
+      rememberDispatchedEventSession: () => {},
+      listWorkerRuns: () => [],
+    } as unknown as TurnDispatcherPort;
+
+    const emit = (event: string, data: unknown) => {
+      for (const fn of [...listeners]) fn({ event, data: JSON.stringify(data) });
+    };
+    return { port, binding, deliveryRecord, sentTexts, emit };
+  }
+
+  function buildTestFrame(platform: "qq" | "feishu", eventId: string, text: string): NormalizedFrame {
+    return {
+      platform,
+      botId: "bot1",
+      chatKind: "group",
+      chatId: "g1",
+      chatLabel: "测试群",
+      eventId,
+      replyToMessageId: eventId,
+      senderId: "u1",
+      senderLabel: "Helian",
+      text,
+      mentioned: true,
+      timestampMs: Date.now(),
+      attachments: [],
+      historyAttachments: [],
+      parts: [],
+      rawFrame: {},
+    };
+  }
+
+  it("flushes first pre-tool opening text immediately to IM without blocking final reply or spamming later steps", async () => {
+    const { port, binding, deliveryRecord, sentTexts, emit } = buildMinimalTurnHarness("qq", true);
+    const frame = buildTestFrame("qq", "msg_1", "帮我重构插件");
+
+    const turnPromise = executeSerializedSessionTurn(port, binding, frame, [], deliveryRecord, {
+      platform: "qq",
+      botId: "bot1",
+      frame: {},
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+    emit("server_event", { type: "task_state", state: "running" });
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "收到，我先去读一下仓库和现有模板，稍后发你审批。" } });
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "tool_call", name: "fetch_url" } });
+
+    await new Promise((r) => setTimeout(r, 25));
+    // Opening text must ALREADY be delivered while turn is still running (and no duplicate generic ack!)
+    expect(sentTexts).toHaveLength(1);
+    expect(sentTexts[0]?.text).toContain("收到，我先去读一下仓库");
+
+    // 2nd intermediate text before 2nd tool_call must NOT spam
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "中间步骤文本不应刷屏" } });
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "tool_call", name: "world_extension" } });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sentTexts).toHaveLength(1);
+
+    // Final reply arrives and turn settles
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "已完成重构并提交 4 条审批单，请在电脑端确认。" } });
+    emit("server_event", { type: "task_state", state: "idle" });
+
+    const receipts = await turnPromise;
+    expect(receipts).toHaveLength(2);
+    expect(sentTexts).toHaveLength(2);
+    expect(sentTexts[1]?.text).toContain("已完成重构并提交 4 条审批单");
+  });
+
+  it("sends immediate fallback ack on reactionless platform (QQ) and schedules short passive-reply window guard", async () => {
+    const { port, binding, sentTexts } = buildMinimalTurnHarness("qq", true);
+    let chain = Promise.resolve();
+    const guard = createTurnFeedbackGuard({
+      port,
+      binding,
+      frame: buildTestFrame("qq", "msg_qq_99", "查一下资料"),
+      activeTurn: {
+        scopeKey: binding.scopeKey,
+        sessionId: binding.sessionId,
+        eventId: "msg_qq_99",
+        aborted: false,
+        forceFinish: () => {},
+        startedAtMs: Date.now(),
+        stepCount: 0,
+      },
+      turnProgressMode: "reaction",
+      supportsLiveEdit: false,
+      isSettled: () => false,
+      enqueueFeedbackSend: (task) => {
+        chain = chain.then(task);
+      },
+      timings: { immediateAckDelayMs: 60, passiveWindowSafetyDelayMs: 90 },
+    });
+
+    guard.start();
+    // Tool step fires immediate ack right away (and second tool step must NOT duplicate)
+    guard.onToolStep();
+    guard.onToolStep();
+    await chain;
+    expect(sentTexts).toHaveLength(1);
+    expect(sentTexts[0]?.text).toContain("收到，正在查看资料处理中");
+    expect(sentTexts[0]?.replyToMessageId).toBe("msg_qq_99");
+
+    // Wait for short passive-reply window safety notice
+    await new Promise((r) => setTimeout(r, 120));
+    await chain;
+    guard.stop();
+
+    expect(sentTexts).toHaveLength(2);
+    expect(sentTexts[1]?.text).toContain("即将超过平台 5 分钟被动回复时效");
+    expect(sentTexts[1]?.replyToMessageId).toBe("msg_qq_99");
+  });
+
+  it("does not fire fallback text ack on reaction-capable platform (Feishu)", async () => {
+    const { port, binding, sentTexts } = buildMinimalTurnHarness("feishu", true);
+    let chain = Promise.resolve();
+    const guard = createTurnFeedbackGuard({
+      port,
+      binding,
+      frame: buildTestFrame("feishu", "om_1", "查一下资料"),
+      activeTurn: {
+        scopeKey: binding.scopeKey,
+        sessionId: binding.sessionId,
+        eventId: "om_1",
+        aborted: false,
+        forceFinish: () => {},
+        startedAtMs: Date.now(),
+        stepCount: 0,
+      },
+      turnProgressMode: "reaction",
+      supportsLiveEdit: false,
+      isSettled: () => false,
+      enqueueFeedbackSend: (task) => {
+        chain = chain.then(task);
+      },
+      timings: { immediateAckDelayMs: 50 },
+    });
+
+    guard.start();
+    guard.onToolStep();
+    await new Promise((r) => setTimeout(r, 80));
+    await chain;
+    guard.stop();
+    expect(sentTexts).toHaveLength(0);
+  });
+});
+
+describe("Round 38 C43: Level 2 directory package extension_write approval execution", () => {
+  it("executes write_file (explicit & legacy note-only) and save_package approvals cleanly", async () => {
+    const tmpDir = makeTempDir("world-r38-ext-approval-");
+    const handle = openWorldDb({ dataRoot: tmpDir, skipMigration: true });
+    const worldState = new WorldStateRepo(handle.db);
+    const messagingHistory = new MessagingHistoryRepo(handle.db);
+    const extMgr = new WorldExtensionManager({
+      worldState,
+      messagingHistory,
+      dataRoot: tmpDir,
+    });
+    cleanups.push(() => {
+      extMgr.dispose();
+      handle.close();
+    });
+
+    // 1. Create a Level 2 directory package via save_package approval (with initialScopes soft-landing)
+    const pkgApprovalInput = buildExtWriteApprovalInput({
+      name: "demo-digest",
+      writeKind: "save_package",
+      sourceCode: `export default { onCommand: async () => ({ action: "reply", text: "ok-v1" }) };`,
+      manifest: {
+        name: "demo-digest",
+        title: "演示梳理包",
+        version: "1.0.0",
+        entry: "index.mjs",
+        commands: [{ name: "演示", description: "测试" }],
+      },
+      skillMd: "# Original Skill\n",
+      files: { "templates/view.html": "<h1>Old</h1>" },
+      initialScopes: [],
+      mode: "restricted",
+    });
+    expect(pkgApprovalInput.impact).toContain("目录扩展包");
+    const pkgApproval = worldState.createApproval(pkgApprovalInput);
+    const pkgEffect = await extMgr.executeExtensionWriteApproval(pkgApproval);
+    expect(pkgEffect.applied).toBe(true);
+    expect(pkgEffect.summary).toContain("目录扩展包");
+    const savedExt = extMgr.findExtension("demo-digest");
+    expect(savedExt?.packageKind).toBe("directory");
+    expect(savedExt?.scopePolicy).toEqual({ mode: "only", scopes: [] });
+    expect(extMgr.readPackageFile("demo-digest", "templates/view.html").content).toBe("<h1>Old</h1>");
+
+    // 2. Execute explicit write_file approval for non-JS HTML template (must NOT fail node --check!)
+    const htmlApprovalInput = buildExtWriteApprovalInput({
+      name: "demo-digest",
+      writeKind: "write_file",
+      relPath: "templates/view.html",
+      sourceCode: "<!doctype html><html><body><h1>Taste Redesign</h1></body></html>",
+      note: "write_file:templates/view.html",
+    });
+    expect(htmlApprovalInput.impact).toContain("demo-digest/templates/view.html");
+    const htmlApproval = worldState.createApproval(htmlApprovalInput);
+    const htmlEffect = await extMgr.executeExtensionWriteApproval(htmlApproval);
+    expect(htmlEffect.applied).toBe(true);
+    expect(extMgr.readPackageFile("demo-digest", "templates/view.html").content).toContain("Taste Redesign");
+
+    // 3. Execute legacy pending approval (without writeKind/relPath, only note="write_file:SKILL.md")
+    const legacyApproval = worldState.createApproval({
+      kind: "extension_write",
+      title: "写入扩展插件代码：修改扩展文件：演示梳理包 (SKILL.md)",
+      summary: "legacy",
+      impact: "legacy",
+      requestedBy: "qq",
+      payload: {
+        name: "demo-digest",
+        sourceCode: "# Updated via Legacy Approval\n",
+        note: "write_file:SKILL.md",
+      },
+    });
+    const legacyEffect = await extMgr.executeExtensionWriteApproval(legacyApproval);
+    expect(legacyEffect.applied).toBe(true);
+    expect(legacyEffect.summary).toContain("SKILL.md");
+    expect(extMgr.readPackageFile("demo-digest", "SKILL.md").content).toContain("Updated via Legacy Approval");
+  });
+});

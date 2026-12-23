@@ -25,8 +25,8 @@ import type {
 import { sha256Text } from "./filter-source.js";
 import { WorldCommandRegistry } from "./command-registry.js";
 import {
-  dispatchMatchedExtensionCommand, hydrateActiveExtensions, invokeExtensionWithGuard,
-  matchesExtensionScope, normalizeScopePolicy, readExtensionSourceText,
+  applyExtensionWriteApproval, dispatchMatchedExtensionCommand, hydrateActiveExtensions,
+  invokeExtensionWithGuard, matchesExtensionScope, normalizeScopePolicy, readExtensionSourceText,
 } from "./extension-governance.js";
 import {
   DEFAULT_EXTENSION_CIRCUIT_BREAKER_THRESHOLD, ExtensionCircuitBreaker,
@@ -44,7 +44,7 @@ import {
   type DataFileDownloadInfo,
 } from "./extension-packages.js";
 import {
-  applyExtensionWriteApproval, commitLoadedExtensionRecord, executeDryRunExtension,
+  commitLoadedExtensionRecord, executeDryRunExtension,
   executeReloadExtension, executeRollbackExtension, executeSaveExtensionSource,
   handleExtensionCircuitBreakerFailure, MAX_RUNTIME_LOGS_PER_EXT, resolveSafeExtensionPath,
   runBeforeSendStage, runOrderedEventStage, sortExtensionsByPriority,
@@ -556,7 +556,12 @@ export class WorldExtensionManager {
 
   /** Executes an approved `extension_write` local approval request safely. */
   async executeExtensionWriteApproval(approval: WorldApprovalRecord): Promise<WorldApprovalEffect> {
-    return await applyExtensionWriteApproval(approval, (input) => this.saveExtensionSource(input));
+    return await applyExtensionWriteApproval(approval, {
+      saveSource: (input) => this.saveExtensionSource(input),
+      writePackageFile: (name, relPath, content) => this.writePackageFile(name, relPath, content),
+      saveDirectoryPackage: (input) => this.saveDirectoryPackage(input),
+      setScopePolicy: (name, policy) => this.setExtensionScopePolicy(name, policy),
+    });
   }
 
   private getActiveHookExtensions(hook: WorldExtensionHookName, scopeKey: string): WorldExtensionRecord[] {
