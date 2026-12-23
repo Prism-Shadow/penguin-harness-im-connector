@@ -68,7 +68,7 @@ function RevisionChangelogSummary({
     revB.note?.trim() && revB.note.trim() !== "reload"
       ? revB.note.trim()
       : "未填写变更说明（建议更新扩展时传入 note 变更日志）";
-  const verLabel = revB.version ? `v${revB.version}` : `rev #${revB.revision}`;
+  const verSuffix = revB.version ? ` · v${revB.version}` : "";
 
   return (
     <div
@@ -77,7 +77,8 @@ function RevisionChangelogSummary({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium text-fg">
-          变更日志 · rev #{revB.revision} ({verLabel})
+          变更日志 · rev #{revB.revision}
+          {verSuffix}
         </span>
         <span className="inline-flex items-center gap-3 text-fg-muted">
           <span>
@@ -209,19 +210,21 @@ function ExtensionDiffSection({
 
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-2">
-        <Select
-          label="对比版本 A"
-          size="sm"
-          value={revANum}
-          onChange={(e) => onChangeA(e.target.value)}
-        >
-          {revisions.map((r) => (
-            <option key={`a-${r.revision}`} value={String(r.revision)}>
-              {formatExtensionRevisionOption(r)}
-            </option>
-          ))}
-        </Select>
+      <div className="flex items-end gap-2">
+        <div className="flex-1 min-w-0">
+          <Select
+            label="对比版本 A"
+            size="sm"
+            value={revANum}
+            onChange={(e) => onChangeA(e.target.value)}
+          >
+            {revisions.map((r) => (
+              <option key={`a-${r.revision}`} value={String(r.revision)}>
+                {formatExtensionRevisionOption(r)}
+              </option>
+            ))}
+          </Select>
+        </div>
         <Button
           variant="ghost"
           size="sm"
@@ -230,18 +233,20 @@ function ExtensionDiffSection({
         >
           ⇄ 交换
         </Button>
-        <Select
-          label="对比版本 B"
-          size="sm"
-          value={revBNum}
-          onChange={(e) => onChangeB(e.target.value)}
-        >
-          {revisions.map((r) => (
-            <option key={`b-${r.revision}`} value={String(r.revision)}>
-              {formatExtensionRevisionOption(r)}
-            </option>
-          ))}
-        </Select>
+        <div className="flex-1 min-w-0">
+          <Select
+            label="对比版本 B"
+            size="sm"
+            value={revBNum}
+            onChange={(e) => onChangeB(e.target.value)}
+          >
+            {revisions.map((r) => (
+              <option key={`b-${r.revision}`} value={String(r.revision)}>
+                {formatExtensionRevisionOption(r)}
+              </option>
+            ))}
+          </Select>
+        </div>
       </div>
 
       <RevisionChangelogSummary
