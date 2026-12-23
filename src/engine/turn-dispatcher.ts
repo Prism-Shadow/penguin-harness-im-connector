@@ -674,8 +674,6 @@ export async function executeSerializedSessionTurn(
     binding,
     frame,
     activeTurn,
-    turnProgressMode,
-    supportsLiveEdit,
     isSettled: () => settled,
     enqueueFeedbackSend: (task) => {
       sendChain = sendChain.then(task);
@@ -713,7 +711,6 @@ export async function executeSerializedSessionTurn(
   const cleanupWatcher = () => cleanup("aborted");
 
   const enqueueDelivery = (body: string, isInterimOpening = false) => {
-    feedbackGuard.markUserVisibleReplySent();
     sendChain = sendChain.then(() =>
       deliverInboundReply({
         port,
@@ -741,11 +738,10 @@ export async function executeSerializedSessionTurn(
     delivered,
     supportsLiveEdit,
     isSettled: () => settled,
-    onProgressStep: (toolName, isToolCall) => {
+    onProgressStep: (toolName, _isToolCall) => {
       activeTurn.stepCount += 1;
       activeTurn.lastTool = toolName;
       if (!activeTurn.aborted) {
-        if (isToolCall) feedbackGuard.onToolStep();
         placeholder.updateProgressStep(activeTurn.stepCount, toolName, activeTurn.startedAtMs);
       }
     },

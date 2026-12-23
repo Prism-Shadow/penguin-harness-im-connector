@@ -439,6 +439,11 @@ export function buildTurnDispatcherPort(src: ControllerPortsSource): TurnDispatc
             binding.scopeKey,
             src.extensionManager.getCommandRegistry(),
           ),
+        getImGuidance: () =>
+          src.sessionExtensionHints.getImCollabGuidanceOnce(
+            binding.sessionId,
+            binding.scopeKey,
+          ),
       }),
     rememberDispatchedEventSession: src.rememberDispatchedEventSession,
     listWorkerRuns: src.listWorkerRuns,

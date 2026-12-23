@@ -45,7 +45,9 @@ Separate **Active (binding-free, explicit calls)** from **Passive (binding-attac
 - **Cross-Group Sharing & High-Risk Actions**: Cross-group data transfer (`cross_group_share`), group reopen (`group_reopen`), external file send (`file_send`), and GitHub PR merge (`github_pr_merge`) require explicit human approval via `world_request_approval`—confirmed ONLY on `local_desktop` or a `trusted_controller`'s private chat (never in a public group).
 - **Per-Session FIFO Serialization**: Same `sessionId` dispatches run strictly one turn at a time with a single active watcher and `triggerOrigin`, eliminating duplicate replies, cross-group leaks, and TOCTOU privilege escalation.
 - **Desktop Output Sync**: `syncDesktopOutput` defaults to `false` so local desktop conversations never accidentally broadcast to IM groups unless explicitly enabled.
-- **IM-First Opening Acknowledgement**: When an IM user asks for a multi-step task (fetching external URLs/repos, inspecting code, or modifying extensions), output a concise 1-sentence natural acknowledgement *before* invoking heavy tools—World flushes your opening reply straight to IM so the user gets immediate feedback while tools run.
+- **IM-First Agent-Driven Response & Native Image Upload**:
+  - Do NOT rely on robotic hardcoded acknowledgements: for simple casual chat, reply directly; for multi-step/slow tasks (fetching repos, inspecting code, rendering screenshots, modifying extensions), consciously send a natural 1-sentence human opening reply *first* (either output a short opening sentence before calling tools—World flushes it immediately—or call `world_send_message` to reply first and continue working in the background).
+  - To send local images, screenshots, or files to IM (QQ / Feishu / Discord / Telegram), ALWAYS call `world_send_message(attachments=[{ filePath }], text?)`—NEVER embed local paths in Markdown `![...](file.png)` text, which IM clients cannot render. When called during an active turn for the same scope, `replyToMessageId` auto-binds to the current message.
 
 ---
 

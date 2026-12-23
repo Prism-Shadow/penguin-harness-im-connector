@@ -274,6 +274,12 @@ export interface WorldAgentToolsController extends WorldControllerRound18Methods
     sessionId?: string;
     markdown?: boolean;
     replyToMessageId?: string;
+    attachments?: Array<{
+      kind: "image" | "file" | "voice";
+      filePath: string;
+      fileName?: string;
+      mimeType?: string;
+    }>;
   }): Promise<WorldProactiveSendResult>;
   getScopeHistory?(
     scopeKey: string,

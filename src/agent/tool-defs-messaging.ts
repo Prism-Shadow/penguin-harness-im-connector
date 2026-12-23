@@ -9,6 +9,7 @@
  * Strict DAG rule: MUST NOT import `./index.js`, `./tool-defs-write.js`,
  * `./tool-defs-read.js`, or `./tool-defs-control.js`.
  */
+import path from "node:path";
 import type { BuiltinTool, HostToolContext } from "@prismshadow/penguin-core";
 import type { WorldQuestionOption, WorldSessionTriggerOrigin } from "../shared/vocabulary.js";
 import {
@@ -129,6 +130,51 @@ function validateAskUserArgs(args: Record<string, unknown>): AskParamsValidation
   };
 }
 
+function inferAttachmentKind(filePath: string, rawKind?: string): "image" | "file" | "voice" {
+  if (rawKind === "image" || rawKind === "voice" || rawKind === "file") return rawKind;
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === ".png" || ext === ".jpg" || ext === ".jpeg" || ext === ".gif" || ext === ".webp" || ext === ".bmp") {
+    return "image";
+  }
+  if (ext === ".mp3" || ext === ".ogg" || ext === ".wav" || ext === ".m4a" || ext === ".silk" || ext === ".opus") {
+    return "voice";
+  }
+  return "file";
+}
+
+function parseSendAttachments(
+  rawList: unknown,
+  workspaceDir?: string,
+): Array<{ kind: "image" | "file" | "voice"; filePath: string; fileName?: string; mimeType?: string }> {
+  if (!Array.isArray(rawList)) return [];
+  const out: Array<{ kind: "image" | "file" | "voice"; filePath: string; fileName?: string; mimeType?: string }> = [];
+  for (const item of rawList.slice(0, 4)) {
+    let rawPath = "";
+    let rawKind: string | undefined;
+    let fileName: string | undefined;
+    let mimeType: string | undefined;
+    if (typeof item === "string") {
+      rawPath = item.trim();
+    } else if (item && typeof item === "object") {
+      const rec = item as Record<string, unknown>;
+      rawPath = asNonEmptyString(rec["filePath"]) ?? asNonEmptyString(rec["path"]) ?? "";
+      rawKind = asNonEmptyString(rec["kind"]);
+      fileName = asNonEmptyString(rec["fileName"]) ?? asNonEmptyString(rec["name"]);
+      mimeType = asNonEmptyString(rec["mimeType"]);
+    }
+    if (!rawPath) continue;
+    const resolvedPath =
+      !path.isAbsolute(rawPath) && workspaceDir ? path.resolve(workspaceDir, rawPath) : rawPath;
+    out.push({
+      kind: inferAttachmentKind(resolvedPath, rawKind),
+      filePath: resolvedPath,
+      ...(fileName ? { fileName } : {}),
+      ...(mimeType ? { mimeType } : {}),
+    });
+  }
+  return out;
+}
+
 /** Builds the `world_send_message` Active Push tool. */
 export function buildSendMessageTool(
   deps: WorldAgentToolsDeps,
@@ -141,13 +187,29 @@ export function buildSendMessageTool(
       name: "world_send_message",
       permission: "rw",
       description:
-        "【② 主动发送 / Active Push（与 Binding 解耦）】按用户指令向指定外部群聊/私聊主动发送一条消息或显式原路回复（不要求目标空间先建立 Session 绑定，且不经过被动出站过滤脚本；受账号在线态、调用者信任层级、平台主动消息权限及 sendChecked 防漂移复核保护，与日常自动回复和桌面同步播报相互独立）。\n" +
-        "Active Push (decoupled from Session Binding and bypassing passive outbound hook filters): send an explicit proactive message or targeted reply to any World scope via controller.sendProactiveMessage (gated by account online state, caller trust tier, platform permissions, and sendChecked).",
+        "【② 主动发送 / 原路多媒体回复（与 Binding 解耦）】向指定外部群聊/私聊发送文本、图片或文件附件，也适合在执行多步耗时工具前先发一句自然回应再继续后台工作。发本机图片/文件请传 `attachments: [{ filePath }]`（自动识别图片/语音/文件并解析相对路径），切勿在纯文本里写 `![...](file.png)` Markdown 本地图片语法；对当前触发群聊调用且未传 `replyToMessageId` 时自动原路引用当前消息。\n" +
+        "Send a text message and/or local image/file/voice attachments to any World scope (also ideal for sending a natural interim reply before heavy background tool work). Always use `attachments: [{ filePath }]` to upload real images/files instead of local Markdown image syntax; automatically replies in-place (`replyToMessageId`) when targeting the current inbound turn's scope.",
       parameters: {
         type: "object",
-        required: ["text"],
+        required: [],
         properties: {
-          text: { type: "string", description: "Message text to send / 要发送的文本内容" },
+          text: { type: "string", description: "Message text to send (optional when attachments provided) / 要发送的文本内容（传附件时可省略）" },
+          attachments: {
+            type: "array",
+            description:
+              "Local image/file/voice attachments to upload and send natively (max 4) / 本机图片、文件或语音附件列表（最多 4 个）",
+            items: {
+              type: "object",
+              required: ["filePath"],
+              properties: {
+                filePath: { type: "string", description: "Absolute or workspace-relative path to the local file" },
+                kind: { type: "string", enum: ["image", "file", "voice"], description: "Optional attachment type (auto-inferred from extension)" },
+                fileName: { type: "string", description: "Optional display filename" },
+                mimeType: { type: "string", description: "Optional MIME type" },
+              },
+              additionalProperties: false,
+            },
+          },
           scopeKey: {
             type: "string",
             description: "Target scopeKey (optional; auto-resolves from current session if omitted)",
@@ -160,7 +222,7 @@ export function buildSendMessageTool(
           replyToMessageId: {
             type: "string",
             description:
-              "Optional target eventId/messageId to explicitly reply in-place even when back === 'off' / 可选：指定要原路引用回复的消息 eventId（即使 back=off 也可显式原路回复）",
+              "Optional target eventId/messageId to explicitly reply in-place (auto-filled with current inbound eventId when targeting the active turn's scope) / 可选：指定原路引用回复的消息 eventId",
           },
         },
         additionalProperties: false,
@@ -178,8 +240,11 @@ export function buildSendMessageTool(
         });
       }
 
-      const text = asNonEmptyString(args["text"]);
-      if (!text) return yield* failFatal(execCtx, "invalid_text", "参数 text 必须为非空字符串。");
+      const text = asNonEmptyString(args["text"]) ?? "";
+      const attachments = parseSendAttachments(args["attachments"] ?? args["files"], ctx.workspaceDir);
+      if (!text && attachments.length === 0) {
+        return yield* failFatal(execCtx, "invalid_text", "参数 text 与 attachments 不能同时为空。");
+      }
 
       const resolved = resolveScopeTarget(
         { scopeKey: asNonEmptyString(args["scopeKey"]), chatLabel: asNonEmptyString(args["chatLabel"]) },
@@ -189,7 +254,10 @@ export function buildSendMessageTool(
       if (!resolved.ok) return yield* failUnresolvedScope(execCtx, resolved);
 
       const markdown = typeof args["markdown"] === "boolean" ? args["markdown"] : undefined;
-      const replyToMessageId = asNonEmptyString(args["replyToMessageId"]);
+      const explicitReplyId = asNonEmptyString(args["replyToMessageId"]);
+      const replyToMessageId =
+        explicitReplyId ??
+        (trigger.eventId && trigger.scopeKey === resolved.target.scopeKey ? trigger.eventId : undefined);
       try {
         const result = await controller.sendProactiveMessage({
           scopeKey: resolved.target.scopeKey,
@@ -197,12 +265,14 @@ export function buildSendMessageTool(
           ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
           ...(markdown !== undefined ? { markdown } : {}),
           ...(replyToMessageId ? { replyToMessageId } : {}),
+          ...(attachments.length > 0 ? { attachments } : {}),
         });
         return yield* emitJsonResult(execCtx, {
           ok: result.ok,
           scopeKey: resolved.target.scopeKey,
           chatLabel: resolved.target.chatLabel,
           ...(replyToMessageId ? { replyToMessageId } : {}),
+          ...(attachments.length > 0 ? { attachmentCount: attachments.length } : {}),
           ...(result.code ? { code: result.code } : {}),
           reason: result.reason,
           ...(result.receipt ? { receipt: result.receipt } : {}),

@@ -105,6 +105,7 @@ export async function buildExternalInboundRecords(args: {
   frame: NormalizedFrame;
   isTrustedController: (platform: WorldPlatform, botId: string, senderId?: string) => boolean;
   getExtensionHint?: () => string | null;
+  getImGuidance?: () => string | null;
 }): Promise<AmspRecord[] | null> {
   const { binding, frame, isTrustedController } = args;
   const rawText = frame.text.slice(0, 4_000);
@@ -147,6 +148,7 @@ export async function buildExternalInboundRecords(args: {
   const senderTrustLabel =
     senderTrustTier === "trusted_controller" ? "授权主人/维护者" : "普通群友/外部贡献者";
   const extHint = args.getExtensionHint?.()?.trim();
+  const imGuidance = args.getImGuidance?.()?.trim();
   const envelopeText = extHint ? (text ? `${text}\n${extHint}` : extHint) : text;
 
   const envelope: Record<string, unknown> = {
@@ -166,6 +168,7 @@ export async function buildExternalInboundRecords(args: {
     senderTrustTier,
     senderTrustLabel,
     text: envelopeText,
+    ...(imGuidance ? { imGuidance } : {}),
     ...(frame.quotedMessage ? { quotedMessage: frame.quotedMessage } : {}),
     ...(frame.parts && frame.parts.length > 0 ? { parts: frame.parts } : {}),
     ...(envelopeAttachments.length > 0 ? { attachments: envelopeAttachments.slice(0, 4) } : {}),

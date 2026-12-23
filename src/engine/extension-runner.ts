@@ -284,13 +284,28 @@ function compareCodepoint(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** Tracks per-`(sessionId, scopeKey)` extension command digests so hints inject ONLY on first turn or changes. */
+export const IM_COLLAB_GUIDANCE =
+  "IM协作准则：1) 简单闲聊直接回答；若需多步工具/查资料/写代码/渲染等耗时工作，请先自然回复对方一句简短口语（直接输出开场白或调用 world_send_message）告知正在处理，再继续在后台执行工具；2) 发送本机图片或文件必须调用 world_send_message(attachments=[{filePath}])，勿在纯文本里写 ![...](本地路径) Markdown 图片链接（IM 无法渲染本地图片）。";
+
+/** Tracks per-`(sessionId, scopeKey)` extension command digests & once-per-session IM guidance (zero cache churn). */
 export class SessionExtensionHintTracker {
   private readonly lastDigestByKey = new Map<string, string>();
+  private readonly seenGuidanceKeys = new Set<string>();
   private readonly maxEntries: number;
 
   constructor(maxEntries = MAX_HINT_TRACKER_ENTRIES) {
     this.maxEntries = Math.max(16, Math.floor(maxEntries));
+  }
+
+  getImCollabGuidanceOnce(sessionId: string, scopeKey: string): string | null {
+    const key = `${sessionId}::${scopeKey}`;
+    if (this.seenGuidanceKeys.has(key)) return null;
+    if (this.seenGuidanceKeys.size >= this.maxEntries) {
+      const oldest = this.seenGuidanceKeys.values().next().value;
+      if (oldest !== undefined) this.seenGuidanceKeys.delete(oldest);
+    }
+    this.seenGuidanceKeys.add(key);
+    return IM_COLLAB_GUIDANCE;
   }
 
   getHintIfChanged(sessionId: string, scopeKey: string, registry: WorldCommandRegistry): string | null {
@@ -328,9 +343,13 @@ export class SessionExtensionHintTracker {
     for (const key of [...this.lastDigestByKey.keys()]) {
       if (key.startsWith(prefix)) this.lastDigestByKey.delete(key);
     }
+    for (const key of [...this.seenGuidanceKeys]) {
+      if (key.startsWith(prefix)) this.seenGuidanceKeys.delete(key);
+    }
   }
 
   clear(): void {
     this.lastDigestByKey.clear();
+    this.seenGuidanceKeys.clear();
   }
 }

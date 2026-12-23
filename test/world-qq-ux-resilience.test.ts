@@ -20,6 +20,7 @@ import {
 import { createWorldAgentTools } from "../src/agent/index.js";
 import { WorldExtensionManager } from "../src/engine/extension-manager.js";
 import { buildExtWriteApprovalInput } from "../src/engine/extension-pipeline.js";
+import { IM_COLLAB_GUIDANCE, SessionExtensionHintTracker } from "../src/engine/extension-runner.js";
 import type { NormalizedFrame } from "../src/engine/runtime-bridge.js";
 import { createTurnFeedbackGuard } from "../src/engine/turn-ack.js";
 import { executeSerializedSessionTurn } from "../src/engine/turn-dispatcher.js";
@@ -376,7 +377,7 @@ describe("Round 38 C42: L3 capability queries, pre-tool opening flush & feedback
     expect(sentTexts[1]?.text).toContain("已完成重构并提交 4 条审批单");
   });
 
-  it("sends immediate fallback ack on reactionless platform (QQ) and schedules short passive-reply window guard", async () => {
+  it("does NOT send robotic hardcoded immediate acks on QQ, while still guarding the 5-min passive-reply window", async () => {
     const { port, binding, sentTexts } = buildMinimalTurnHarness("qq", true);
     let chain = Promise.resolve();
     const guard = createTurnFeedbackGuard({
@@ -392,35 +393,30 @@ describe("Round 38 C42: L3 capability queries, pre-tool opening flush & feedback
         startedAtMs: Date.now(),
         stepCount: 0,
       },
-      turnProgressMode: "reaction",
-      supportsLiveEdit: false,
       isSettled: () => false,
       enqueueFeedbackSend: (task) => {
         chain = chain.then(task);
       },
-      timings: { immediateAckDelayMs: 60, passiveWindowSafetyDelayMs: 90 },
+      timings: { passiveWindowSafetyDelayMs: 90 },
     });
 
     guard.start();
-    // Tool step fires immediate ack right away (and second tool step must NOT duplicate)
-    guard.onToolStep();
-    guard.onToolStep();
+    // No robotic ack before TTL window approaches
+    await new Promise((r) => setTimeout(r, 40));
     await chain;
-    expect(sentTexts).toHaveLength(1);
-    expect(sentTexts[0]?.text).toContain("收到，正在查看资料处理中");
-    expect(sentTexts[0]?.replyToMessageId).toBe("msg_qq_99");
+    expect(sentTexts).toHaveLength(0);
 
     // Wait for short passive-reply window safety notice
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 90));
     await chain;
     guard.stop();
 
-    expect(sentTexts).toHaveLength(2);
-    expect(sentTexts[1]?.text).toContain("即将超过平台 5 分钟被动回复时效");
-    expect(sentTexts[1]?.replyToMessageId).toBe("msg_qq_99");
+    expect(sentTexts).toHaveLength(1);
+    expect(sentTexts[0]?.text).toContain("即将超过平台 5 分钟被动回复时效");
+    expect(sentTexts[0]?.replyToMessageId).toBe("msg_qq_99");
   });
 
-  it("does not fire fallback text ack on reaction-capable platform (Feishu)", async () => {
+  it("does not fire passive-reply TTL notices on platforms without a short cutoff (Feishu)", async () => {
     const { port, binding, sentTexts } = buildMinimalTurnHarness("feishu", true);
     let chain = Promise.resolve();
     const guard = createTurnFeedbackGuard({
@@ -436,21 +432,110 @@ describe("Round 38 C42: L3 capability queries, pre-tool opening flush & feedback
         startedAtMs: Date.now(),
         stepCount: 0,
       },
-      turnProgressMode: "reaction",
-      supportsLiveEdit: false,
       isSettled: () => false,
       enqueueFeedbackSend: (task) => {
         chain = chain.then(task);
       },
-      timings: { immediateAckDelayMs: 50 },
+      timings: { passiveWindowSafetyDelayMs: 50 },
     });
 
     guard.start();
-    guard.onToolStep();
     await new Promise((r) => setTimeout(r, 80));
     await chain;
     guard.stop();
     expect(sentTexts).toHaveLength(0);
+  });
+
+  it("injects IM_COLLAB_GUIDANCE once per (sessionId, scopeKey) for cache friendliness and exposes attachments + auto replyToMessageId on world_send_message", async () => {
+    // 1. Once-per-session IM guidance (0 bytes on turn 2+)
+    const tracker = new SessionExtensionHintTracker();
+    expect(tracker.getImCollabGuidanceOnce("s1", "qq/1/group/g1")).toBe(IM_COLLAB_GUIDANCE);
+    expect(tracker.getImCollabGuidanceOnce("s1", "qq/1/group/g1")).toBeNull();
+    expect(tracker.getImCollabGuidanceOnce("s1", "qq/1/group/g1")).toBeNull();
+    tracker.clearSession("s1");
+    expect(tracker.getImCollabGuidanceOnce("s1", "qq/1/group/g1")).toBe(IM_COLLAB_GUIDANCE);
+
+    // 2. world_send_message resolves relative attachment path, infers image kind, and auto-binds replyToMessageId for active scope
+    const tmpDir = makeTempDir("world-send-img-");
+    const pngFile = path.join(tmpDir, "digest-2026-12-23.png");
+    fs.writeFileSync(pngFile, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+    const handle = openWorldDb({ dataRoot: tmpDir, skipMigration: true });
+    const worldState = new WorldStateRepo(handle.db);
+    const messagingHistory = new MessagingHistoryRepo(handle.db);
+    cleanups.push(() => handle.close());
+
+    worldState.upsertBinding({
+      name: "qq-g1",
+      scopeKey: "qq/1906706705/group/G1",
+      platform: "qq",
+      botId: "1906706705",
+      chatKind: "group",
+      chatLabel: "测试群",
+      sessionId: "sess-img-1",
+      enabled: true,
+    });
+    worldState.upsertBinding({
+      name: "qq-g2",
+      scopeKey: "qq/1906706705/group/G2",
+      platform: "qq",
+      botId: "1906706705",
+      chatKind: "group",
+      chatLabel: "另一个群",
+      sessionId: "sess-img-2",
+      enabled: true,
+    });
+
+    const sentCalls: Array<Record<string, unknown>> = [];
+    const fakeController = {
+      status: () => ({ online: true, protocolMajor: 1, activeReceivers: [] }),
+      getActiveTriggerOrigin: () => ({
+        tier: "trusted_controller" as const,
+        platform: "qq" as const,
+        botId: "1906706705",
+        scopeKey: "qq/1906706705/group/G1",
+        chatKind: "group" as const,
+        chatLabel: "测试群",
+        senderId: "owner_1",
+        eventId: "qq_in_ev_777",
+        startedAtMs: Date.now(),
+      }),
+      sendProactiveMessage: async (args: Record<string, unknown>) => {
+        sentCalls.push(args);
+        return { ok: true, reason: "ok" };
+      },
+    };
+
+    const tools = createWorldAgentTools(
+      { worldState, messagingHistory, controller: fakeController as never },
+      { sessionId: "sess-img-1", workspaceDir: tmpDir } as never,
+    );
+    const sendTool = tools.find((t) => t.name === "world_send_message")!;
+
+    let out = "";
+    for await (const chunk of sendTool.execute(
+      { attachments: [{ filePath: "digest-2026-12-23.png" }] },
+      { toolCallId: "tc_img", signal: new AbortController().signal } as never,
+    )) {
+      const rec = chunk as { payload?: { output?: string } };
+      if (typeof rec?.payload?.output === "string") out = rec.payload.output;
+    }
+    const res1 = JSON.parse(out) as Record<string, unknown>;
+    expect(res1.ok).toBe(true);
+    expect(res1.attachmentCount).toBe(1);
+    expect(sentCalls[0]?.replyToMessageId).toBe("qq_in_ev_777");
+    expect(sentCalls[0]?.attachments).toEqual([
+      { kind: "image", filePath: pngFile },
+    ]);
+
+    // Sending to a different scope must NOT auto-attach G1's replyToMessageId
+    for await (const _chunk of sendTool.execute(
+      { scopeKey: "qq/1906706705/group/G2", text: "跨群播报" },
+      { toolCallId: "tc_cross", signal: new AbortController().signal } as never,
+    )) {
+      // consume
+    }
+    expect(sentCalls[1]?.replyToMessageId).toBeUndefined();
   });
 });
 
