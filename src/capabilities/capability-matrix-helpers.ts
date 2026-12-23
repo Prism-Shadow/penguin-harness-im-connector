@@ -23,6 +23,17 @@ const SHORT_PASSIVE_REPLY_WINDOW_MS: Readonly<Partial<Record<WorldPlatform, numb
 };
 
 /**
+ * Maximum mid-turn milestone narration flushes allowed per turn on non-`live_edit`
+ * platforms (QQ's passive `msg_id` allows 5 replies total via `msg_seq`, so we cap
+ * interim updates at 3 to always reserve headroom for the final answer & attachments).
+ */
+const INTERIM_REPLY_BUDGET_BY_PLATFORM: Readonly<Partial<Record<WorldPlatform, number>>> = {
+  qq: 3,
+  wechat: 3,
+};
+const DEFAULT_INTERIM_REPLY_BUDGET = 6;
+
+/**
  * Single L3 source of truth for whether a platform supports native interactive
  * buttons / card action callbacks (derived from the platform's L3 manifest).
  */
@@ -71,6 +82,15 @@ export function platformSupportsLiveEdit(platform: WorldPlatform): boolean {
 export function getPlatformPassiveReplyWindowMs(platform: WorldPlatform): number | null {
   const ttl = SHORT_PASSIVE_REPLY_WINDOW_MS[platform];
   return typeof ttl === "number" && ttl > 0 ? ttl : null;
+}
+
+/**
+ * Single L3 source of truth for how many Agent-authored mid-turn milestone updates
+ * may be flushed as separate IM messages during a single turn (reserving platform
+ * reply-sequence headroom on strict-quota platforms like QQ).
+ */
+export function getPlatformInterimReplyBudget(platform: WorldPlatform): number {
+  return INTERIM_REPLY_BUDGET_BY_PLATFORM[platform] ?? DEFAULT_INTERIM_REPLY_BUDGET;
 }
 
 const CAPABILITY_STATUS_LABELS: Readonly<Record<WorldScopeCapabilityItem["status"], string>> = {

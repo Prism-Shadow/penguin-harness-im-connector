@@ -122,11 +122,17 @@ export interface TurnDispatcherPort {
   ) => Promise<AmspRecord[] | null>;
   rememberDispatchedEventSession: (key: string) => void;
   listWorkerRuns: (filter?: { scopeKey?: string; status?: string }) => WorldWorkerRunRecord[];
+  /** Notified after context compaction so per-session IM hints cleanly re-inject on the next turn. */
+  onSessionCompacted?: (sessionId: string) => void;
+  /** Optional override for mid-turn milestone narration cooldown (ms; default 15_000). */
+  interimNarrationCooldownMs?: number;
 }
 
 export interface LiveEditPlaceholderController {
   sendInitial: () => Promise<void>;
   updateProgressStep: (stepCount: number, toolName: string, startedAtMs: number) => void;
+  /** Updates the `live_edit` card with an Agent-authored natural milestone narration sentence. */
+  updateProgressNarrative?: (narrativeText: string) => void;
   tryCompleteInPlace: (args: {
     singleText: string;
     fresh: WorldBindingRecord;
@@ -446,6 +452,15 @@ export function createLiveEditPlaceholderController(
       lastProgressEditAtMs = now;
       const elapsedSec = Math.max(0, Math.round((now - startedAtMs) / 1000));
       void editBestEffort(`⏳ 正在处理中…（第 ${stepCount} 步 · ${toolName} · 已耗时 ${elapsedSec}s）`, false);
+    },
+
+    updateProgressNarrative: (narrativeText) => {
+      if (!placeholderMsgId || placeholderFinalized) return;
+      const compact = narrativeText.replace(/\s+/g, " ").trim();
+      if (!compact) return;
+      lastProgressEditAtMs = port.now();
+      const preview = compact.length > 260 ? `${compact.slice(0, 259)}…` : compact;
+      void editBestEffort(`⏳ ${preview}`, false);
     },
 
     tryCompleteInPlace: async (completeArgs) => {

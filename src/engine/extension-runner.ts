@@ -285,7 +285,7 @@ function compareCodepoint(a: string, b: string): number {
 }
 
 export const IM_COLLAB_GUIDANCE =
-  "IM协作准则：1) 简单闲聊直接回答；若需多步工具/查资料/写代码/渲染等耗时工作，请先自然回复对方一句简短口语（直接输出开场白或调用 world_send_message）告知正在处理，再继续在后台执行工具；2) 发送本机图片或文件必须调用 world_send_message(attachments=[{filePath}])，勿在纯文本里写 ![...](本地路径) Markdown 图片链接（IM 无法渲染本地图片）。";
+  "IM协作准则：1) 简单闲聊直接回答；若需多步工具/查资料/改代码/渲染等耗时任务，切勿闷声连续调工具失联——请像真人协作者一样在「开工前」以及「完成关键阶段、切换方案、或连续执行工具超过约20-30秒」时，主动用一句简短自然的口语播报当前进度（直接输出一句话再调工具，或调用 world_send_message 同步给群里；系统会自动做防刷屏节流与平台配额保护）；2) 发送本机图片或文件必须调用 world_send_message(attachments=[{filePath}])，勿在纯文本里写 ![...](本地路径) Markdown 图片链接（IM 无法渲染本地图片）。";
 
 /** Tracks per-`(sessionId, scopeKey)` extension command digests & once-per-session IM guidance (zero cache churn). */
 export class SessionExtensionHintTracker {

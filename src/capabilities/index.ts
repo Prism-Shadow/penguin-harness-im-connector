@@ -48,4 +48,5 @@ export {
   platformSupportsTurnReactions,
   platformSupportsLiveEdit,
   getPlatformPassiveReplyWindowMs,
+  getPlatformInterimReplyBudget,
 } from "./capability-matrix-helpers.js";

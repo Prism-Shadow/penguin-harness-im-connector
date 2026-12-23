@@ -26,6 +26,7 @@ import {
   type DeferredScopeMessageItem,
 } from "./hook-filters.js";
 import {
+  getPlatformInterimReplyBudget,
   platformSupportsLiveEdit,
   platformSupportsTurnReactions,
 } from "../capabilities/index.js";
@@ -451,6 +452,8 @@ export async function dispatchToSession(
   );
 }
 
+const DEFAULT_INTERIM_NARRATION_COOLDOWN_MS = 15_000;
+
 function subscribeTurnChannelEvents(args: {
   port: TurnDispatcherPort;
   binding: WorldBindingRecord;
@@ -461,6 +464,7 @@ function subscribeTurnChannelEvents(args: {
   supportsLiveEdit: boolean;
   isSettled: () => boolean;
   onProgressStep: (toolName: string, isToolCall: boolean) => void;
+  onProgressNarrative: (body: string) => void;
   onFlushOpeningReply: (body: string) => void;
   onEnqueueDelivery: (body: string) => void;
   onIdle: () => void;
@@ -475,6 +479,7 @@ function subscribeTurnChannelEvents(args: {
     supportsLiveEdit,
     isSettled,
     onProgressStep,
+    onProgressNarrative,
     onFlushOpeningReply,
     onEnqueueDelivery,
     onIdle,
@@ -482,22 +487,38 @@ function subscribeTurnChannelEvents(args: {
   let inCompaction = false;
   let sawRunning = false;
   let heldReply: string | null = null;
-  let openingFlushed = false;
+  let interimFlushedCount = 0;
+  let lastInterimFlushedAtMs = 0;
+  let lastInterimText = "";
+  const maxInterimFlushes = getPlatformInterimReplyBudget(binding.platform);
+  const interimCooldownMs = Math.max(
+    0,
+    port.interimNarrationCooldownMs ?? DEFAULT_INTERIM_NARRATION_COOLDOWN_MS,
+  );
 
-  const flushOpeningBeforeTool = () => {
-    if (
-      openingFlushed ||
-      supportsLiveEdit ||
-      heldReply === null ||
-      activeTurn.aborted ||
-      isNoReplyText(heldReply)
-    ) {
+  const flushMilestoneBeforeTool = () => {
+    if (heldReply === null || activeTurn.aborted || isNoReplyText(heldReply)) return;
+    const candidate = heldReply;
+    if (supportsLiveEdit) {
+      heldReply = null;
+      if (candidate !== lastInterimText) {
+        lastInterimText = candidate;
+        onProgressNarrative(candidate);
+      }
       return;
     }
-    const opening = heldReply;
+    if (interimFlushedCount >= maxInterimFlushes) return;
+    const nowMs = port.now();
+    if (interimFlushedCount > 0 && nowMs - lastInterimFlushedAtMs < interimCooldownMs) return;
+    if (candidate === lastInterimText) {
+      heldReply = null;
+      return;
+    }
     heldReply = null;
-    openingFlushed = true;
-    onFlushOpeningReply(opening);
+    interimFlushedCount += 1;
+    lastInterimFlushedAtMs = nowMs;
+    lastInterimText = candidate;
+    onFlushOpeningReply(candidate);
   };
 
   return port.channels.get(runSessionId).subscribe((evt: WorldChannelEvent) => {
@@ -516,7 +537,7 @@ function subscribeTurnChannelEvents(args: {
       else if (ev.type === "usage") recordObservedUsage(port.lastObservedUsageBySession, port.now, runSessionId, ev);
       if (ev.type === "tool_call" || ev.type === "tool_start" || ev.type === "status") {
         const isToolCall = ev.type !== "status";
-        if (isToolCall) flushOpeningBeforeTool();
+        if (isToolCall) flushMilestoneBeforeTool();
         const toolLabel = asNonEmptyString(ev.tool) ?? asNonEmptyString(ev.toolName) ?? asNonEmptyString(ev.name) ?? asNonEmptyString(ev.status);
         if (toolLabel) onProgressStep(toolLabel, isToolCall);
         return;
@@ -542,10 +563,12 @@ function subscribeTurnChannelEvents(args: {
 
     if (msg.type === "event_msg") {
       if (payload.type === "compaction_begin") inCompaction = true;
-      else if (payload.type === "compaction_end") inCompaction = false;
-      else if (payload.type === "tool_call" || payload.type === "tool_start" || payload.type === "tool_use" || payload.type === "status") {
+      else if (payload.type === "compaction_end") {
+        inCompaction = false;
+        port.onSessionCompacted?.(runSessionId);
+      } else if (payload.type === "tool_call" || payload.type === "tool_start" || payload.type === "tool_use" || payload.type === "status") {
         const isToolCall = payload.type !== "status";
-        if (isToolCall) flushOpeningBeforeTool();
+        if (isToolCall) flushMilestoneBeforeTool();
         const toolLabel = asNonEmptyString(payload.name) ?? asNonEmptyString(payload.tool) ?? asNonEmptyString(payload.toolName) ?? asNonEmptyString(payload.label);
         if (toolLabel) onProgressStep(toolLabel, isToolCall);
       }
@@ -553,7 +576,7 @@ function subscribeTurnChannelEvents(args: {
     }
     if (msg.type !== "model_msg" || inCompaction) return;
     if (payload.type === "tool_call" || payload.type === "tool_use") {
-      flushOpeningBeforeTool();
+      flushMilestoneBeforeTool();
       const toolLabel = asNonEmptyString(payload.name) ?? asNonEmptyString(payload.tool_name) ?? asNonEmptyString(payload.toolName);
       if (toolLabel) onProgressStep(toolLabel, true);
       return;
@@ -743,6 +766,11 @@ export async function executeSerializedSessionTurn(
       activeTurn.lastTool = toolName;
       if (!activeTurn.aborted) {
         placeholder.updateProgressStep(activeTurn.stepCount, toolName, activeTurn.startedAtMs);
+      }
+    },
+    onProgressNarrative: (body) => {
+      if (!activeTurn.aborted) {
+        placeholder.updateProgressNarrative?.(body);
       }
     },
     onFlushOpeningReply: (opening) => enqueueDelivery(opening, true),

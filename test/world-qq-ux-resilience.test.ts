@@ -13,6 +13,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  getPlatformInterimReplyBudget,
   getPlatformPassiveReplyWindowMs,
   platformSupportsLiveEdit,
   platformSupportsTurnReactions,
@@ -204,6 +205,12 @@ describe("Round 38 C42: L3 capability queries, pre-tool opening flush & feedback
     expect(getPlatformPassiveReplyWindowMs("feishu")).toBeNull();
     expect(getPlatformPassiveReplyWindowMs("discord")).toBeNull();
     expect(getPlatformPassiveReplyWindowMs("telegram")).toBeNull();
+
+    expect(getPlatformInterimReplyBudget("qq")).toBe(3);
+    expect(getPlatformInterimReplyBudget("wechat")).toBe(3);
+    expect(getPlatformInterimReplyBudget("feishu")).toBe(6);
+    expect(getPlatformInterimReplyBudget("discord")).toBe(6);
+    expect(getPlatformInterimReplyBudget("telegram")).toBe(6);
   });
 
   function buildMinimalTurnHarness(platform: "qq" | "feishu", hasLiveTransport: boolean) {
@@ -341,8 +348,14 @@ describe("Round 38 C42: L3 capability queries, pre-tool opening flush & feedback
     };
   }
 
-  it("flushes first pre-tool opening text immediately to IM without blocking final reply or spamming later steps", async () => {
+  it("streams Agent-authored milestone progress updates with anti-spam cooldown, L3 QQ budget cap (3), and compaction hint refresh", async () => {
     const { port, binding, deliveryRecord, sentTexts, emit } = buildMinimalTurnHarness("qq", true);
+    let fakeNow = 1_700_000_000_000;
+    const compactedSessions: string[] = [];
+    port.now = () => fakeNow;
+    port.interimNarrationCooldownMs = 15_000;
+    port.onSessionCompacted = (sid) => compactedSessions.push(sid);
+
     const frame = buildTestFrame("qq", "msg_1", "帮我重构插件");
 
     const turnPromise = executeSerializedSessionTurn(port, binding, frame, [], deliveryRecord, {
@@ -353,28 +366,58 @@ describe("Round 38 C42: L3 capability queries, pre-tool opening flush & feedback
 
     await new Promise((r) => setTimeout(r, 10));
     emit("server_event", { type: "task_state", state: "running" });
-    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "收到，我先去读一下仓库和现有模板，稍后发你审批。" } });
+
+    // 1. Opening response flushes immediately before tool_call #1
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "收到，我先去读一下参考仓库和现有模板。" } });
     emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "tool_call", name: "fetch_url" } });
-
-    await new Promise((r) => setTimeout(r, 25));
-    // Opening text must ALREADY be delivered while turn is still running (and no duplicate generic ack!)
+    await new Promise((r) => setTimeout(r, 20));
     expect(sentTexts).toHaveLength(1);
-    expect(sentTexts[0]?.text).toContain("收到，我先去读一下仓库");
+    expect(sentTexts[0]?.text).toContain("收到，我先去读一下参考仓库");
 
-    // 2nd intermediate text before 2nd tool_call must NOT spam
-    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "中间步骤文本不应刷屏" } });
-    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "tool_call", name: "world_extension" } });
+    // 2. Rapid update within 15s cooldown (5s later) must be throttled (no spam)
+    fakeNow += 5_000;
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "5秒内的快速中间文本应节流" } });
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "tool_call", name: "read_file" } });
     await new Promise((r) => setTimeout(r, 20));
     expect(sentTexts).toHaveLength(1);
 
-    // Final reply arrives and turn settles
-    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "已完成重构并提交 4 条审批单，请在电脑端确认。" } });
+    // 3. Genuine milestone #2 after >=15s flushes to IM!
+    fakeNow += 16_000;
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "参考页看完了，正在重写暗色控制台 HTML 模板并渲染截图。" } });
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "tool_call", name: "exec_command" } });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sentTexts).toHaveLength(2);
+    expect(sentTexts[1]?.text).toContain("正在重写暗色控制台 HTML 模板");
+
+    // 4. Genuine milestone #3 after another >=15s flushes (reaches QQ interim budget = 3)
+    fakeNow += 20_000;
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "初版截图边距有点紧，正在微调卡片留白重截一版。" } });
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "tool_call", name: "exec_command" } });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sentTexts).toHaveLength(3);
+    expect(sentTexts[2]?.text).toContain("微调卡片留白重截一版");
+
+    // 5. Milestone #4 on QQ exceeds L3 budget (3) -> held back to reserve msg_seq headroom for final reply
+    fakeNow += 25_000;
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "第4条中间进度应受QQ配额保护不刷屏" } });
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "tool_call", name: "world_extension" } });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sentTexts).toHaveLength(3);
+
+    // 6. Compaction event notifies onSessionCompacted so next turn refreshes imGuidance
+    emit("amsp", { type: "event_msg", payload: { type: "compaction_begin" } });
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "压缩摘要不应外发" } });
+    emit("amsp", { type: "event_msg", payload: { type: "compaction_end" } });
+    expect(compactedSessions).toEqual([binding.sessionId]);
+
+    // 7. Final reply arrives and turn settles cleanly
+    emit("amsp", { type: "model_msg", payload: { role: "assistant", type: "text", text: "全部改完并热加载生效了，最新预览图见上方！" } });
     emit("server_event", { type: "task_state", state: "idle" });
 
     const receipts = await turnPromise;
-    expect(receipts).toHaveLength(2);
-    expect(sentTexts).toHaveLength(2);
-    expect(sentTexts[1]?.text).toContain("已完成重构并提交 4 条审批单");
+    expect(receipts).toHaveLength(4);
+    expect(sentTexts).toHaveLength(4);
+    expect(sentTexts[3]?.text).toContain("全部改完并热加载生效了");
   });
 
   it("does NOT send robotic hardcoded immediate acks on QQ, while still guarding the 5-min passive-reply window", async () => {

@@ -447,6 +447,7 @@ export function buildTurnDispatcherPort(src: ControllerPortsSource): TurnDispatc
       }),
     rememberDispatchedEventSession: src.rememberDispatchedEventSession,
     listWorkerRuns: src.listWorkerRuns,
+    onSessionCompacted: (sessionId) => src.sessionExtensionHints.clearSession(sessionId),
   };
 }
 
