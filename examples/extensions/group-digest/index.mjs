@@ -20,7 +20,6 @@ import {
   VALID_THEMES,
 } from "./lib/stats.mjs";
 
-const NATIVE_BUTTON_PLATFORMS = new Set(["feishu", "discord", "telegram"]);
 const FALLBACK_HTML =
   '<!DOCTYPE html><html lang="zh-CN" data-theme="{{THEME}}"><head><meta charset="utf-8" /><title>{{TITLE}} · {{DATE}}</title></head>' +
   "<body><main><h1>{{TITLE}}</h1><p>{{ONE_LINE_SUMMARY}}</p><section>{{TOP_SPEAKERS_HTML}}</section>" +
@@ -295,11 +294,6 @@ export default {
       (cmd && cmd.event && cmd.event.chatLabel) ||
       (cmd && cmd.chatLabel) ||
       scopeKey;
-    const platform = String(
-      (cmd && cmd.platform) || (cmd && cmd.event && cmd.event.platform) || scopeKey.split("/")[0] || "",
-    )
-      .trim()
-      .toLowerCase();
 
     const result = await executeDigestPipeline({
       scopeKey,
@@ -315,7 +309,7 @@ export default {
     const replyOpts = {
       reason: result.enough ? "digest_generated" : "digest_below_threshold_zero_token",
     };
-    if (result.enough && !wantHtml && NATIVE_BUTTON_PLATFORMS.has(platform)) {
+    if (result.enough && !wantHtml) {
       replyOpts.buttons = [{ id: "render_html", label: "🌐 生成网页看板" }];
     }
     return ctx.reply(result.replyText, replyOpts);

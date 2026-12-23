@@ -440,6 +440,7 @@ export interface WorldExtensionPlatformActionMatrix {
   platform: WorldPlatform;
   onlineAccounts: number;
   nativeButtons: boolean;
+  commandMenuSync?: boolean;
   actions: string[];
 }
 

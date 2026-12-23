@@ -16,6 +16,7 @@ import {
   parseWextCallbackData,
   parseWorldExtensionButtonId,
 } from "../src/engine/extension-button-router.js";
+import { mapReplyButtons } from "../src/engine/extension-pipeline.js";
 import {
   WorldLiveController,
   type WorldChannelEvent,
@@ -150,7 +151,9 @@ async function createButtonHarness(opts: { installGroupDigest?: boolean; nowMs?:
     };
   };
   supervisor.callAction = async (platform, _botId, req) => {
-    if (platform === "telegram" && req.action === "telegram.callback.answer") tgCallbackAcks.push(req.args ?? {});
+    if (platform === "telegram" && (req.action === "interaction.ack" || req.action === "telegram.callback.answer")) {
+      tgCallbackAcks.push(req.args ?? {});
+    }
     return { ok: true };
   };
 
@@ -614,8 +617,24 @@ describe("C14 Live Controller E2E Button Routing & Coexistence", () => {
   }, 20_000);
 });
 
-describe("C14 group-digest Interactive Button E2E (Telegram / Feishu / Discord vs QQ)", () => {
-  it("attaches [🌐 生成网页看板] on Telegram/Feishu/Discord, omits on QQ, and renders HTML board at 0 Token on click", async () => {
+describe("C14 group-digest Interactive Button E2E (Telegram / Feishu / Discord vs QQ / GitHub)", () => {
+  it("strips unsupported native buttons at L4 delivery boundary via L3 capability check with 0 platform hardcoding in group-digest", () => {
+    const sampleButtons = [{ id: "render_html", label: "🌐 生成网页看板" }];
+    for (const p of ["feishu", "discord", "telegram"] as const) {
+      expect(mapReplyButtons("group-digest", sampleButtons, p)).toEqual([
+        [{ label: "🌐 生成网页看板", callbackData: "wext:group-digest:render_html" }],
+      ]);
+    }
+    for (const p of ["qq", "wechat", "github"] as const) {
+      expect(mapReplyButtons("group-digest", sampleButtons, p)).toBeUndefined();
+    }
+
+    const digestSource = fs.readFileSync(path.join(EXAMPLES_EXT_DIR, "group-digest", "index.mjs"), "utf8");
+    expect(digestSource).not.toContain("NATIVE_BUTTON_PLATFORMS");
+    expect(digestSource).not.toMatch(/["'](?:feishu|discord|telegram)["']/);
+  });
+
+  it("attaches [🌐 生成网页看板] on Telegram/Feishu/Discord, omits on QQ/GitHub via L4 stripping, and renders HTML board at 0 Token on click", async () => {
     const nowMs = Date.now();
     const h = await createButtonHarness({ installGroupDigest: true, nowMs });
     const mgr = h.controller.getExtensionManager();
@@ -640,6 +659,7 @@ describe("C14 group-digest Interactive Button E2E (Telegram / Feishu / Discord v
       { platform: "feishu", botId: "fs_bot", chatId: "oc_802", scopeKey: "feishu/fs_bot/group/oc_802" },
       { platform: "discord", botId: "dc_bot", chatId: "ch_803", scopeKey: "discord/dc_bot/group/ch_803" },
       { platform: "qq", botId: "qq_bot", chatId: "grp_804", scopeKey: "qq/qq_bot/group/grp_804" },
+      { platform: "github", botId: "gh_bot", chatId: "acme/world", scopeKey: "github/gh_bot/repo/acme/world/issue/42" },
     ];
 
     for (const s of scopes) {
@@ -711,6 +731,44 @@ describe("C14 group-digest Interactive Button E2E (Telegram / Feishu / Discord v
     });
     expect(h.sentOutbound.at(-1)?.req.buttons).toBeUndefined();
     expect(h.sentOutbound.at(-1)?.req.text).toContain("/群梳理 视图");
+
+    const ghRes = await h.controller.ingestFrame({
+      platform: "github",
+      botId: "gh_bot",
+      scopeKey: scopes[4]!.scopeKey,
+      frame: {
+        commentId: "gh_c_105",
+        chatId: "acme/world",
+        threadId: "42",
+        resourceKind: "issue",
+        senderId: "gh_u1",
+        senderLabel: "Dave",
+        body: "/群梳理",
+        mentioned: true,
+      },
+    });
+    expect(ghRes).toMatchObject({ outcome: "observed", reason: "extension_reply" });
+    expect(h.sentOutbound.at(-1)?.req.buttons).toBeUndefined();
+    expect(h.sentOutbound.at(-1)?.req.text).toContain("/群梳理 视图");
+
+    // dryRun still preserves the raw extension decision buttons even on QQ (L4 strips only on delivery)
+    const dryQq = await mgr.dryRunExtension("group-digest", {
+      scopeKey: scopes[3]!.scopeKey,
+      platform: "qq",
+      text: "/群梳理",
+      mockSessionText: JSON.stringify({
+        oneLineSummary: "QQ dry-run test",
+        topics: [],
+        decisions: [],
+        actionItems: [],
+        highlights: [],
+      }),
+    });
+    expect(dryQq.ok).toBe(true);
+    expect(dryQq.decision.action).toBe("reply");
+    if (dryQq.decision.action === "reply") {
+      expect(dryQq.decision.buttons).toEqual([{ id: "render_html", label: "🌐 生成网页看板" }]);
+    }
 
     const llmCallsBeforeClick = h.dispatchedInputs.length;
     const clickRes = await h.controller.ingestFrame({

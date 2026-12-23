@@ -7,6 +7,35 @@ import type {
   WorldPlatform,
   WorldScopeCapabilityItem,
 } from "../shared/vocabulary.js";
+import { getPlatformManifest } from "./manifests.js";
+
+const RUNTIME_COMMAND_MENU_SYNC_PLATFORMS: ReadonlySet<WorldPlatform> = new Set<WorldPlatform>([
+  "telegram",
+  "discord",
+]);
+
+/**
+ * Single L3 source of truth for whether a platform supports native interactive
+ * buttons / card action callbacks (derived from the platform's L3 manifest).
+ */
+export function platformSupportsInteractiveButtons(platform: WorldPlatform): boolean {
+  return getPlatformManifest(platform).supportedEvents.some(
+    (evt) => evt.type === "interaction.created",
+  );
+}
+
+/**
+ * Single L3 source of truth for whether a platform's Bot API supports runtime
+ * slash-command menu synchronization (e.g. Telegram `setMyCommands`, Discord
+ * `discord.commands.sync`).
+ */
+export function platformSupportsCommandMenuSync(platform: WorldPlatform): boolean {
+  const manifest = getPlatformManifest(platform);
+  if (manifest.platformSpecificActions.some((action) => action.endsWith(".commands.sync"))) {
+    return true;
+  }
+  return RUNTIME_COMMAND_MENU_SYNC_PLATFORMS.has(platform);
+}
 
 const CAPABILITY_STATUS_LABELS: Readonly<Record<WorldScopeCapabilityItem["status"], string>> = {
   allowed: "可用",

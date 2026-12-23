@@ -484,7 +484,7 @@ async function deliverExtensionButtonDecision(
   if (decision.action === "reply") {
     const deliveryBinding = buildButtonDeliveryBinding(parsed, botId, nowMs, primary);
     const attachments = decision.files?.length ? manager.resolveReplyAttachments(extName, decision.files) : undefined;
-    const buttons = mapReplyButtons(extName, decision.buttons);
+    const buttons = mapReplyButtons(extName, decision.buttons, parsed.platform);
     const markdown = decision.markdown ?? deliveryBinding.markdown;
 
     if (decision.updateOrigin === true && parsed.targetMessageId) {

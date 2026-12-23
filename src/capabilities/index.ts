@@ -41,3 +41,8 @@ export {
   buildScopeCapabilityMatrix,
   computeScopeIsolation,
 } from "./capability-matrix.js";
+
+export {
+  platformSupportsInteractiveButtons,
+  platformSupportsCommandMenuSync,
+} from "./capability-matrix-helpers.js";

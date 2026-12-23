@@ -8,7 +8,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { getPlatformManifest } from "../capabilities/index.js";
+import {
+  getPlatformManifest,
+  platformSupportsCommandMenuSync,
+  platformSupportsInteractiveButtons,
+} from "../capabilities/index.js";
 import type {
   WorldExtensionCapabilitiesReport,
   WorldExtensionPackInfo,
@@ -44,8 +48,6 @@ const CAPABILITY_PLATFORMS_ORDER: readonly WorldPlatform[] = [
   "wechat",
   "github",
 ];
-
-const NATIVE_BUTTON_PLATFORMS = new Set<WorldPlatform>(["feishu", "discord", "telegram"]);
 
 export const EXTENSION_COLD_START_RECOMMENDATION =
   "优先先看 curatedPacks，若 3 秒一键 install_pack 或微调配置与按群启停策略（scopePolicy / set_scope_policy）即可满足则勿重造轮子；长尾个性需求再通过 save_package 创建分层包（静态模板统一使用 ctx.template 避免 node:fs），并用 steps + mockSessionText + mockAttachment 完成多步试跑。受限模式运行在 Node --permission 底层硬隔离 Worker 中，跨机分享优先使用隐私剥离的 export_bundle / inspect_import / import_bundle 闭环。";
@@ -471,7 +473,8 @@ export function buildExtensionCapabilitiesReport(
     (platform) => ({
       platform,
       onlineAccounts: onlineByPlatform.get(platform) ?? 0,
-      nativeButtons: NATIVE_BUTTON_PLATFORMS.has(platform),
+      nativeButtons: platformSupportsInteractiveButtons(platform),
+      commandMenuSync: platformSupportsCommandMenuSync(platform),
       actions: inspectPlatformActions
         ? [...inspectPlatformActions(platform)]
         : defaultPlatformActions(platform),

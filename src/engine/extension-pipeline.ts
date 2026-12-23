@@ -4,9 +4,10 @@
  * Bridges `NormalizedFrame` -> `WorldEvent` and orchestrates Pre-Gate and Before-Agent
  * extension decisions cleanly so `lifecycle.ts` stays concise and strictly ≤ 850 lines.
  *
- * Strict DAG: imports ONLY `../shared/vocabulary.js`, `./extension-manager.js`,
- * and `./runtime-bridge.js`.
+ * Strict DAG: imports ONLY `../shared/vocabulary.js`, `../capabilities/index.js`,
+ * `./extension-manager.js`, `./extension-runtime-utils.js`, and `./runtime-bridge.js`.
  */
+import { platformSupportsInteractiveButtons } from "../capabilities/index.js";
 import type {
   WorldActivityEntry,
   WorldBindingRecord,
@@ -54,7 +55,9 @@ export interface WorldRequestExtensionWriteApprovalInput {
 export function mapReplyButtons(
   extName: string | undefined,
   buttons?: readonly WorldExtensionReplyButton[],
+  platform?: WorldPlatform,
 ): WorldOutboundButton[][] | undefined {
+  if (platform && !platformSupportsInteractiveButtons(platform)) return undefined;
   if (!Array.isArray(buttons) || buttons.length === 0) return undefined;
   const row: WorldOutboundButton[] = buttons
     .filter((b) => b && typeof b.id === "string" && typeof b.label === "string" && b.label.trim())
@@ -169,7 +172,7 @@ export async function runNonMessageExtensionEvent(
       dispatch.decision.files?.length && dispatch.extName
         ? manager.resolveReplyAttachments(dispatch.extName, dispatch.decision.files)
         : undefined;
-    const buttons = mapReplyButtons(dispatch.extName, dispatch.decision.buttons);
+    const buttons = mapReplyButtons(dispatch.extName, dispatch.decision.buttons, event.platform);
     const receipt = await host.deliverOutbound({
       binding: deliveryBinding,
       chatId: event.chatId,
@@ -270,7 +273,7 @@ async function deliverPreGateReplyOutcome(
     args.files?.length && args.extName && host.extensionManager
       ? host.extensionManager.resolveReplyAttachments(args.extName, args.files)
       : undefined;
-  const buttons = mapReplyButtons(args.extName, args.buttons);
+  const buttons = mapReplyButtons(args.extName, args.buttons, normalized.platform);
   const receipt = await host.deliverOutbound({
     binding: deliveryBinding,
     chatId: normalized.chatId,
@@ -477,7 +480,7 @@ export async function runExtensionBeforeAgent(
       decision.files?.length && stage.extName
         ? manager.resolveReplyAttachments(stage.extName, decision.files)
         : undefined;
-    const buttons = mapReplyButtons(stage.extName, decision.buttons);
+    const buttons = mapReplyButtons(stage.extName, decision.buttons, activePrimary.platform);
     const receipt = await host.deliverOutbound({
       binding: activePrimary,
       chatId: normalized.chatId,

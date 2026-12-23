@@ -28,6 +28,10 @@ import {
 import { errorBody, isHttpError, type AppEnv } from "@prismshadow/penguin-server/plugin";
 import { MessagingHistoryRepo, WorldStateRepo, openWorldDb } from "../src/storage/index.js";
 import {
+  platformSupportsCommandMenuSync,
+  platformSupportsInteractiveButtons,
+} from "../src/capabilities/index.js";
+import {
   buildExtensionCapabilitiesReport,
   getWorldGuideRecipes,
   installCuratedPack,
@@ -329,16 +333,47 @@ describe("C15 — Bundled Curated Packs & 1-Step Capabilities Introspection", ()
     const feishu = report.platforms.find((p) => p.platform === "feishu")!;
     expect(feishu.onlineAccounts).toBe(1);
     expect(feishu.nativeButtons).toBe(true);
+    expect(feishu.commandMenuSync).toBe(false);
     expect(feishu.actions).toEqual(expect.arrayContaining(["reaction.add", "feishu.card.update"]));
+
+    const discord = report.platforms.find((p) => p.platform === "discord")!;
+    expect(discord.onlineAccounts).toBe(1);
+    expect(discord.nativeButtons).toBe(true);
+    expect(discord.commandMenuSync).toBe(true);
+
+    const telegram = report.platforms.find((p) => p.platform === "telegram")!;
+    expect(telegram.nativeButtons).toBe(true);
+    expect(telegram.commandMenuSync).toBe(true);
 
     const qq = report.platforms.find((p) => p.platform === "qq")!;
     expect(qq.onlineAccounts).toBe(0);
     expect(qq.nativeButtons).toBe(false);
+    expect(qq.commandMenuSync).toBe(false);
     expect(qq.actions).toContain("qq.group.state");
+
+    const wechat = report.platforms.find((p) => p.platform === "wechat")!;
+    expect(wechat.nativeButtons).toBe(false);
+    expect(wechat.commandMenuSync).toBe(false);
 
     const github = report.platforms.find((p) => p.platform === "github")!;
     expect(github.nativeButtons).toBe(false);
+    expect(github.commandMenuSync).toBe(false);
     expect(github.actions).toContain("github.pr.merge");
+
+    // Verify L3 single-source-of-truth helpers directly
+    expect(platformSupportsInteractiveButtons("feishu")).toBe(true);
+    expect(platformSupportsInteractiveButtons("discord")).toBe(true);
+    expect(platformSupportsInteractiveButtons("telegram")).toBe(true);
+    expect(platformSupportsInteractiveButtons("qq")).toBe(false);
+    expect(platformSupportsInteractiveButtons("wechat")).toBe(false);
+    expect(platformSupportsInteractiveButtons("github")).toBe(false);
+
+    expect(platformSupportsCommandMenuSync("telegram")).toBe(true);
+    expect(platformSupportsCommandMenuSync("discord")).toBe(true);
+    expect(platformSupportsCommandMenuSync("feishu")).toBe(false);
+    expect(platformSupportsCommandMenuSync("qq")).toBe(false);
+    expect(platformSupportsCommandMenuSync("wechat")).toBe(false);
+    expect(platformSupportsCommandMenuSync("github")).toBe(false);
 
     expect(report.curatedPacks).toHaveLength(4);
     expect(report.curatedPacks.find((p) => p.id === "point-checkin")?.installed).toBe(true);
