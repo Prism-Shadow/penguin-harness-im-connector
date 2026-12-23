@@ -7,7 +7,7 @@
  * 5. `数据与文件` (`ExtensionKvTab`, `ctx.kv` table + `ctx.files` artifact preview)
  */
 import { useCallback, useEffect, useState } from "react";
-import { Drawer, Tabs } from "@prismshadow/penguin-ui";
+import { Drawer, Tabs, TextAction } from "@prismshadow/penguin-ui";
 import type {
   WorldBindingRecord,
   WorldExtensionDataFileInfo,
@@ -94,6 +94,7 @@ export function ExtensionWorkbenchDrawer({
   onClose,
 }: ExtensionWorkbenchDrawerProps) {
   const [tab, setTab] = useState<ExtensionWorkbenchTab>(initialTab);
+  const [wide, setWide] = useState(false);
   const [dryRunSignal, setDryRunSignal] = useState(0);
   const [revisions, setRevisions] = useState<WorldExtensionRevisionRecord[]>(() =>
     initialRevisions ? [...initialRevisions] : [],
@@ -132,15 +133,20 @@ export function ExtensionWorkbenchDrawer({
   const effectiveBindings = bindings ?? overview?.bindings ?? [];
   const effectiveIsolation = restrictedIsolation ?? overview?.restrictedIsolation ?? null;
 
+  const versionTag = extension.manifest?.version ? ` · v${extension.manifest.version}` : "";
+  const drawerTitle = extension.title
+    ? `${extension.title} (${extension.name}${versionTag})`
+    : `${extension.name}${versionTag}`;
+
   return (
     <Drawer
       open={open}
       side="right"
-      title={extension.title ? `${extension.title} (${extension.name})` : extension.name}
-      widthClass="max-w-2xl"
+      title={drawerTitle}
+      widthClass={wide ? "max-w-5xl" : "max-w-2xl"}
       onClose={onClose}
     >
-      <div className="px-4 pt-2">
+      <div className="flex items-center justify-between gap-2 px-4 pt-2">
         <Tabs<ExtensionWorkbenchTab>
           items={WORKBENCH_TABS}
           active={tab}
@@ -149,6 +155,11 @@ export function ExtensionWorkbenchDrawer({
             setTab(next);
           }}
         />
+        {(tab === "revisions" || tab === "source") && (
+          <TextAction onClick={() => setWide((v) => !v)}>
+            {wide ? "收窄视图" : "展开宽屏"}
+          </TextAction>
+        )}
       </div>
 
       <div className="p-4">
@@ -186,6 +197,8 @@ export function ExtensionWorkbenchDrawer({
             revisions={revisions}
             loading={loadingRevs}
             errorText={revsError}
+            isWide={wide}
+            onToggleWide={() => setWide((v) => !v)}
             onReload={loadRevisions}
             onRestored={onRefresh}
           />

@@ -89,6 +89,7 @@ export const READ_ONLY_EXTENSION_ACTIONS = new Set([
   "capabilities",
   "packs",
   "logs",
+  "revisions",
   "list",
   "templates",
   "read",

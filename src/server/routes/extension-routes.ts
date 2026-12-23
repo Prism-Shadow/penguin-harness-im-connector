@@ -636,9 +636,18 @@ export function registerExtensionRoutes(app: Hono<AppEnv>, deps: WorldRouteDeps)
   app.post("/extensions/:name/reload", async (c) => {
     const name = safeDecodeParam(c.req.param("name") ?? "").trim();
     if (!name) throw badRequest("name 不能为空。");
+    const body = await readOptionalJson(c);
+    const note = optionalString(body, "note", { maxLen: 200 })?.trim() || undefined;
+    const rawBump = optionalString(body, "bumpVersion", { maxLen: 16 })?.trim();
+    const bumpVersion =
+      rawBump === "patch" || rawBump === "minor" || rawBump === "major" ? rawBump : undefined;
     const extMgr = requireExtensionManager(deps);
     try {
-      const extension = await extMgr.reloadExtension(name);
+      const extension = await extMgr.reloadExtension(name, {
+        ...(note ? { note } : {}),
+        ...(bumpVersion ? { bumpVersion } : {}),
+        source: "local",
+      });
       return c.json({ ok: true, extension }, 200);
     } catch (err) {
       rethrowExtensionError(err);

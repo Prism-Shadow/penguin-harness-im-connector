@@ -70,6 +70,9 @@ export interface RecordExtensionRevisionInput {
   extName: string;
   contentSha256: string;
   sourceCode: string;
+  version?: string;
+  files?: Record<string, string>;
+  changedFiles?: string[];
   note?: string;
   source?: WorldExtensionRevisionSource;
   status?: WorldExtensionRevisionStatus;
@@ -204,15 +207,70 @@ function mapExtensionRow(row: Record<string, unknown>): WorldExtensionRecord {
   };
 }
 
+function parseRevisionFilesJson(raw: unknown): Record<string, string> | undefined {
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "string") out[k] = v;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseChangedFilesJson(raw: unknown): string[] | undefined {
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return undefined;
+    const out = parsed.filter((x): x is string => typeof x === "string" && x.trim().length > 0);
+    return out.length > 0 ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function computeChangedFilesBetweenMaps(
+  prevFiles: Record<string, string> | undefined,
+  nextFiles: Record<string, string> | undefined,
+): string[] | undefined {
+  if (!nextFiles) return undefined;
+  const allKeys = new Set<string>([
+    ...Object.keys(prevFiles ?? {}),
+    ...Object.keys(nextFiles),
+  ]);
+  const changed: string[] = [];
+  for (const key of allKeys) {
+    if ((prevFiles?.[key] ?? undefined) !== (nextFiles[key] ?? undefined)) {
+      changed.push(key);
+    }
+  }
+  changed.sort((a, b) => a.localeCompare(b));
+  return changed.length > 0 ? changed : undefined;
+}
+
 function mapRevisionRow(row: Record<string, unknown>): WorldExtensionRevisionRecord {
   const note =
     typeof row.note === "string" && row.note.trim() !== "" ? row.note.trim() : undefined;
+  const version =
+    typeof row.manifest_version === "string" && row.manifest_version.trim() !== ""
+      ? row.manifest_version.trim()
+      : undefined;
+  const files = parseRevisionFilesJson(row.files_json);
+  const changedFiles = parseChangedFilesJson(row.changed_files_json);
   return {
     id: Number(row.id ?? 0),
     extName: String(row.ext_name ?? ""),
     revision: Number(row.revision ?? 1),
+    ...(version ? { version } : {}),
     contentSha256: String(row.content_sha256 ?? ""),
     sourceCode: String(row.source_code ?? ""),
+    ...(files ? { files } : {}),
+    ...(changedFiles ? { changedFiles } : {}),
     ...(note ? { note } : {}),
     source: normalizeRevisionSource(row.source),
     status: normalizeRevisionStatus(row.status),
@@ -425,7 +483,28 @@ export class ExtensionsStore {
     const sha = input.contentSha256.trim();
     const status = normalizeRevisionStatus(input.status ?? "active");
     const active = this.getActiveExtensionRevision(extName);
+    const trimmedNote = input.note?.trim() || undefined;
+    const trimmedVersion = input.version?.trim() || undefined;
     if (active && active.contentSha256 === sha && status === "active") {
+      const nextNote = trimmedNote && trimmedNote !== "reload" ? trimmedNote : active.note;
+      const nextVer = trimmedVersion || active.version;
+      const nextFilesJson = input.files ? JSON.stringify(input.files) : null;
+      const shouldUpdateMeta =
+        (nextNote && nextNote !== active.note) ||
+        (nextVer && nextVer !== active.version) ||
+        (nextFilesJson !== null && !active.files);
+      if (shouldUpdateMeta) {
+        this.db
+          .prepare(
+            `UPDATE world_extension_revisions
+                SET note = COALESCE(?, note),
+                    manifest_version = COALESCE(?, manifest_version),
+                    files_json = COALESCE(files_json, ?)
+              WHERE ext_name = ? AND revision = ?`,
+          )
+          .run(nextNote ?? null, nextVer ?? null, nextFilesJson, extName, active.revision);
+        return this.getExtensionRevision(extName, active.revision) ?? active;
+      }
       return active;
     }
 
@@ -445,18 +524,26 @@ export class ExtensionsStore {
         .run(extName);
     }
 
+    const resolvedChanged =
+      input.changedFiles && input.changedFiles.length > 0
+        ? [...input.changedFiles]
+        : computeChangedFilesBetweenMaps(active?.files, input.files);
+
     this.db
       .prepare(
         `INSERT INTO world_extension_revisions
-           (ext_name, revision, content_sha256, source_code, note, source, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+           (ext_name, revision, manifest_version, content_sha256, source_code, files_json, changed_files_json, note, source, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         extName,
         nextRev,
+        trimmedVersion ?? null,
         sha,
         input.sourceCode,
-        input.note?.trim() || null,
+        input.files ? JSON.stringify(input.files) : null,
+        resolvedChanged && resolvedChanged.length > 0 ? JSON.stringify(resolvedChanged) : null,
+        trimmedNote ?? null,
         normalizeRevisionSource(input.source),
         status,
         now,

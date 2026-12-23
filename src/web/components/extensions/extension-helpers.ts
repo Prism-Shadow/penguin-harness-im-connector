@@ -142,10 +142,11 @@ export function formatExtensionTriggers(ext: WorldExtensionRecord): string {
   return parts.length > 0 ? parts.join(" · ") : "事件监听";
 }
 
-/** Formats revision dropdown option label (`v2 · 当前`). */
+/** Formats revision dropdown option label (`rev #2 · v2.0.0 · 当前`). */
 export function formatExtensionRevisionOption(rev: WorldExtensionRevisionRecord): string {
   const meta = EXT_REVISION_STATUS_META[rev.status] ?? EXT_REVISION_STATUS_META.history;
-  return `v${rev.revision} · ${meta.short}`;
+  const ver = rev.version ? ` · v${rev.version}` : "";
+  return `rev #${rev.revision}${ver} · ${meta.short}`;
 }
 
 /** Formats timestamp (`YYYY-MM-DD HH:mm`) safely for revision and KV views. */
@@ -157,18 +158,104 @@ export function formatExtensionTimestamp(raw?: string): string {
   return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
 }
 
-/** Formats revision row subtitle combining note, source origin, and timestamp. */
+/** Formats revision row subtitle combining changelog note, changed files, source origin, and timestamp. */
 export function formatExtensionRevisionDescription(rev: WorldExtensionRevisionRecord): string {
   const sourceLabels: Record<string, string> = {
     local: "本地保存",
-    ai: "AI 生成",
+    ai: "AI 更新",
     rollback: "回滚恢复",
     template: "模板创建",
   };
   const sourceLabel = sourceLabels[rev.source] ?? rev.source;
-  const note = rev.note?.trim() || "";
+  const rawNote = rev.note?.trim() || "";
+  const note = rawNote === "reload" ? "热重载同步" : rawNote;
+  const changed =
+    rev.changedFiles && rev.changedFiles.length > 0
+      ? `变更 ${rev.changedFiles.length} 文件（${rev.changedFiles.slice(0, 3).join("、")}${rev.changedFiles.length > 3 ? " 等" : ""}）`
+      : "";
   const time = formatExtensionTimestamp(rev.createdAt);
-  return [note, sourceLabel, time].filter(Boolean).join(" · ");
+  return [note, changed, sourceLabel, time].filter(Boolean).join(" · ");
+}
+
+export type ExtensionRevisionFileDiffStatus = "added" | "modified" | "removed" | "unchanged";
+
+export interface ExtensionRevisionFileDiffItem {
+  relPath: string;
+  status: ExtensionRevisionFileDiffStatus;
+  before: string;
+  after: string;
+  addedLines: number;
+  removedLines: number;
+}
+
+/** Detects syntax highlight language for `DiffViewer` from a package file relative path. */
+export function detectExtensionDiffLanguage(relPath: string): string {
+  const lower = relPath.toLowerCase();
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) return "html";
+  if (lower.endsWith(".json")) return "json";
+  if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "markdown";
+  if (lower.endsWith(".css")) return "css";
+  return "javascript";
+}
+
+function estimateLineDelta(before: string, after: string): { addedLines: number; removedLines: number } {
+  if (before === after) return { addedLines: 0, removedLines: 0 };
+  const a = before ? before.split("\n") : [];
+  const b = after ? after.split("\n") : [];
+  const aCounts = new Map<string, number>();
+  for (const line of a) aCounts.set(line, (aCounts.get(line) ?? 0) + 1);
+  let matched = 0;
+  for (const line of b) {
+    const left = aCounts.get(line) ?? 0;
+    if (left > 0) {
+      aCounts.set(line, left - 1);
+      matched += 1;
+    }
+  }
+  return { addedLines: Math.max(0, b.length - matched), removedLines: Math.max(0, a.length - matched) };
+}
+
+/** Computes per-file diffs across two extension revisions (supports multi-file directory packages and single-file fallback). */
+export function computeExtensionRevisionFileDiffs(
+  revA: WorldExtensionRevisionRecord | undefined,
+  revB: WorldExtensionRevisionRecord,
+  isSingleRevision = false,
+): ExtensionRevisionFileDiffItem[] {
+  const mapB: Record<string, string> =
+    revB.files && Object.keys(revB.files).length > 0
+      ? revB.files
+      : { "index.mjs": revB.sourceCode };
+  const mapA: Record<string, string> = isSingleRevision
+    ? {}
+    : revA?.files && Object.keys(revA.files).length > 0
+      ? revA.files
+      : revA
+        ? { "index.mjs": revA.sourceCode }
+        : {};
+
+  const keys = [...new Set([...Object.keys(mapA), ...Object.keys(mapB)])].sort((a, b) =>
+    a.localeCompare(b),
+  );
+  const items = keys.map((relPath) => {
+    const hasA = Object.prototype.hasOwnProperty.call(mapA, relPath);
+    const hasB = Object.prototype.hasOwnProperty.call(mapB, relPath);
+    const before = hasA ? mapA[relPath]! : "";
+    const after = hasB ? mapB[relPath]! : "";
+    const status: ExtensionRevisionFileDiffStatus = !hasA
+      ? "added"
+      : !hasB
+        ? "removed"
+        : before === after
+          ? "unchanged"
+          : "modified";
+    const { addedLines, removedLines } = estimateLineDelta(before, after);
+    return { relPath, status, before, after, addedLines, removedLines };
+  });
+  return items.sort((a, b) => {
+    const aChanged = a.status !== "unchanged" ? 0 : 1;
+    const bChanged = b.status !== "unchanged" ? 0 : 1;
+    return aChanged - bChanged || a.relPath.localeCompare(b.relPath);
+  });
 }
 
 /** Maps a dry-run `WorldExtensionDecision` to a crisp Chinese label and status tone. */

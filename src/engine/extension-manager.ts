@@ -20,7 +20,7 @@ import type {
   WorldExtensionReplyFile, WorldExtensionRevisionRecord, WorldExtensionRevisionSource,
   WorldExtensionRuntimeLogEntry, WorldExtensionRuntimeLogStats, WorldExtensionScopeInfo,
   WorldExtensionScopePolicy, WorldExtensionSessionRunResult, WorldExtensionTemplateInfo,
-  WorldOutboxReceipt, WorldPlatform, WorldRegisteredCommandInfo,
+  WorldExtensionVersionBump, WorldOutboxReceipt, WorldPlatform, WorldRegisteredCommandInfo,
 } from "../shared/vocabulary.js";
 import { sha256Text } from "./filter-source.js";
 import { WorldCommandRegistry } from "./command-registry.js";
@@ -43,6 +43,14 @@ import {
   validateExtPackageName, writeDirectoryPackageFiles, writePackageSourceFile,
   type DataFileDownloadInfo,
 } from "./extension-packages.js";
+import {
+  bumpDirectoryPackageManifestVersion,
+  bumpSemver,
+  bumpSingleFileSourceVersion,
+  collectPackageSnapshotFiles,
+  computePackageSnapshotSha256,
+  writeRevisionSnapshotToDisk,
+} from "./extension-revisions.js";
 import {
   commitLoadedExtensionRecord, executeDryRunExtension,
   executeReloadExtension, executeRollbackExtension, executeSaveExtensionSource,
@@ -94,6 +102,7 @@ interface ExtensionSaveMeta {
   mode?: WorldExtensionMode;
   enabled?: boolean;
   note?: string;
+  bumpVersion?: WorldExtensionVersionBump;
 }
 
 export interface SaveDirectoryPackageInput extends ExtensionSaveMeta {
@@ -269,13 +278,17 @@ export class WorldExtensionManager {
   ): Promise<{ extension: WorldExtensionRecord; revision: WorldExtensionRevisionRecord }> {
     const baseName = input.name.trim().replace(/\.mjs$/i, "");
     const existing = baseName ? this.deps.worldState.findExtension(baseName) : null;
+    const effectiveSource =
+      input.bumpVersion
+        ? bumpSingleFileSourceVersion(input.sourceCode, existing?.manifest.version, input.bumpVersion).sourceCode
+        : input.sourceCode;
     const targetMode: WorldExtensionMode = input.mode ?? existing?.mode ?? "standard";
     const saved = await executeSaveExtensionSource({
       worldState: this.deps.worldState, host: this.getHostForMode(targetMode),
       circuitBreaker: this.circuitBreaker, extensionsDir: this.getExtensionsDir(),
       syncRegistries: () => this.syncRuntimeRegistries(),
       ...(this.deps.recordActivity ? { recordActivity: this.deps.recordActivity } : {}),
-      input,
+      input: { ...input, sourceCode: effectiveSource },
     });
     if (existing && existing.mode !== targetMode) {
       await this.getHostForMode(existing.mode).unloadExtension(saved.extension.name);
@@ -318,7 +331,16 @@ export class WorldExtensionManager {
     return await executeRollbackExtension({
       worldState: this.deps.worldState, host: this.getHostForMode(ext.mode),
       circuitBreaker: this.circuitBreaker, extensionsDir: this.getExtensionsDir(),
-      ext, revisionNumber, syncRegistries: () => this.syncRuntimeRegistries(),
+      ext, revisionNumber,
+      restoreSnapshot: (targetRev, filePath) =>
+        writeRevisionSnapshotToDisk({
+          extensionsDir: this.getExtensionsDir(),
+          filePath,
+          ...(ext.packageKind === "directory" && ext.packageDir ? { packageDir: ext.packageDir } : {}),
+          sourceCode: targetRev.sourceCode,
+          ...(targetRev.files ? { files: targetRev.files } : {}),
+        }),
+      syncRegistries: () => this.syncRuntimeRegistries(),
       ...(this.deps.recordActivity ? { recordActivity: this.deps.recordActivity } : {}),
     });
   }
@@ -327,9 +349,21 @@ export class WorldExtensionManager {
   async saveDirectoryPackage(
     input: SaveDirectoryPackageInput,
   ): Promise<{ extension: WorldExtensionRecord; revision: WorldExtensionRevisionRecord }> {
-    const { safeName, entryPath } = writeDirectoryPackageFiles({
+    const existingPre = this.deps.worldState.findExtension(validateExtPackageName(input.name));
+    const mergedManifest: Record<string, unknown> | undefined = input.bumpVersion
+      ? {
+          ...(input.manifest ?? {}),
+          version: bumpSemver(
+            typeof input.manifest?.version === "string"
+              ? input.manifest.version
+              : existingPre?.manifest.version,
+            input.bumpVersion,
+          ),
+        }
+      : input.manifest;
+    const { safeName, entryPath, packageDir } = writeDirectoryPackageFiles({
       extensionsDir: this.getExtensionsDir(), name: input.name, entrySource: input.entrySource,
-      ...(input.manifest ? { manifest: input.manifest } : {}),
+      ...(mergedManifest ? { manifest: mergedManifest } : {}),
       ...(input.skillMd !== undefined ? { skillMd: input.skillMd } : {}),
       ...(input.files ? { files: input.files } : {}),
     });
@@ -338,10 +372,13 @@ export class WorldExtensionManager {
     const targetHost = this.getHostForMode(targetMode);
     if (existing && targetHost.getWorkerPid() !== null) await targetHost.restartWorker();
     const loaded = await targetHost.loadExtension(safeName, entryPath);
+    const snapshotFiles = collectPackageSnapshotFiles(packageDir);
+    const snapshotSha = computePackageSnapshotSha256(snapshotFiles, input.entrySource);
     const saved = await commitLoadedExtensionRecord({
       worldState: this.deps.worldState, host: targetHost, circuitBreaker: this.circuitBreaker,
       syncRegistries: () => this.syncRuntimeRegistries(), safeName, filePath: entryPath,
-      sourceCode: input.entrySource, manifest: loaded.manifest, packageKind: "directory", existing,
+      sourceCode: input.entrySource, contentSha256: snapshotSha, files: snapshotFiles,
+      manifest: loaded.manifest, packageKind: "directory", existing,
       ...(input.scopeKey !== undefined ? { scopeKey: input.scopeKey } : {}),
       ...(input.title !== undefined ? { title: input.title } : {}),
       ...(input.description !== undefined ? { description: input.description } : {}),
@@ -374,15 +411,60 @@ export class WorldExtensionManager {
     name: string,
     relPath: string,
     content: string,
-  ): Promise<{ extension: WorldExtensionRecord; file: { relPath: string; size: number; updatedAt: string } }> {
+    opts?: { note?: string; source?: WorldExtensionRevisionSource; bumpVersion?: WorldExtensionVersionBump },
+  ): Promise<{
+    extension: WorldExtensionRecord;
+    file: { relPath: string; size: number; updatedAt: string };
+    revision: WorldExtensionRevisionRecord;
+  }> {
     const ext = this.requireExtension(name);
     if (ext.packageKind !== "directory" || !ext.packageDir) {
       throw new WorldControllerError(400, "not_directory_package", `扩展「${ext.name}」为单文件扩展，不支持目录包文件写入。`);
     }
     const written = writePackageSourceFile(this.getExtensionsDir(), ext.packageDir, relPath, content);
-    const needsReload = written.relPath === "manifest.json" || written.relPath.endsWith(".mjs") || written.relPath.endsWith(".js");
-    const updated = needsReload ? await this.reloadExtension(ext.name) : ext;
-    return { extension: updated, file: { relPath: written.relPath, size: written.size, updatedAt: written.updatedAt } };
+    if (opts?.bumpVersion && written.relPath !== "manifest.json") {
+      bumpDirectoryPackageManifestVersion(this.getExtensionsDir(), ext.packageDir, opts.bumpVersion);
+    }
+    const note = opts?.note?.trim() || `更新 ${written.relPath}`;
+    const source = opts?.source ?? "local";
+    const needsReload =
+      written.relPath === "manifest.json" ||
+      written.relPath.endsWith(".mjs") ||
+      written.relPath.endsWith(".js") ||
+      Boolean(opts?.bumpVersion);
+    if (needsReload) {
+      const updated = await this.reloadExtension(ext.name, { note, source });
+      const activeRev =
+        this.deps.worldState.getActiveExtensionRevision(updated.name) ??
+        this.deps.worldState.listExtensionRevisions(updated.name, 1)[0]!;
+      return {
+        extension: updated,
+        file: { relPath: written.relPath, size: written.size, updatedAt: written.updatedAt },
+        revision: activeRev,
+      };
+    }
+    // Non-code assets (`templates/*`, `SKILL.md`) still record a full-package revision snapshot!
+    const snapshotFiles = collectPackageSnapshotFiles(ext.packageDir);
+    const entrySource = readExtensionSourceText(this.deps.worldState, ext);
+    const snapshotSha = computePackageSnapshotSha256(snapshotFiles, entrySource);
+    const revision = this.deps.worldState.recordExtensionRevision({
+      extName: ext.name,
+      contentSha256: snapshotSha,
+      sourceCode: entrySource,
+      ...(ext.manifest.version ? { version: ext.manifest.version } : {}),
+      files: snapshotFiles,
+      note,
+      source,
+      status: "active",
+    });
+    const updated = this.deps.worldState.patchExtension(ext.name, {
+      activeRevision: revision.revision,
+    })!;
+    return {
+      extension: updated,
+      file: { relPath: written.relPath, size: written.size, updatedAt: written.updatedAt },
+      revision,
+    };
   }
 
   getExtensionConfig(name: string, scopeKey?: string): Record<string, unknown> {
@@ -426,12 +508,30 @@ export class WorldExtensionManager {
     return resolveReplyFilesToAttachments(this.resolveDataDirForExtension(extName), files);
   }
 
-  async reloadExtension(name: string): Promise<WorldExtensionRecord> {
-    const { extension, sourceCode, sha256 } = this.readExtensionSource(name);
+  async reloadExtension(
+    name: string,
+    opts?: { note?: string; source?: WorldExtensionRevisionSource; bumpVersion?: WorldExtensionVersionBump },
+  ): Promise<WorldExtensionRecord> {
+    const ext = this.requireExtension(name);
+    if (opts?.bumpVersion && ext.packageKind === "directory" && ext.packageDir) {
+      bumpDirectoryPackageManifestVersion(this.getExtensionsDir(), ext.packageDir, opts.bumpVersion);
+    }
+    const { extension, sourceCode, sha256: entrySha } = this.readExtensionSource(name);
+    const snapshotFiles =
+      extension.packageKind === "directory" && extension.packageDir
+        ? collectPackageSnapshotFiles(extension.packageDir)
+        : undefined;
+    const effectiveSha = snapshotFiles
+      ? computePackageSnapshotSha256(snapshotFiles, sourceCode)
+      : entrySha;
     return await executeReloadExtension({
       worldState: this.deps.worldState, host: this.getHostForMode(extension.mode),
       circuitBreaker: this.circuitBreaker, extensionsDir: this.getExtensionsDir(),
-      extension, sourceCode, sha256, syncRegistries: () => this.syncRuntimeRegistries(),
+      extension, sourceCode, sha256: effectiveSha,
+      ...(snapshotFiles ? { files: snapshotFiles } : {}),
+      ...(opts?.note ? { note: opts.note } : {}),
+      ...(opts?.source ? { source: opts.source } : {}),
+      syncRegistries: () => this.syncRuntimeRegistries(),
     });
   }
 
@@ -558,7 +658,7 @@ export class WorldExtensionManager {
   async executeExtensionWriteApproval(approval: WorldApprovalRecord): Promise<WorldApprovalEffect> {
     return await applyExtensionWriteApproval(approval, {
       saveSource: (input) => this.saveExtensionSource(input),
-      writePackageFile: (name, relPath, content) => this.writePackageFile(name, relPath, content),
+      writePackageFile: (name, relPath, content, opts) => this.writePackageFile(name, relPath, content, opts),
       saveDirectoryPackage: (input) => this.saveDirectoryPackage(input),
       setScopePolicy: (name, policy) => this.setExtensionScopePolicy(name, policy),
     });

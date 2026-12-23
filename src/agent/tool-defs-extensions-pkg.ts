@@ -547,6 +547,8 @@ export async function* handleSavePackageAction(
   const description = typeof args["description"] === "string" ? args["description"] : undefined;
   const enabled = asOptBool(args["enabled"]);
   const note = asNonEmptyString(args["note"]);
+  const rawBump = asNonEmptyString(args["bumpVersion"]);
+  const bumpVersion = rawBump === "patch" || rawBump === "minor" || rawBump === "major" ? rawBump : undefined;
 
   if (isExternalOrigin) {
     const dryRun = await dryRunCandidatePackage(extMgr, {
@@ -577,7 +579,8 @@ export async function* handleSavePackageAction(
   const saved = await extMgr.saveDirectoryPackage(
     stripUndefined({
       name: parsed.safeName, entrySource: parsed.entrySource, manifest: parsed.manifest, skillMd: parsed.skillMd,
-      files: parsed.files, scopeKey, title, description, mode, enabled, note: note ?? "ai_save_package", source: "ai" as const,
+      files: parsed.files, scopeKey, title, description, mode, enabled, note: note ?? "ai_save_package",
+      bumpVersion, source: "ai" as const,
     }),
   );
   const autoInput = buildAutoDryRunInput(saved.extension, args);
@@ -587,6 +590,7 @@ export async function* handleSavePackageAction(
     execCtx,
     stripUndefined({
       ok: true, action: "save_package", extension: saved.extension, revision: saved.revision,
+      version: saved.extension.manifest.version, changedFiles: saved.revision.changedFiles,
       files: extMgr.listPackageFiles(saved.extension.name), dryRun,
       warnings: warnings.length > 0 ? warnings : undefined,
     }),
@@ -635,7 +639,14 @@ export async function* handleWriteFileAction(
     });
   }
 
-  const { extension, file } = await extMgr.writePackageFile(ext.name, relPath, content);
+  const note = asNonEmptyString(args["note"]);
+  const rawBump = asNonEmptyString(args["bumpVersion"]);
+  const bumpVersion = rawBump === "patch" || rawBump === "minor" || rawBump === "major" ? rawBump : undefined;
+  const { extension, file, revision } = await extMgr.writePackageFile(ext.name, relPath, content, {
+    ...(note ? { note } : {}),
+    ...(bumpVersion ? { bumpVersion } : {}),
+    source: "ai",
+  });
   const autoInput =
     file.relPath.endsWith(".mjs") || file.relPath.endsWith(".js") || file.relPath === "manifest.json"
       ? buildAutoDryRunInput(extension, args)
@@ -646,7 +657,8 @@ export async function* handleWriteFileAction(
     execCtx,
     stripUndefined({
       ok: true, action: "write_file", name: extension.name, relPath: file.relPath,
-      sha256: sha256Hex(content), size: file.size, updatedAt: file.updatedAt, extension, dryRun,
+      sha256: revision.contentSha256, size: file.size, updatedAt: file.updatedAt,
+      extension, revision, version: extension.manifest.version, changedFiles: revision.changedFiles, dryRun,
       warnings: warnings.length > 0 ? warnings : undefined,
     }),
   );
@@ -679,67 +691,37 @@ export async function* handleSetScopePolicyAction(
   execCtx: ToolExecutionContext,
 ) {
   const name = asNonEmptyString(args["name"]);
-  if (!name) {
-    return yield* failFatal(execCtx, "missing_extension_name", "操作 set_scope_policy 缺少必填参数 name。", {
-      action: "set_scope_policy",
-    });
-  }
+  if (!name) return yield* failFatal(execCtx, "missing_extension_name", "操作 set_scope_policy 缺少必填参数 name。", { action: "set_scope_policy" });
   const rawPolicy = args["scopePolicy"];
-  let normalizedPolicy: WorldExtensionScopePolicy | null;
-  if (rawPolicy === null) {
-    normalizedPolicy = null;
-  } else {
+  let normalizedPolicy: WorldExtensionScopePolicy | null = null;
+  if (rawPolicy !== null) {
     if (!isPlainRecord(rawPolicy)) {
-      return yield* failFatal(
-        execCtx,
-        "invalid_scope_policy",
-        '操作 set_scope_policy 必须提供 scopePolicy 对象（{ mode: "all" | "only" | "except", scopes: string[] }）或 null。',
-        { action: "set_scope_policy", name },
-      );
+      return yield* failFatal(execCtx, "invalid_scope_policy", '操作 set_scope_policy 必须提供 scopePolicy 对象（{ mode: "all" | "only" | "except", scopes: string[] }）或 null。', { action: "set_scope_policy", name });
     }
     const mode = asNonEmptyString(rawPolicy["mode"]) as WorldExtensionScopePolicyMode | undefined;
     if (!mode || !VALID_SCOPE_POLICY_MODES.has(mode)) {
-      return yield* failFatal(
-        execCtx,
-        "invalid_scope_policy",
-        'scopePolicy.mode 必须为 "all"、"only" 或 "except"。',
-        { action: "set_scope_policy", name },
-      );
+      return yield* failFatal(execCtx, "invalid_scope_policy", 'scopePolicy.mode 必须为 "all"、"only" 或 "except"。', { action: "set_scope_policy", name });
     }
     const rawScopes = rawPolicy["scopes"];
     if (rawScopes !== undefined && !Array.isArray(rawScopes)) {
-      return yield* failFatal(
-        execCtx,
-        "invalid_scope_policy",
-        "scopePolicy.scopes 必须为字符串数组。",
-        { action: "set_scope_policy", name },
-      );
+      return yield* failFatal(execCtx, "invalid_scope_policy", "scopePolicy.scopes 必须为字符串数组。", { action: "set_scope_policy", name });
     }
     const scopes: string[] = [];
     const seen = new Set<string>();
     for (const item of rawScopes ?? []) {
       if (typeof item !== "string") {
-        return yield* failFatal(
-          execCtx,
-          "invalid_scope_policy",
-          "scopePolicy.scopes 中的每一项都必须为字符串。",
-          { action: "set_scope_policy", name },
-        );
+        return yield* failFatal(execCtx, "invalid_scope_policy", "scopePolicy.scopes 中的每一项都必须为字符串。", { action: "set_scope_policy", name });
       }
       const trimmed = item.trim();
-      if (!trimmed || seen.has(trimmed)) continue;
-      seen.add(trimmed);
-      scopes.push(trimmed);
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        scopes.push(trimmed);
+      }
     }
     normalizedPolicy = mode === "all" && scopes.length === 0 ? null : { mode, scopes };
   }
-
   const extension = extMgr.setExtensionScopePolicy(name, normalizedPolicy);
-  return yield* emitJsonResult(execCtx, {
-    ok: true,
-    action: "set_scope_policy",
-    extension,
-  });
+  return yield* emitJsonResult(execCtx, { ok: true, action: "set_scope_policy", extension });
 }
 
 function parseBundleInputArgs(

@@ -393,6 +393,7 @@ export interface ExtensionWriteApprovalExecutors {
     name: string,
     relPath: string,
     content: string,
+    opts?: { note?: string; source?: "ai" | "local" },
   ) => Promise<{ extension: WorldExtensionRecord; file: { relPath: string } }>;
   saveDirectoryPackage?: (input: {
     name: string;
@@ -432,7 +433,7 @@ export async function applyExtensionWriteApproval(
   const relPath = p.writeKind === "write_file" || !p.writeKind ? extractApprovedWriteFilePath(p) : null;
   try {
     if (relPath && ops.writePackageFile) {
-      const updated = await ops.writePackageFile(name, relPath, sourceCode);
+      const updated = await ops.writePackageFile(name, relPath, sourceCode, { note, source: "ai" });
       return {
         applied: true,
         kind: "extension_write",

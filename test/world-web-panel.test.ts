@@ -3940,4 +3940,95 @@ describe("@penguinharness/world web plugin contract & modular components", () =>
     expect(inboxHtml).toContain("可信管理员自动过审批");
     expect(inboxHtml).toContain("待处理中心");
   });
+
+  it("R44: renders multi-file ExtensionRevisionsTab diff switcher, changelog summary, semver tags, and wide toggle", async () => {
+    const {
+      computeExtensionRevisionFileDiffs,
+      detectExtensionDiffLanguage,
+      formatExtensionRevisionDescription,
+      formatExtensionRevisionOption,
+    } = await importWeb<{
+      computeExtensionRevisionFileDiffs: (
+        a: Record<string, unknown> | undefined,
+        b: Record<string, unknown>,
+        isSingle?: boolean,
+      ) => Array<{ relPath: string; status: string; addedLines: number; removedLines: number }>;
+      detectExtensionDiffLanguage: (relPath: string) => string;
+      formatExtensionRevisionDescription: (rev: Record<string, unknown>) => string;
+      formatExtensionRevisionOption: (rev: Record<string, unknown>) => string;
+    }>("../src/web/components/extensions/extension-helpers.ts");
+
+    const { ExtensionRevisionsTab } = await importWeb<{
+      ExtensionRevisionsTab: (props: Record<string, unknown>) => unknown;
+    }>("../src/web/components/extensions/ExtensionRevisionsTab.tsx");
+
+    const rev1 = {
+      id: 1,
+      extName: "group-digest",
+      revision: 1,
+      version: "1.0.0",
+      sourceCode: "// index v1\n",
+      files: {
+        "index.mjs": "// index v1\n",
+        "manifest.json": '{"version":"1.0.0"}\n',
+        "templates/digest.html": "<div>old</div>\n",
+      },
+      contentSha256: "aaaa1111bbbb2222",
+      source: "local",
+      status: "history",
+      createdAt: "2026-12-23T10:00:00Z",
+    };
+    const rev2 = {
+      id: 2,
+      extName: "group-digest",
+      revision: 2,
+      version: "2.0.0",
+      sourceCode: "// index v1\n",
+      files: {
+        "index.mjs": "// index v1\n",
+        "manifest.json": '{"version":"2.0.0"}\n',
+        "templates/digest.html": "<div>new</div>\n<p>sub</p>\n",
+        "templates/print.css": "body { margin: 0; }\n",
+      },
+      changedFiles: ["manifest.json", "templates/digest.html", "templates/print.css"],
+      contentSha256: "cccc3333dddd4444",
+      note: "视觉全面升级为 Editorial 杂志风格",
+      source: "ai",
+      status: "active",
+      createdAt: "2026-12-23T12:00:00Z",
+    };
+
+    const diffs = computeExtensionRevisionFileDiffs(rev1, rev2);
+    expect(diffs.map((d) => [d.relPath, d.status])).toEqual([
+      ["manifest.json", "modified"],
+      ["templates/digest.html", "modified"],
+      ["templates/print.css", "added"],
+      ["index.mjs", "unchanged"],
+    ]);
+    expect(detectExtensionDiffLanguage("templates/digest.html")).toBe("html");
+    expect(detectExtensionDiffLanguage("manifest.json")).toBe("json");
+    expect(detectExtensionDiffLanguage("SKILL.md")).toBe("markdown");
+    expect(formatExtensionRevisionOption(rev2)).toBe("rev #2 · v2.0.0 · 当前");
+    expect(formatExtensionRevisionDescription(rev2)).toContain("视觉全面升级为 Editorial 杂志风格");
+    expect(formatExtensionRevisionDescription(rev2)).toContain("变更 3 文件");
+
+    const html = renderToStaticMarkup(
+      h(ExtensionRevisionsTab as never, {
+        extensionName: "group-digest",
+        revisions: [rev2, rev1],
+        loading: false,
+        errorText: null,
+        isWide: false,
+        onToggleWide: vi.fn(),
+        onReload: vi.fn(async () => undefined),
+        onRestored: vi.fn(async () => undefined),
+      }),
+    );
+    expect(html).toContain('data-testid="extension-revision-file-switcher"');
+    expect(html).toContain("templates/digest.html");
+    expect(html).toContain("视觉全面升级为 Editorial 杂志风格");
+    expect(html).toContain("rev #2 · v2.0.0 · 当前");
+    expect(html).toContain("宽屏对比");
+    expect(html).toContain("快照历史与变更日志");
+  });
 });

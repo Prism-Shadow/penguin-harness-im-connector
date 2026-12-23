@@ -391,6 +391,9 @@ export async function commitLoadedExtensionRecord(args: {
   safeName: string;
   filePath: string;
   sourceCode: string;
+  contentSha256?: string;
+  files?: Record<string, string>;
+  changedFiles?: string[];
   manifest: WorldExtensionRecord["manifest"];
   packageKind: WorldExtensionPackageKind;
   existing: WorldExtensionRecord | null;
@@ -411,8 +414,11 @@ export async function commitLoadedExtensionRecord(args: {
     args.description !== undefined ? args.description : manifest.description || existing?.description || "";
   const revision = args.worldState.recordExtensionRevision({
     extName: safeName,
-    contentSha256: sha256Text(sourceCode),
+    contentSha256: args.contentSha256 ?? sha256Text(sourceCode),
     sourceCode,
+    ...(manifest.version ? { version: manifest.version } : {}),
+    ...(args.files ? { files: args.files } : {}),
+    ...(args.changedFiles ? { changedFiles: args.changedFiles } : {}),
     note: args.note?.trim() || (existing ? "update" : "create"),
     source: args.source ?? "local",
     status: "active",
@@ -523,9 +529,12 @@ export async function executeReloadExtension(args: {
   extension: WorldExtensionRecord;
   sourceCode: string;
   sha256: string;
+  files?: Record<string, string>;
+  note?: string;
+  source?: WorldExtensionRevisionSource;
   syncRegistries: () => void;
 }): Promise<WorldExtensionRecord> {
-  const { worldState, host, circuitBreaker, extensionsDir, extension, sourceCode, sha256, syncRegistries } = args;
+  const { worldState, host, circuitBreaker, extensionsDir, extension, sourceCode, sha256, files, syncRegistries } = args;
   const isDir = extension.packageKind === "directory" && Boolean(extension.packageDir);
   const filePath = isDir ? extension.filePath : resolveSafeExtensionPath(extensionsDir, extension.name).filePath;
   validateExtensionSyntax(extensionsDir, sourceCode, path.basename(filePath));
@@ -533,14 +542,22 @@ export async function executeReloadExtension(args: {
   const loaded = await host.loadExtension(extension.name, filePath);
 
   const activeRev = worldState.getActiveExtensionRevision(extension.name);
+  const customNote = args.note?.trim() || undefined;
+  const needsNewOrUpdatedRev =
+    !activeRev ||
+    activeRev.contentSha256 !== sha256 ||
+    (isDir && files && !activeRev.files) ||
+    Boolean(customNote && customNote !== activeRev.note);
   let revNum = extension.activeRevision;
-  if (!activeRev || activeRev.contentSha256 !== sha256) {
+  if (needsNewOrUpdatedRev) {
     revNum = worldState.recordExtensionRevision({
       extName: extension.name,
       contentSha256: sha256,
       sourceCode,
-      note: "reload",
-      source: "local",
+      ...(loaded.manifest.version ? { version: loaded.manifest.version } : {}),
+      ...(files ? { files } : {}),
+      note: customNote || "reload",
+      source: args.source ?? "local",
       status: "active",
     }).revision;
   }
@@ -570,10 +587,11 @@ export async function executeRollbackExtension(args: {
   extensionsDir: string;
   ext: WorldExtensionRecord;
   revisionNumber: number;
+  restoreSnapshot?: (targetRev: WorldExtensionRevisionRecord, filePath: string) => void;
   syncRegistries: () => void;
   recordActivity?: (input: ActivityRecordInput) => void;
 }): Promise<{ extension: WorldExtensionRecord; revision: WorldExtensionRevisionRecord }> {
-  const { worldState, host, circuitBreaker, extensionsDir, ext, revisionNumber, syncRegistries, recordActivity } = args;
+  const { worldState, host, circuitBreaker, extensionsDir, ext, revisionNumber, restoreSnapshot, syncRegistries, recordActivity } = args;
   const targetRev = worldState.getExtensionRevision(ext.name, revisionNumber);
   if (!targetRev) {
     throw new WorldControllerError(404, "extension_revision_not_found", `未找到扩展「${ext.name}」的历史版本 rev #${revisionNumber}。`);
@@ -583,7 +601,11 @@ export async function executeRollbackExtension(args: {
       ? ext.filePath
       : resolveSafeExtensionPath(extensionsDir, ext.name).filePath;
   validateExtensionSyntax(extensionsDir, targetRev.sourceCode, path.basename(filePath));
-  atomicWriteScriptFile(filePath, targetRev.sourceCode);
+  if (restoreSnapshot) {
+    restoreSnapshot(targetRev, filePath);
+  } else {
+    atomicWriteScriptFile(filePath, targetRev.sourceCode);
+  }
   if (ext.packageKind === "directory") await host.restartWorker();
   const loaded = await host.loadExtension(ext.name, filePath);
 

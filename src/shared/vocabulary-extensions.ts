@@ -274,6 +274,8 @@ export interface WorldExtensionRecord {
   updatedAt: string;
 }
 
+export type WorldExtensionVersionBump = "patch" | "minor" | "major";
+
 export type WorldExtensionRevisionSource = "local" | "ai" | "rollback" | "template";
 
 export type WorldExtensionRevisionStatus = "active" | "history" | "tripped";
@@ -282,8 +284,14 @@ export interface WorldExtensionRevisionRecord {
   id: number;
   extName: string;
   revision: number;
+  /** Semantic `manifest.version` captured at this revision (e.g. `"2.0.0"`). */
+  version?: string;
   contentSha256: string;
   sourceCode: string;
+  /** Full editable package source snapshot for Level 2 directory packages (never includes `data/`). */
+  files?: Record<string, string>;
+  /** Relative paths added, modified, or removed relative to the previous snapshot. */
+  changedFiles?: string[];
   note?: string;
   source: WorldExtensionRevisionSource;
   status: WorldExtensionRevisionStatus;

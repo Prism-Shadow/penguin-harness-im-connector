@@ -299,15 +299,18 @@ const WORLD_GOVERNANCE_AND_AUTOMATION_TABLES_SQL = `
     ON world_extensions(scope_key, enabled);
 
   CREATE TABLE IF NOT EXISTS world_extension_revisions (
-    id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    ext_name       TEXT NOT NULL,
-    revision       INTEGER NOT NULL,
-    content_sha256 TEXT NOT NULL,
-    source_code    TEXT NOT NULL,
-    note           TEXT,
-    source         TEXT NOT NULL DEFAULT 'local',
-    status         TEXT NOT NULL DEFAULT 'active',
-    created_at     TEXT NOT NULL,
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    ext_name         TEXT NOT NULL,
+    revision         INTEGER NOT NULL,
+    manifest_version TEXT,
+    content_sha256   TEXT NOT NULL,
+    source_code      TEXT NOT NULL,
+    files_json       TEXT,
+    changed_files_json TEXT,
+    note             TEXT,
+    source           TEXT NOT NULL DEFAULT 'local',
+    status           TEXT NOT NULL DEFAULT 'active',
+    created_at       TEXT NOT NULL,
     UNIQUE(ext_name, revision)
   );
   CREATE INDEX IF NOT EXISTS idx_world_ext_revisions_name
@@ -398,6 +401,9 @@ const ADDITIVE_COLUMN_UPGRADES: ReadonlyArray<readonly [string, string, string]>
   ["world_inbound_filters", "binding_name", "TEXT"],
   ["world_inbound_filters", "on_error", "TEXT"],
   ["world_extensions", "scope_policy_json", "TEXT"],
+  ["world_extension_revisions", "manifest_version", "TEXT"],
+  ["world_extension_revisions", "files_json", "TEXT"],
+  ["world_extension_revisions", "changed_files_json", "TEXT"],
 ];
 
 /** Safely parses a JSON text column into a plain object, returning `{}` on invalid input. */

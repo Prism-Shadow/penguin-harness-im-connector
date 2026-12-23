@@ -28,6 +28,7 @@ import type {
   WorldExtensionMode,
   WorldExtensionRunInput,
   WorldExtensionRunResult,
+  WorldExtensionVersionBump,
   WorldSessionTriggerOrigin,
 } from "../shared/vocabulary.js";
 import {
@@ -71,6 +72,7 @@ const EXTENSION_ACTIONS = [
   "inspect_import",
   "import_bundle",
   "logs",
+  "revisions",
   "list",
   "templates",
   "scaffold",
@@ -298,6 +300,9 @@ async function* handleSaveOrScaffold(
   const description = typeof args["description"] === "string" ? args["description"] : undefined;
   const enabled = asOptBool(args["enabled"]);
   const note = asNonEmptyString(args["note"]);
+  const rawBump = asNonEmptyString(args["bumpVersion"]);
+  const bumpVersion: WorldExtensionVersionBump | undefined =
+    rawBump === "patch" || rawBump === "minor" || rawBump === "major" ? rawBump : undefined;
 
   if (action === "scaffold") {
     const templateId = asNonEmptyString(args["templateId"]) ?? "point-checkin";
@@ -385,12 +390,16 @@ async function* handleSaveOrScaffold(
       mode,
       enabled,
       note: note ?? "ai_save",
+      bumpVersion,
       source: "ai" as const,
     }),
   );
   const autoInput = buildAutoDryRunInput(saved.extension, args);
   const dryRun = autoInput ? await extMgr.dryRunExtension(saved.extension.name, autoInput) : undefined;
   const warnings = collectNonAsciiCommandWarnings(saved.extension.manifest.commands).map((w) => w.message);
+  const versionHint = !note
+    ? "建议在修改扩展时提供中文 note（变更日志）并按需传入 bumpVersion('patch'|'minor'|'major')，方便用户在「版本对比」中清晰查看演进历史。"
+    : undefined;
   return yield* emitJsonResult(
     execCtx,
     stripUndefined({
@@ -398,8 +407,11 @@ async function* handleSaveOrScaffold(
       action: "save",
       extension: saved.extension,
       revision: saved.revision,
+      version: saved.extension.manifest.version,
+      changedFiles: saved.revision.changedFiles,
       dryRun,
       warnings: warnings.length > 0 ? warnings : undefined,
+      versionHint,
     }),
   );
 }
@@ -448,6 +460,46 @@ async function* handleDeleteAction(
 
   const deleted = await extMgr.deleteExtension(name);
   return yield* emitJsonResult(execCtx, { ok: true, action: "delete", name, deleted });
+}
+
+async function* handleReadRevisionsAction(
+  extMgr: WorldExtensionManager,
+  name: string,
+  args: Record<string, unknown>,
+  execCtx: ToolExecutionContext,
+) {
+  const ext = extMgr.findExtension(name);
+  if (!ext) {
+    return yield* failFatal(execCtx, "extension_not_found", `未找到名为「${name}」的扩展插件。`, {
+      action: "revisions",
+      name,
+    });
+  }
+  const rawLimit = args["limit"];
+  const limit =
+    typeof rawLimit === "number" && Number.isInteger(rawLimit) && rawLimit > 0
+      ? Math.min(50, rawLimit)
+      : 20;
+  const revisions = extMgr.listRevisions(ext.name, limit).map((r) => ({
+    revision: r.revision,
+    ...(r.version ? { version: r.version } : {}),
+    sha256: r.contentSha256.slice(0, 12),
+    ...(r.note ? { note: r.note } : {}),
+    source: r.source,
+    status: r.status,
+    ...(r.changedFiles ? { changedFiles: r.changedFiles } : {}),
+    ...(r.files ? { fileCount: Object.keys(r.files).length } : {}),
+    createdAt: r.createdAt,
+  }));
+  return yield* emitJsonResult(execCtx, {
+    ok: true,
+    action: "revisions",
+    name: ext.name,
+    version: ext.manifest.version,
+    activeRevision: ext.activeRevision,
+    count: revisions.length,
+    revisions,
+  });
 }
 
 async function* executeExtensionReadAction(
@@ -565,6 +617,9 @@ async function* executeExtensionReadAction(
       stats,
     });
   }
+  if (action === "revisions") {
+    return yield* handleReadRevisionsAction(extMgr, name, args, execCtx);
+  }
   const result = await extMgr.dryRunExtension(name, parseDryRunInput(args));
   return yield* emitJsonResult(execCtx, {
     ok: result.ok,
@@ -585,7 +640,7 @@ async function* executeExtensionTool(
     return yield* failFatal(
       execCtx,
       "invalid_action",
-      '参数 action 必须为 "capabilities"、"packs"、"install_pack"、"export_bundle"、"inspect_import"、"import_bundle"、"logs"、"list"、"templates"、"scaffold"、"read"、"save"、"save_package"、"list_files"、"read_file"、"write_file"、"get_config"、"set_config"、"set_scope_policy"、"data_files"、"dry_run"、"run"、"reload"、"rollback"、"toggle"、"mode"、"delete"、"commands" 或 "kv" 之一。',
+      '参数 action 必须为 "capabilities"、"packs"、"install_pack"、"export_bundle"、"inspect_import"、"import_bundle"、"logs"、"revisions"、"list"、"templates"、"scaffold"、"read"、"save"、"save_package"、"list_files"、"read_file"、"write_file"、"get_config"、"set_config"、"set_scope_policy"、"data_files"、"dry_run"、"run"、"reload"、"rollback"、"toggle"、"mode"、"delete"、"commands" 或 "kv" 之一。',
     );
   }
 
@@ -674,16 +729,18 @@ async function* executeExtensionTool(
       return yield* handleDeleteAction(deps, ctx, extMgr, isExternalOrigin, name, execCtx);
     }
     if (action === "reload") {
-      const extension = await extMgr.reloadExtension(name);
-      return yield* emitJsonResult(execCtx, { ok: true, action: "reload", extension });
+      const note = asNonEmptyString(args["note"]);
+      const rawBump = asNonEmptyString(args["bumpVersion"]);
+      const bumpVersion: WorldExtensionVersionBump | undefined =
+        rawBump === "patch" || rawBump === "minor" || rawBump === "major" ? rawBump : undefined;
+      const extension = await extMgr.reloadExtension(name, stripUndefined({ note, bumpVersion, source: "ai" as const }));
+      const activeRev = extMgr.listRevisions(extension.name, 1)[0];
+      return yield* emitJsonResult(execCtx, stripUndefined({ ok: true, action: "reload", extension, version: extension.manifest.version, activeRevision: extension.activeRevision, changedFiles: activeRev?.changedFiles }));
     }
     if (action === "rollback") {
       const rawRev = args["revision"];
       if (typeof rawRev !== "number" || !Number.isInteger(rawRev) || rawRev < 1) {
-        return yield* failFatal(execCtx, "invalid_revision", "操作 rollback 必须提供正整数参数 revision。", {
-          action: "rollback",
-          name,
-        });
+        return yield* failFatal(execCtx, "invalid_revision", "操作 rollback 必须提供正整数参数 revision。", { action: "rollback", name });
       }
       const res = await extMgr.rollbackExtension(name, rawRev);
       return yield* emitJsonResult(execCtx, { ok: true, action: "rollback", ...res });
@@ -691,10 +748,7 @@ async function* executeExtensionTool(
     if (action === "toggle") {
       const enabled = asOptBool(args["enabled"]);
       if (enabled === undefined) {
-        return yield* failFatal(execCtx, "missing_enabled", "操作 toggle 必须提供布尔参数 enabled。", {
-          action: "toggle",
-          name,
-        });
+        return yield* failFatal(execCtx, "missing_enabled", "操作 toggle 必须提供布尔参数 enabled。", { action: "toggle", name });
       }
       const extension = await extMgr.toggleExtension(name, enabled);
       return yield* emitJsonResult(execCtx, { ok: true, action: "toggle", extension });
@@ -718,7 +772,7 @@ const EXTENSION_TOOL_DEFINITION: BuiltinTool["definition"] = {
   permission: "rw",
   description:
     "开发或推荐 IM 扩展插件前，第一步务必先调用 action='capabilities' 一次性获取全部钩子、ctx 原语、在线平台真实动作矩阵与内置精选包清单！" +
-    "管理 World 零依赖 ESM 扩展插件（Level 1 单文件与 Level 2 分层目录包：manifest.json + index.mjs + lib/* + SKILL.md + templates/*）：支持 capabilities、packs、install_pack、export_bundle（隐私剥离导出 .wext.json/.zip）、inspect_import（零执行静态安全预检）、import_bundle（受限模式软着陆安全导入）、logs（含 stats 汇总）、list、templates、scaffold、read、save、save_package、list_files、read_file、write_file、get_config、set_config、set_scope_policy（按群白名单/黑名单启停）、data_files、dry_run（支持 steps 多步连续状态试跑 + mockSessionText + mockAttachment + buttonId）、run（按真实触发身份自然语言代执行已启用扩展指令，支持 deliver=true 直投并返回 NO_REPLY 提示）、reload、rollback、toggle、mode、delete、commands、kv。" +
+    "管理 World 零依赖 ESM 扩展插件（Level 1 单文件与 Level 2 分层目录包：manifest.json + index.mjs + lib/* + SKILL.md + templates/*）：支持 capabilities、packs、install_pack、export_bundle（隐私剥离导出 .wext.json/.zip）、inspect_import（零执行静态安全预检）、import_bundle（受限模式软着陆安全导入）、logs（含 stats 汇总）、revisions（查看整包快照历史、语义版本号与变更日志）、list、templates、scaffold、read、save、save_package、list_files、read_file、write_file、get_config、set_config、set_scope_policy（按群白名单/黑名单启停）、data_files、dry_run（支持 steps 多步连续状态试跑 + mockSessionText + mockAttachment + buttonId）、run（按真实触发身份自然语言代执行已启用扩展指令，支持 deliver=true 直投并返回 NO_REPLY 提示）、reload、rollback（整包回滚）、toggle、mode、delete、commands、kv。迭代已有插件时务必通过 write_file/save/save_package/reload 并携带清晰的中文变更说明 note 与按需 bumpVersion（patch|minor|major），不要绕过工具直接 edit_file。" +
     "内置 3 级自改安全守卫：普通群友仅允许只读、dry_run 及本群内 anyone 权限指令的 run 代执行（禁止跨群与提权）；电脑端主人与可信主人可一键 install_pack 安装官方精选包；电脑端主人 save/save_package/scaffold/write_file 自动执行语法校验、热加载并立即 dry_run 验证；外部 IM 会话触发自定义代码写入/删除时自动校验并提交 extension_write 本机审批，待主人在「待处理中心」确认后生效。\n" +
     "FIRST STEP before recommending or building any IM extension: ALWAYS call action='capabilities' to inspect all 6 lifecycle hooks, flat ctx primitives, live platform action matrix, and bundled curated packs (group-digest, feed-catcher, room-sense, point-checkin). Prefer install_pack (3s) when a curated pack fits; use save_package + multi-step dry_run (steps + mockSessionText) for tailored extensions. Enforces 3-tier self-modification guard.",
   parameters: {
@@ -758,7 +812,8 @@ const EXTENSION_TOOL_DEFINITION: BuiltinTool["definition"] = {
       description: strProp("Extension description / 扩展功能说明"),
       mode: strProp('Execution network mode: "standard" or "restricted" (no outbound fetch) / 运行模式', ["standard", "restricted"]),
       enabled: boolProp("Enable or disable extension / 是否启用"),
-      note: strProp("Optional revision note / 版本备注"),
+      note: strProp("Human-readable changelog summary for save / save_package / write_file / reload / 变更日志说明（将展示在版本对比与快照历史中）"),
+      bumpVersion: strProp('Optional semver increment for save / save_package / write_file / reload ("patch" | "minor" | "major") / 可选语义版本号自动递增', ["patch", "minor", "major"]),
       revision: numProp("Target revision number (positive integer) for rollback / 回滚目标版本号"),
       prefix: strProp("Optional key/path prefix filter for kv or data_files / 键或路径前缀筛选"),
       limit: numProp("Optional max entry count for kv / 返回条数上限"),

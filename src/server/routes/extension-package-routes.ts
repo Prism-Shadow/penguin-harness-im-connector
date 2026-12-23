@@ -228,6 +228,9 @@ async function handlePutFilesSource(c: Context<AppEnv>, deps: WorldRouteDeps) {
   if (typeof body.content !== "string") throw badRequest("content 必须为字符串。");
   const content = body.content;
   const note = optionalString(body, "note", { maxLen: 200 })?.trim() || undefined;
+  const rawBump = optionalString(body, "bumpVersion", { maxLen: 16 })?.trim();
+  const bumpVersion =
+    rawBump === "patch" || rawBump === "minor" || rawBump === "major" ? rawBump : undefined;
 
   const extMgr = requireExtensionManager(deps);
   try {
@@ -242,6 +245,7 @@ async function handlePutFilesSource(c: Context<AppEnv>, deps: WorldRouteDeps) {
           name: ext.name,
           sourceCode: content,
           ...(note ? { note } : {}),
+          ...(bumpVersion ? { bumpVersion } : {}),
           source: "local",
         });
         return c.json(
@@ -255,14 +259,17 @@ async function handlePutFilesSource(c: Context<AppEnv>, deps: WorldRouteDeps) {
         );
       }
     }
-    const { extension, file } = await extMgr.writePackageFile(ext.name, relPath, content);
-    const activeRev = deps.worldState.getActiveExtensionRevision(extension.name) ?? undefined;
+    const { extension, file, revision } = await extMgr.writePackageFile(ext.name, relPath, content, {
+      ...(note ? { note } : {}),
+      ...(bumpVersion ? { bumpVersion } : {}),
+      source: "local",
+    });
     return c.json(
       {
         extension,
         relPath: file.relPath,
-        sha256: sha256Hex(content),
-        ...(activeRev ? { revision: activeRev } : {}),
+        sha256: revision.contentSha256,
+        revision,
       },
       200,
     );
