@@ -5,10 +5,13 @@
  * - ZERO hardcoded robotic messages sent directly to IM behind the Agent's back.
  * - While an IM turn is actively running across ANY tool (host `exec_command`,
  *   `read_file`, `write_file`, `browser`, or `world_*`), monitors wall-clock silence:
- *   1) Silent-work heartbeat (default 45s, up to 3 gentle reminders per turn):
- *      steers a lightweight internal clock reminder into the running Agent via
- *      `steerIfBusy: true` so the Agent itself narrates a natural progress update.
- *   2) Short passive-reply window urgency (L3 `getPlatformPassiveReplyWindowMs`,
+ *   1) Stepped silent-work heartbeat (first trigger at 18s so multi-step tool chains
+ *      never sit silent, then 45s backoff, up to 3 reminders per turn): steers an
+ *      actionable reminder via `steerIfBusy: true` asking the Agent to call
+ *      `world_send_message(text="...")` with a brief natural progress update.
+ *   2) Compaction pause & single-unconsumed dedupe: NEVER stacks duplicate reminders
+ *      while `activeTurn.inCompaction` or `activeTurn.pendingHeartbeatSteer` is true.
+ *   3) Short passive-reply window urgency (L3 `getPlatformPassiveReplyWindowMs`,
  *      e.g. QQ 5 min -> fires ~75s before cutoff): steers 1 high-priority internal
  *      TTL reminder so the Agent itself speaks or hands off before expiry.
  * - Uses `queueIfBusy: false, steerIfBusy: true` so a heartbeat racing with turn
@@ -26,12 +29,15 @@ import {
 } from "./runtime-bridge.js";
 import type { TurnDispatcherPort } from "./turn-progress.js";
 
+export const DEFAULT_INITIAL_SILENT_HEARTBEAT_MS = 18_000;
 export const DEFAULT_SILENT_HEARTBEAT_INTERVAL_MS = 45_000;
 export const DEFAULT_MAX_SILENT_HEARTBEATS = 3;
 export const DEFAULT_PASSIVE_WINDOW_URGENT_MARGIN_MS = 75_000;
 
 export interface TurnFeedbackTimings {
-  /** Override interval (ms) for silent-work Agent-aware heartbeat steering. */
+  /** Override first silent-work trigger delay (ms, default 18s). */
+  initialSilentHeartbeatMs?: number;
+  /** Override subsequent silent-work heartbeat interval (ms, default 45s). */
   silentHeartbeatIntervalMs?: number;
   /** Maximum silent-work heartbeat steers per turn (default 3). */
   maxSilentHeartbeats?: number;
@@ -69,6 +75,21 @@ async function trySteerInternalReminder(
   }
 }
 
+function buildSilentHeartbeatReminder(elapsedSec: number): string {
+  return (
+    `[World 运行时时钟提醒] 当前 IM 任务已静默执行约 ${elapsedSec} 秒（群里尚未看到你的进展）。` +
+    "请立刻先调用 world_send_message(text='...') 用自然口吻向群聊同步 1 句当前真实进展，再继续其他工具调用；" +
+    "若剩余步骤仍需数分钟，也可在汇报后调用 world_handover_scope(action='background') 释放前台。"
+  );
+}
+
+function buildPassiveWindowUrgencyReminder(minutes: number, remainSec: number): string {
+  return (
+    `[World 平台时效提醒] 当前平台被动回复窗口（${minutes} 分钟）仅剩约 ${remainSec} 秒。` +
+    "请立即先调用 world_send_message(text='...') 用你自己的自然口吻向群聊发出阶段汇报（或切后台任务），避免超时后无法直接回复原消息。"
+  );
+}
+
 export function createTurnFeedbackGuard(args: {
   port: TurnDispatcherPort;
   binding: WorldBindingRecord;
@@ -86,9 +107,15 @@ export function createTurnFeedbackGuard(args: {
   );
   const activeChannelReady = hasLiveTransport || timings?.forceEnable === true;
   const passiveWindowMs = getPlatformPassiveReplyWindowMs(binding.platform);
-  const silentIntervalMs = Math.max(
+  const subsequentIntervalMs = Math.max(
     40,
     timings?.silentHeartbeatIntervalMs ?? DEFAULT_SILENT_HEARTBEAT_INTERVAL_MS,
+  );
+  const initialIntervalMs = Math.max(
+    40,
+    timings?.initialSilentHeartbeatMs ??
+      timings?.silentHeartbeatIntervalMs ??
+      DEFAULT_INITIAL_SILENT_HEARTBEAT_MS,
   );
   const maxSilentHeartbeats = Math.max(
     0,
@@ -112,6 +139,8 @@ export function createTurnFeedbackGuard(args: {
     }
   };
 
+  const currentThresholdMs = () => (silentSentCount === 0 ? initialIntervalMs : subsequentIntervalMs);
+
   const scheduleNextSilentCheck = (delayMs: number) => {
     if (stopped || isSettled() || activeTurn.aborted) return;
     if (silentSentCount >= maxSilentHeartbeats) return;
@@ -125,25 +154,30 @@ export function createTurnFeedbackGuard(args: {
     if (stopped || isSettled() || activeTurn.aborted) return;
     if (silentSentCount >= maxSilentHeartbeats) return;
 
+    // Pause during host context compaction and never stack duplicate unconsumed heartbeats.
+    if (activeTurn.inCompaction === true || activeTurn.pendingHeartbeatSteer === true) {
+      scheduleNextSilentCheck(Math.min(subsequentIntervalMs, 10_000));
+      return;
+    }
+
     const nowMs = port.now();
+    const thresholdMs = currentThresholdMs();
     const lastSpokeAt = activeTurn.lastUserVisibleSendAtMs ?? activeTurn.startedAtMs;
     const elapsedSilentMs = nowMs - lastSpokeAt;
-    if (elapsedSilentMs < silentIntervalMs) {
-      scheduleNextSilentCheck(silentIntervalMs - elapsedSilentMs);
+    if (elapsedSilentMs < thresholdMs) {
+      scheduleNextSilentCheck(thresholdMs - elapsedSilentMs);
       return;
     }
 
     const elapsedSec = Math.max(1, Math.round(elapsedSilentMs / 1000));
-    const reminder =
-      `[World 运行时时钟提醒] 当前 IM 任务已静默执行约 ${elapsedSec} 秒（期间未向群聊输出可见消息）。` +
-      "请顺手用你自己的自然口吻简短同步一句当前真实进展，说完继续手头工作即可；若剩余步骤仍需数分钟，也可说明进度或用 world_handover_scope(action='background') 释放前台。";
-    const steered = await trySteerInternalReminder(port, activeTurn, reminder);
+    const steered = await trySteerInternalReminder(port, activeTurn, buildSilentHeartbeatReminder(elapsedSec));
     if (steered) {
       silentSentCount += 1;
+      activeTurn.pendingHeartbeatSteer = true;
       activeTurn.lastNudgeAtMs = port.now();
       activeTurn.lastUserVisibleSendAtMs = port.now();
     }
-    scheduleNextSilentCheck(silentIntervalMs);
+    scheduleNextSilentCheck(subsequentIntervalMs);
   };
 
   const schedulePassiveWindowUrgency = () => {
@@ -170,10 +204,15 @@ export function createTurnFeedbackGuard(args: {
     windowTimer = null;
     if (stopped || isSettled() || activeTurn.aborted || passiveWindowMs === null) return;
 
-    // If a fresh user steer refreshed the passive-reply window, reschedule against the newer baseline.
     const latestBaseline = activeTurn.replyWindowResetAtMs ?? activeTurn.startedAtMs;
     if (latestBaseline > scheduledBaselineMs) {
       schedulePassiveWindowUrgency();
+      return;
+    }
+    if (activeTurn.inCompaction === true) {
+      windowTimer = setTimeout(() => {
+        void triggerPassiveWindowSteer(scheduledBaselineMs);
+      }, Math.min(subsequentIntervalMs, 5_000));
       return;
     }
 
@@ -183,10 +222,11 @@ export function createTurnFeedbackGuard(args: {
       15,
       Math.round((passiveWindowMs - (port.now() - latestBaseline)) / 1000),
     );
-    const reminder =
-      `[World 平台时效提醒] 当前平台被动回复窗口（${minutes} 分钟）仅剩约 ${remainSec} 秒。` +
-      "请立即用你自己的自然口吻向群聊发出阶段汇报（或切后台任务），避免超时后无法直接回复原消息。";
-    const steered = await trySteerInternalReminder(port, activeTurn, reminder);
+    const steered = await trySteerInternalReminder(
+      port,
+      activeTurn,
+      buildPassiveWindowUrgencyReminder(minutes, remainSec),
+    );
     if (steered) {
       activeTurn.lastNudgeAtMs = port.now();
     }
@@ -195,7 +235,7 @@ export function createTurnFeedbackGuard(args: {
   return {
     start: () => {
       if (!activeChannelReady || binding.back === "off") return;
-      scheduleNextSilentCheck(silentIntervalMs);
+      scheduleNextSilentCheck(initialIntervalMs);
       schedulePassiveWindowUrgency();
     },
 

@@ -39,7 +39,7 @@ import type { TurnDispatcherPort } from "./turn-progress.js";
 export const SILENT_TURN_NUDGE_THRESHOLD_MS = 40_000;
 
 export const SILENT_TURN_NUDGE_TEXT =
-  "[IM 内部提醒：距离上次在群里回应已超过 40 秒，请顺嘴用一句简短自然的口语向群里同步当前做到哪一步了，再继续后续工具调用。]";
+  "[IM 内部提醒：距离上次在群里回应已超过 40 秒，请立刻先调用 world_send_message(text='...') 用自然口吻向群里同步 1 句当前进展，再继续后续工具调用。]";
 
 /** Returns a soft internal progress nudge when an active IM turn has been silent for >= 40s. */
 export function getSilentTurnNudge(
@@ -71,6 +71,7 @@ export function markTurnUserVisibleReply(
   if (!turn || turn.aborted) return;
   if (scopeKey && turn.scopeKey !== scopeKey) return;
   turn.lastUserVisibleSendAtMs = now();
+  turn.pendingHeartbeatSteer = false;
 }
 
 interface PendingCoalescedEntry {
@@ -149,6 +150,7 @@ export async function trySteerActiveSessionTurn(
   activeTurn.replyToMessageId = frame.replyToMessageId ?? frame.eventId;
   activeTurn.replyWindowResetAtMs = nowMs;
   activeTurn.lastUserVisibleSendAtMs = nowMs;
+  activeTurn.pendingHeartbeatSteer = false;
   port.transitionDelivery(
     deliveryRecord,
     "delivered",

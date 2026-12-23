@@ -584,10 +584,15 @@ function subscribeTurnChannelEvents(args: {
     else if (payload.type === "usage") recordObservedUsage(port.lastObservedUsageBySession, port.now, runSessionId, payload);
 
     if (msg.type === "event_msg") {
-      if (payload.type === "compaction_begin") inCompaction = true;
-      else if (payload.type === "compaction_end") {
+      if (payload.type === "compaction_begin") {
+        inCompaction = true;
+        activeTurn.inCompaction = true;
+      } else if (payload.type === "compaction_end") {
         inCompaction = false;
+        activeTurn.inCompaction = false;
         port.onSessionCompacted?.(runSessionId);
+      } else if (payload.type === "request_begin" && !inCompaction) {
+        activeTurn.pendingHeartbeatSteer = false;
       } else if (payload.type === "tool_call" || payload.type === "tool_start" || payload.type === "tool_use" || payload.type === "status") {
         const isToolCall = payload.type !== "status";
         if (isToolCall) flushMilestoneBeforeTool();
@@ -775,6 +780,7 @@ export async function executeSerializedSessionTurn(
 
   const enqueueDelivery = (body: string, isInterimOpening = false) => {
     activeTurn.lastUserVisibleSendAtMs = port.now();
+    activeTurn.pendingHeartbeatSteer = false;
     const effectiveReplyId = activeTurn.replyToMessageId ?? frame.replyToMessageId ?? frame.eventId;
     const effectiveFrame: NormalizedFrame =
       effectiveReplyId && effectiveReplyId !== frame.replyToMessageId

@@ -275,4 +275,75 @@ describe("Round 41 C44: steerIfBusy mid-turn soft steering & Agent-aware heartbe
     ]);
     expect(transitions).toContain("blocked_target_changed");
   });
+
+  it("uses stepped backoff (initial 18s -> subsequent 45s), explicit world_send_message guidance, pauses during compaction, and deduplicates unconsumed steers", async () => {
+    const binding = makeBinding("sess-hb-dedupe");
+    let fakeNow = 1_700_000_000_000;
+    const activeTurn: ActiveSessionTurn = {
+      scopeKey: binding.scopeKey,
+      sessionId: binding.sessionId,
+      eventId: "msg_hb_dedupe",
+      aborted: false,
+      forceFinish: () => {},
+      startedAtMs: fakeNow,
+      lastUserVisibleSendAtMs: fakeNow,
+      inCompaction: true,
+      pendingHeartbeatSteer: false,
+      stepCount: 0,
+    };
+    const steered: string[] = [];
+    const port = {
+      now: () => fakeNow,
+      transportSupervisor: { getTransport: () => ({}) },
+      runner: {
+        statusOf: () => "running",
+        keepLoaded: () => {},
+        startTask: async (sid: string, input: unknown[], opts: Record<string, unknown>) => {
+          const rec = input[0] as { payload?: { text?: string } } | undefined;
+          steered.push(String(rec?.payload?.text ?? ""));
+          return { sessionId: sid, queued: false, steered: opts.steerIfBusy === true };
+        },
+      },
+    } as unknown as TurnDispatcherPort;
+
+    const guard = createTurnFeedbackGuard({
+      port,
+      binding,
+      frame: makeFrame("msg_hb_dedupe", "owner_1", "看看 PR"),
+      activeTurn,
+      isSettled: () => false,
+      timings: {
+        initialSilentHeartbeatMs: 40,
+        silentHeartbeatIntervalMs: 80,
+        maxSilentHeartbeats: 3,
+        passiveWindowSafetyDelayMs: 60_000,
+        forceEnable: true,
+      },
+    });
+    guard.start();
+
+    // 1. While inCompaction === true, even past initial threshold, ZERO heartbeats stack!
+    fakeNow += 120;
+    await new Promise((r) => setTimeout(r, 95));
+    expect(steered).toHaveLength(0);
+
+    // 2. Once compaction finishes, exactly 1 actionable world_send_message reminder fires
+    activeTurn.inCompaction = false;
+    await new Promise((r) => setTimeout(r, 110));
+    expect(steered).toHaveLength(1);
+    expect(steered[0]).toContain("world_send_message");
+    expect(activeTurn.pendingHeartbeatSteer).toBe(true);
+
+    // 3. While pendingHeartbeatSteer === true (unconsumed by next model step), no duplicate fires!
+    fakeNow += 200;
+    await new Promise((r) => setTimeout(r, 120));
+    expect(steered).toHaveLength(1);
+
+    // 4. Once next request_begin clears pendingHeartbeatSteer and subsequent interval elapses, 2nd fires
+    activeTurn.pendingHeartbeatSteer = false;
+    fakeNow += 100;
+    await new Promise((r) => setTimeout(r, 120));
+    guard.stop();
+    expect(steered).toHaveLength(2);
+  });
 });

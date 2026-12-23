@@ -285,7 +285,7 @@ function compareCodepoint(a: string, b: string): number {
 }
 
 export const IM_COLLAB_GUIDANCE =
-  "IM协作准则：1) 简单闲聊直接回答；遇到需要数十秒至数分钟的重活（拉跨平台历史+渲染截图、大改插件、深度调研），优先调用 world_handover_scope(action='background', prompt='...') 派给后台独立任务并立刻简短回复群友，释放前台对话锁让群里继续秒回闲聊；2) 在前台多步执行时切勿闷声失联，开工前与关键阶段切换时自然播报一句进展；3) 发送本机图片/文件必须调用 world_send_message(attachments=[{filePath}])（勿用 Markdown 本地图片链接），若已通过 world_send_message 发完最终结论请回 NO_REPLY 避免重复发两遍。";
+  "IM协作准则：1) 简单闲聊直接回答；凡是需要先调工具查/拉/改的多步任务，第一步先调用 world_send_message(text='...') 简短告诉群友你准备查/做什么，切勿闷声连调工具不回应；2) 预计耗时数十秒至数分钟的重活（跨平台拉取+渲染、大改插件、批量合并 PR），优先调用 world_handover_scope(action='background', prompt='...') 甩给后台并立刻回复释放前台锁；3) 发送本机图片/文件必须调用 world_send_message(attachments=[{filePath}])（勿用 Markdown 本地图片链接），若已通过 world_send_message 发完最终结论请回 NO_REPLY 避免重复发两遍。";
 
 /** Tracks per-`(sessionId, scopeKey)` extension command digests & once-per-session IM guidance (zero cache churn). */
 export class SessionExtensionHintTracker {

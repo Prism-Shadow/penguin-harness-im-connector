@@ -312,8 +312,14 @@ export interface ActiveSessionTurn {
   startedAtMs: number;
   stepCount: number;
   lastTool?: string;
+  /** Timestamp of the last user-visible reply sent to IM during this turn (for silent-work nudge). */
   lastUserVisibleSendAtMs?: number;
+  /** Timestamp of the last silent-work soft nudge emitted to the agent. */
   lastNudgeAtMs?: number;
+  /** True while the host session is running `compaction_begin -> compaction_end` (pauses heartbeat stacking). */
+  inCompaction?: boolean;
+  /** True while a steered silent-work heartbeat is awaiting consumption by the next model step or visible reply. */
+  pendingHeartbeatSteer?: boolean;
 }
 
 export interface ObservedNativeUsage {
