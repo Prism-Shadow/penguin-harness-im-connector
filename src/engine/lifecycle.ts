@@ -578,7 +578,7 @@ async function handleBindingControlFastPaths(
     }
   }
 
-  const isNewCmd = /^\/new(?:\s|$)/i.test(trimmedText);
+  const isNewCmd = /^\/(new|reset)(?:@[A-Za-z0-9_.-]+)?(?:\s|$)/i.test(trimmedText);
   const isAuthorizedReopen =
     activePrimary.chatKind === "private" ||
     req.authorizedReopen === true ||

@@ -621,7 +621,7 @@ export async function handleDiscordSlashCommand(
       sendReply: sendSlashReply,
     });
   }
-  if (cmd.commandName === "new") {
+  if (cmd.commandName === "new" || cmd.commandName === "reset") {
     return handleDiscordNewSlash(port, cmd, req, primary, enabledBindings, sendSlashReply);
   }
   return handleDiscordShareSlash(port, cmd, primary, allBindings, enabledBindings, sendSlashReply);
