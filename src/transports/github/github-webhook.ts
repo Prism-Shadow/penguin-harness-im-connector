@@ -92,6 +92,7 @@ export class GitHubWebhookDeliveryCache {
 
 export type GitHubWebhookNormalizeResult =
   | { kind: "ping"; zen?: string; hookId?: number }
+  | { kind: "installation_changed"; eventName: string; action?: string }
   | { kind: "ignored"; reason: string }
   | { kind: "inbound"; payload: WorldTransportInboundPayload };
 
@@ -538,6 +539,14 @@ export function normalizeGitHubWebhookEvent(args: {
       kind: "ping",
       ...(zen ? { zen } : {}),
       ...(hookId !== undefined ? { hookId } : {}),
+    };
+  }
+
+  if (eventName === "installation" || eventName === "installation_repositories") {
+    return {
+      kind: "installation_changed",
+      eventName,
+      ...(action ? { action } : {}),
     };
   }
 

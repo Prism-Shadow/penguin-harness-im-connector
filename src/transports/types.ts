@@ -225,6 +225,8 @@ export interface WorldPlatformTransport {
   start(): Promise<void>;
   stop(): Promise<void>;
   probe(): Promise<WorldTransportProbeResult>;
+  /** Invalidates any cached short-lived auth/installation token so the next API call mints a fresh one. */
+  invalidateAuthCache?(): void;
   /** Returns current watermark snapshot(s) for graceful shutdown flush. */
   getWatermarkSnapshot?(): WorldTransportWatermarkUpdate | WorldTransportWatermarkUpdate[] | null;
   /** Collects missed offline payloads on cold start without firing live per-message storms. */

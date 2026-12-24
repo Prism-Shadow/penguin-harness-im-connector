@@ -271,6 +271,12 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
     return { ...this.status };
   }
 
+  /** Invalidates cached GitHub App Installation Access Token and resets Discussions capability cache. */
+  invalidateAuthCache(): void {
+    this.auth.invalidateInstallToken();
+    this.discussionsUnavailableByRepo.clear();
+  }
+
   /** Returns clean diagnostic notes for repos where GitHub Discussions are disabled or lack permission. */
   getDiscussionsDiagnostics(): Record<string, string> {
     return Object.fromEntries(this.discussionsUnavailableByRepo.entries());

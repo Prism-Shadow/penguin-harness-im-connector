@@ -751,4 +751,12 @@ export class WorldTransportSupervisor {
       ...(res.errorMessage ? { errorMessage: this.redact(res.errorMessage) } : {}),
     };
   }
+
+  /** Invalidates a running transport's cached auth/installation token when permissions change out-of-band. */
+  invalidateAuthCache(platform: WorldPlatform, botId: string): boolean {
+    const transport = this.transports.get(botKey(platform, botId));
+    if (!transport?.invalidateAuthCache) return false;
+    transport.invalidateAuthCache();
+    return true;
+  }
 }

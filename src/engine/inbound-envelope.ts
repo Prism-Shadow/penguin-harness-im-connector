@@ -174,6 +174,9 @@ export async function buildExternalInboundRecords(args: {
     },
     sender: toSafeOpaqueId(frame.senderId),
     ...(frame.senderLabel ? { senderLabel: frame.senderLabel } : {}),
+    ...(frame.previousSenderLabel && frame.previousSenderLabel !== frame.senderLabel
+      ? { previousSenderLabel: frame.previousSenderLabel }
+      : {}),
     senderTrustTier,
     senderTrustLabel,
     text: envelopeText,
