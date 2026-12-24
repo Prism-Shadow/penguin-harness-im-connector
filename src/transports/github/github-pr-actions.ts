@@ -8,7 +8,11 @@
  */
 import type { WorldChatKind, WorldGitHubResourceKind } from "../../shared/vocabulary.js";
 import { isRecord, type WorldTransportActionResult } from "../types.js";
-import type { CachedGitHubIssueMeta, GitHubAuthClient } from "./github-auth.js";
+import {
+  formatGitHubIntegrationError,
+  type CachedGitHubIssueMeta,
+  type GitHubAuthClient,
+} from "./github-auth.js";
 
 const DEFAULT_PR_MAX_FILES = 30;
 const DEFAULT_PR_FILE_PATCH_CHARS = 3_000;
@@ -368,7 +372,7 @@ async function handleGitHubPrReview(
       ok: false,
       action: req.action,
       errorCode: `github_pr_review_${res.status}`,
-      errorMessage: ctx.auth.redact(msg),
+      errorMessage: ctx.auth.redact(formatGitHubIntegrationError(res.status, msg, `${owner}/${repo}`)),
     };
   }
   return {
@@ -429,7 +433,7 @@ async function handleGitHubPrReviewersRequest(
       ok: false,
       action: req.action,
       errorCode: `github_pr_reviewers_${res.status}`,
-      errorMessage: ctx.auth.redact(msg),
+      errorMessage: ctx.auth.redact(formatGitHubIntegrationError(res.status, msg, `${owner}/${repo}`)),
     };
   }
   const requestedReviewers = Array.isArray(body?.requested_reviewers)

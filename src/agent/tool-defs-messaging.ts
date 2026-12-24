@@ -188,8 +188,8 @@ export function buildSendMessageTool(
       name: "world_send_message",
       permission: "rw",
       description:
-        "【② 主动发送 / 原路多媒体回复（与 Binding 解耦）】向指定外部群聊/私聊发送文本、图片或文件附件，也适合在执行多步耗时工具前先发一句自然回应再继续后台工作。发本机图片/文件请传 `attachments: [{ filePath }]`（自动识别图片/语音/文件并解析相对路径），切勿在纯文本里写 `![...](file.png)` Markdown 本地图片语法；对当前触发群聊调用且未传 `replyToMessageId` 时自动原路引用当前消息。\n" +
-        "Send a text message and/or local image/file/voice attachments to any World scope (also ideal for sending a natural interim reply before heavy background tool work). Always use `attachments: [{ filePath }]` to upload real images/files instead of local Markdown image syntax; automatically replies in-place (`replyToMessageId`) when targeting the current inbound turn's scope.",
+        "【② 主动发送 / 原路多媒体回复 / GitHub PR·Issue 评论（与 Binding 解耦）】向指定外部群聊、私聊或 **GitHub Issue/PR 讨论区**（`scopeKey=\"github/<botId>/repo/<owner>/<repo>/pr/<num>\"` 或 `.../issue/<num>`，即使目标仓库未建被动绑定也可直发）发送文本、图片或文件附件，也适合在执行多步耗时工具前先发一句自然回应再继续后台工作。发本机图片/文件请传 `attachments: [{ filePath }]`（自动识别图片/语音/文件并解析相对路径），切勿在纯文本里写 `![...](file.png)` Markdown 本地图片语法；对当前触发群聊调用且未传 `replyToMessageId` 时自动原路引用当前消息。**GitHub 身份铁律**：凡以机器人身份向 GitHub PR/Issue 公开发评论，必须优先调用本工具（使用已授权 World GitHub App 身份），切勿默认用本机 `gh` CLI 冒充主人个人账号发言；若返回 403 提示仓库未授权，请如实告知主人为该仓库勾选 App 授权，严禁静默回退本机 `gh`。\n" +
+        "Send a text message, local image/file/voice attachments, or a GitHub Issue/PR comment (`scopeKey=\"github/<botId>/repo/<owner>/<repo>/pr/<num>\"`) to any World scope without requiring a passive binding. For public GitHub PR/Issue comments, ALWAYS prefer this tool (authorized GitHub App identity) over local `gh` CLI impersonating the owner's personal account; if GitHub returns 403 (`Resource not accessible by integration`), ask the owner to authorize the repo on the GitHub App instead of silently falling back to local `gh`. Always use `attachments: [{ filePath }]` for local files.",
       parameters: {
         type: "object",
         required: [],
@@ -316,8 +316,8 @@ export function buildCallActionTool(
       name: "world_call_action",
       permission: "rw",
       description:
-        "动态调用目标平台在能力清单中声明的专有动作（如 qq.group.state、reaction.add、feishu.card.update、telegram.topic.create；属于 ② 主动发送与动作通道，与 Binding 解耦）。执行前会先核验实时能力矩阵，若能力为 locked 或 unsupported，直接返回结构化拒绝原因与 unlockHint。\n" +
-        "Invoke a manifest-declared platform action (e.g. qq.group.state, reaction.add, feishu.card.update, telegram.topic.create) after checking the scope capability matrix. Returns structured refusal with unlockHint if locked or unsupported.",
+        "动态调用目标平台在能力清单中声明的专有动作（如 `github.pr.review`、`github.issue.create`、`github.label.add`、`github.issue.info`、`github.pr.files`、`github.pr.checks`、`qq.group.state`、`reaction.add`、`feishu.card.update`、`telegram.topic.create`；属于 ② 主动发送与动作通道，与 Binding 解耦）。执行前会先核验实时能力矩阵，若能力为 locked 或 unsupported，直接返回结构化拒绝原因与 unlockHint。**GitHub 身份铁律**：对 GitHub 执行 PR Review、建 Issue、贴标签等公开写动作时，必须优先使用本工具（走已授权 World GitHub App 身份，支持直接传入 `github/<botId>/repo/<owner>/<repo>/pr/<num>`），切勿默认用本机 `gh` CLI 冒充主人个人账号；遇 403 请如实引导主人为该仓库开通 App 授权。\n" +
+        "Invoke a manifest-declared platform action (e.g. `github.pr.review`, `github.issue.create`, `github.label.add`, `github.pr.files`, `github.pr.checks`, `qq.group.state`, `reaction.add`, `feishu.card.update`, `telegram.topic.create`) without requiring a passive binding. For public GitHub write actions, ALWAYS prefer this tool (authorized GitHub App identity) over local `gh` CLI impersonating the owner's personal account; report 403 repo-access errors clearly instead of falling back to local `gh`.",
       parameters: {
         type: "object",
         required: ["action"],

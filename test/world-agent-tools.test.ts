@@ -3141,4 +3141,18 @@ describe("Host Tools Seam (packages/core) + World Agent Tools", () => {
     expect(dcResp.remoteErrorCode).toBe("discord_history_403");
     expect(dcResp.remoteErrorMessage).toContain("缺少平台读取权限");
   });
+
+  it("documents GitHub App identity priority over local gh CLI in world_send_message and world_call_action", () => {
+    const { worldState, messagingHistory, controller } = createTestHarness({ sessionId: "sess_gh_doc" });
+    const tools = createWorldAgentTools(
+      { worldState, messagingHistory, controller },
+      { sessionId: "sess_gh_doc", workspaceDir: process.cwd() } as never,
+    );
+    const sendTool = tools.find((t) => t.name === "world_send_message")!;
+    const actionTool = tools.find((t) => t.name === "world_call_action")!;
+    expect(sendTool.definition.description).toContain("github/<botId>/repo/<owner>/<repo>/pr/<num>");
+    expect(sendTool.definition.description).toContain("gh");
+    expect(actionTool.definition.description).toContain("github.pr.review");
+    expect(actionTool.definition.description).toContain("gh");
+  });
 });
