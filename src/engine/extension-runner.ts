@@ -289,27 +289,43 @@ export const IM_COLLAB_GUIDANCE =
 
 const HINT_META_KEY = "world_session_extension_hints_v1";
 const MAX_COMPACT_DESC_CHARS = 12;
+const MAX_COMPACT_ASCII_DESC_CHARS = 18;
+const IM_GUIDANCE_DIGEST = createHash("sha256").update(IM_COLLAB_GUIDANCE).digest("hex").slice(0, 12);
 
 export interface SessionHintMetaStore {
   getMetaValue?(key: string): string | null;
   setMetaValue?(key: string, value: string): void;
 }
 
-/** Trims a command description into a concise label without dangling brackets or punctuation. */
+/** Trims a command description into a concise label without dangling brackets or mid-word chops. */
 export function formatCompactCommandDesc(raw?: string): string {
-  const clean = typeof raw === "string" ? raw.trim().replace(/\s+/g, " ") : "";
+  let clean = typeof raw === "string" ? raw.trim().replace(/\s+/g, " ") : "";
   if (!clean) return "";
+  clean = clean.replace(/^(?:[(（][^）)]*[)）]\s*)+/u, "").trim() || clean;
   const firstClause = clean.split(/[，,。；;（(—]/)[0]?.trim() || clean;
-  const sliced = firstClause.length <= MAX_COMPACT_DESC_CHARS
-    ? firstClause
-    : firstClause.slice(0, MAX_COMPACT_DESC_CHARS);
-  return sliced.replace(/[\s、，,。；;:：(（【\[「『与及或]+$/u, "").trim();
+  const isAsciiOnly = /^[\x20-\x7E]+$/.test(firstClause);
+  let sliced: string;
+  if (isAsciiOnly) {
+    if (firstClause.length <= MAX_COMPACT_ASCII_DESC_CHARS) {
+      sliced = firstClause;
+    } else {
+      const cut = firstClause.slice(0, MAX_COMPACT_ASCII_DESC_CHARS);
+      const lastSpace = cut.lastIndexOf(" ");
+      sliced = lastSpace >= 6 ? cut.slice(0, lastSpace) : cut;
+    }
+  } else {
+    sliced =
+      firstClause.length <= MAX_COMPACT_DESC_CHARS
+        ? firstClause
+        : firstClause.slice(0, MAX_COMPACT_DESC_CHARS);
+  }
+  return sliced.replace(/[\s、，,。；;:：(（【\[「『与及或-]+$/u, "").trim();
 }
 
 /** Tracks per-`(sessionId, scopeKey)` extension command digests & once-per-session IM guidance (persisted across restarts). */
 export class SessionExtensionHintTracker {
   private readonly lastDigestByKey = new Map<string, string>();
-  private readonly seenGuidanceKeys = new Set<string>();
+  private readonly seenGuidanceByKey = new Map<string, string>();
   private readonly maxEntries: number;
   private readonly metaStore?: SessionHintMetaStore;
   private hydrated = false;
@@ -326,15 +342,18 @@ export class SessionExtensionHintTracker {
     try {
       const raw = this.metaStore.getMetaValue(HINT_META_KEY);
       if (!raw) return;
-      const parsed = JSON.parse(raw) as { digests?: Record<string, string>; guided?: string[] };
+      const parsed = JSON.parse(raw) as {
+        digests?: Record<string, string>;
+        guided?: Record<string, string> | string[];
+      };
       if (parsed.digests && typeof parsed.digests === "object") {
         for (const [k, v] of Object.entries(parsed.digests).slice(-this.maxEntries)) {
           if (typeof v === "string") this.lastDigestByKey.set(k, v);
         }
       }
-      if (Array.isArray(parsed.guided)) {
-        for (const k of parsed.guided.slice(-this.maxEntries)) {
-          if (typeof k === "string" && k) this.seenGuidanceKeys.add(k);
+      if (parsed.guided && typeof parsed.guided === "object" && !Array.isArray(parsed.guided)) {
+        for (const [k, v] of Object.entries(parsed.guided).slice(-this.maxEntries)) {
+          if (typeof v === "string" && k) this.seenGuidanceByKey.set(k, v);
         }
       }
     } catch {
@@ -349,24 +368,31 @@ export class SessionExtensionHintTracker {
       for (const [k, v] of [...this.lastDigestByKey.entries()].slice(-this.maxEntries)) {
         digests[k] = v;
       }
-      const guided = [...this.seenGuidanceKeys].slice(-this.maxEntries);
+      const guided: Record<string, string> = {};
+      for (const [k, v] of [...this.seenGuidanceByKey.entries()].slice(-this.maxEntries)) {
+        guided[k] = v;
+      }
       this.metaStore.setMetaValue(HINT_META_KEY, JSON.stringify({ digests, guided }));
     } catch {
       // Non-blocking persistence
     }
   }
 
-  getImCollabGuidanceOnce(sessionId: string, scopeKey: string): string | null {
+  getImCollabGuidanceOnce(sessionId: string, scopeKey: string, guidanceText = IM_COLLAB_GUIDANCE): string | null {
     this.ensureHydrated();
     const key = `${sessionId}::${scopeKey}`;
-    if (this.seenGuidanceKeys.has(key)) return null;
-    if (this.seenGuidanceKeys.size >= this.maxEntries) {
-      const oldest = this.seenGuidanceKeys.values().next().value;
-      if (oldest !== undefined) this.seenGuidanceKeys.delete(oldest);
+    const digest =
+      guidanceText === IM_COLLAB_GUIDANCE
+        ? IM_GUIDANCE_DIGEST
+        : createHash("sha256").update(guidanceText).digest("hex").slice(0, 12);
+    if (this.seenGuidanceByKey.get(key) === digest) return null;
+    if (!this.seenGuidanceByKey.has(key) && this.seenGuidanceByKey.size >= this.maxEntries) {
+      const oldest = this.seenGuidanceByKey.keys().next().value;
+      if (oldest !== undefined) this.seenGuidanceByKey.delete(oldest);
     }
-    this.seenGuidanceKeys.add(key);
+    this.seenGuidanceByKey.set(key, digest);
     this.persist();
-    return IM_COLLAB_GUIDANCE;
+    return guidanceText;
   }
 
   getHintIfChanged(sessionId: string, scopeKey: string, registry: WorldCommandRegistry): string | null {
@@ -411,15 +437,16 @@ export class SessionExtensionHintTracker {
     for (const key of [...this.lastDigestByKey.keys()]) {
       if (key.startsWith(prefix)) { this.lastDigestByKey.delete(key); changed = true; }
     }
-    for (const key of [...this.seenGuidanceKeys]) {
-      if (key.startsWith(prefix)) { this.seenGuidanceKeys.delete(key); changed = true; }
+    for (const key of [...this.seenGuidanceByKey.keys()]) {
+      if (key.startsWith(prefix)) { this.seenGuidanceByKey.delete(key); changed = true; }
     }
     if (changed) this.persist();
   }
 
+  /** Clears in-memory cache only (does NOT wipe persisted SQLite digests on graceful shutdown). */
   clear(): void {
     this.lastDigestByKey.clear();
-    this.seenGuidanceKeys.clear();
-    this.persist();
+    this.seenGuidanceByKey.clear();
+    this.hydrated = false;
   }
 }

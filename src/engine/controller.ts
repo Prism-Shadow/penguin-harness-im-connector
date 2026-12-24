@@ -104,8 +104,7 @@ export class WorldLiveController {
   constructor(private readonly deps: WorldLiveControllerDeps) {
     this.now = deps.now ?? (() => Date.now());
     this.log = deps.log ?? (() => {});
-    this.oneTimeAuthManager = new OneTimeAuthTokenManager(this.now);
-    this.sessionExtensionHints = new SessionExtensionHintTracker(undefined, deps.worldState);
+    this.oneTimeAuthManager = new OneTimeAuthTokenManager(this.now); this.sessionExtensionHints = new SessionExtensionHintTracker(undefined, deps.worldState);
     this.watermarkTracker = new TransportWatermarkTracker(deps.worldState, this.now);
     this.defaultMaxConcurrentWorkers =
       typeof deps.maxConcurrentWorkers === "number" &&
