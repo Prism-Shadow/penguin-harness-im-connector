@@ -96,7 +96,7 @@ Prevent cold-start message storms when Penguin restarts after downtime by choosi
 
 ---
 
-## 5. 定时增量汇总无人值守配方（`world cursor` + 主动收发闭环）
+## 5. Scheduled Incremental Digest Recipe (`world cursor` + Active Pull/Push)
 
 Use this idempotent recipe in cron jobs, automation schedules, or autonomous Agent runs to collect updates from silent source groups (`on: "off"`, `retainHistory: true`) and publish digests to a target report channel—guaranteeing **zero duplicate broadcasts** and **100% no-op** when no new messages arrived.
 
@@ -132,7 +132,7 @@ fi
 
 # 4. Build concise digest & compute new watermark (latestSeq)
 LATEST_SEQ=$(printf '%s' "$DELTA_JSON" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); const msgs = d.messages ?? []; console.log(d.latestSeq ?? msgs[msgs.length - 1]?.id ?? 0);')
-DIGEST=$(printf '%s' "$DELTA_JSON" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); const lines = (d.messages ?? []).map(m => `- ${m.senderLabel || m.senderId}: ${m.body}`); console.log(`【增量汇总】新增 ${lines.length} 条消息：\n` + lines.join("\n"));')
+DIGEST=$(printf '%s' "$DELTA_JSON" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); const lines = (d.messages ?? []).map(m => `- ${m.senderLabel || m.senderId}: ${m.body}`); console.log(`[Incremental Digest] ${lines.length} new message(s):\n` + lines.join("\n"));')
 
 # 5. ② Active Push: broadcast summary to target channel, then advance cursor
 penguin world --server "$SERVER" call send "$TARGET_SCOPE" --text "$DIGEST"
@@ -166,15 +166,15 @@ Combine a lightweight `per_account` Router with isolated Worktree Workers for co
 4. **Live Session Relay (`world_relay_session` / `/relay`)**:
    - Atomically unbinds `fromScopeKey`, binds the same `sessionId` onto `toScopeKey`, and notifies both sides—ideal for prototyping in a private DM and handing off into a team channel with full AI memory intact.
 5. **Turn Control & Real Telemetry (`/stop`, `/status`, `/sessions`, `world_stop_turn`)**:
-   - `/stop`, `world_stop_turn`, or clicking a `⏹ 停止` (`wstop:`) button on Telegram/Discord/Feishu immediately aborts the active turn and releases the FIFO lock while preserving full Session context.
+   - `/stop`, `world_stop_turn`, or clicking the `Stop` (`wstop:`) button on Telegram/Discord/Feishu immediately aborts the active turn and releases the FIFO lock while preserving full Session context.
    - `turnProgressMode` supports `reaction` (`👀 -> ✅`), `live_edit` (in-place status message/card with a Stop button on Telegram/Discord/Feishu, plus automatic delete/recall via `feishu.message.delete` on outbound drop or `NO_REPLY`), or `off`.
-   - **Feishu Native Enhancements**: supports `live_edit` interactive progress cards + `⏹ 停止` fast-path + auto-recall (`feishu.message.delete`), group member name lookup (`feishu.chat.members`), parent `quotedMessage` context, root topic title (`topicLabel`), rich-text (`post`) multi-image staging, `merge_forward` expansion, and `open_id` (`ou_*`) proactive owner DM fallback for approval cards.
+   - **Feishu Native Enhancements**: supports `live_edit` interactive progress cards + `Stop` (`wstop:`) fast-path + auto-recall (`feishu.message.delete`), group member name lookup (`feishu.chat.members`), parent `quotedMessage` context, root topic title (`topicLabel`), rich-text (`post`) multi-image staging, `merge_forward` expansion, and `open_id` (`ou_*`) proactive owner DM fallback for approval cards.
    - Use `world_guide(topic=...)` at runtime to retrieve concise CLI/tool recipes for `onboarding`, `multi_group`, `group_timing`, `router_worker`, or `cli_atoms`.
 
 
 ---
 
-## 7. 编写 World 扩展插件（`world_extension`）
+## 7. Authoring World Extensions (`world_extension`)
 
 Use `world_extension` to inspect capabilities, install bundled curated packs, or build, test, hot-reload, configure, and manage **zero-dependency ESM extensions** running inside World's persistent isolated ExtensionHost worker.
 
@@ -186,7 +186,7 @@ Use `world_extension` to inspect capabilities, install bundled curated packs, or
 
 ### Natural-Language Extension Triggering (`world_extension` `action="run"`)
 
-- **Prefer direct execution over manual substitutes**: When a user asks in natural language for an installed extension capability (e.g. “帮我签个到” / “帮我梳理最近 48 小时群聊” / “帮我拉取最新订阅”), invoke `world_extension(action="run", commandText="/...", scopeKey?, deliver=true)` directly instead of fabricating a manual reply.
+- **Prefer direct execution over manual substitutes**: When a user asks in natural language for an installed extension capability (e.g. "check me in" / "summarize the last 48 hours of this group" / "fetch the latest feeds"), invoke `world_extension(action="run", commandText="/...", scopeKey?, deliver=true)` directly instead of fabricating a manual reply.
 - **Discover commands on demand**: If you are unsure which extension commands exist in the target group (e.g. after `/compact` or from desktop targeting another group), call `world_extension(action="commands", scopeKey)` first.
 - **Avoid duplicate group replies**: When `deliver: true` succeeds (`delivered: true`), reply `NO_REPLY` if no extra commentary is needed so the group receives only the extension's rich reply (attachments/buttons included).
 - **Strict identity & scope inheritance**: `action="run"` automatically inherits the real `triggerOrigin` identity (`senderId`, `senderTrustTier`, `scopeKey`)—never forge permissions or cross scopes for `untrusted_member`.
@@ -196,9 +196,9 @@ Use `world_extension` to inspect capabilities, install bundled curated packs, or
 Think of every World extension as a clean 4-stage pipeline:
 
 ```text
-触发 (Trigger)  ──▶  0 Token 过滤/统计 (Gate & Compute)  ──▶  按需隔离 Agent (ctx.session.run)  ──▶  投递与沉淀 (ctx.reply / ctx.files)
-  /指令 · 消息 · 入群     正则 / KV / 纯 JS 统计与门控             仅在真正需要归纳/分析时拉起               零 Token 富回复 + 报告文件沉淀
-  反应 · 定时任务         命中即直接返回，不消耗任何 Token         自动注入包内 SKILL.md，不污染主会话        支持附件 / 按钮 / 安全静态下载链接
+Trigger                    ──▶  0-Token Gate & Compute    ──▶  On-Demand Isolated Agent        ──▶  Delivery & Artifacts
+  /command · message · join       regex / KV / pure-JS stats     invoked only when synthesis          0-Token rich reply + persisted files
+  reaction · schedule             returns immediately, 0 Token   auto-injects package SKILL.md        attachments / buttons / safe URLs
 ```
 
 ### Flat `ctx` Runtime Quick-Reference
@@ -224,9 +224,9 @@ Think of every World extension as a clean 4-stage pipeline:
 
 ### Level 1 Single-File vs Level 2 Layered Package
 
-- **Level 1 Single-File (`action="save"`, `<name>.mjs`)**: Use for small, self-contained automations (< ~120 lines)—a single `/签到` command, keyword auto-reply, member-join welcome, or fail-closed `onBeforeSend` redaction.
+- **Level 1 Single-File (`action="save"`, `<name>.mjs`)**: Use for small, self-contained automations (< ~120 lines)—a single `/checkin` command, keyword auto-reply, member-join welcome, or fail-closed `onBeforeSend` redaction.
 - **Level 2 Layered Package (`action="save_package"`, `<name>/`)**: Use for structured workflows, multi-step reports, configurable group bots, or AI-assisted analyzers:
-  - `manifest.json`: metadata, `commands`, `schedules`, optional `priority` (ascending execution order, default `100`), optional `observe: true` (side-effect observer that never short-circuits downstream extensions), and `configSchema` (preferred array format `[{ key, label, type: "string"|"number"|"boolean"|"select"|"string_list", default, options?, min?, max? }]`; standard JSON Schema `{ type: "object", properties: { ... } }` is also automatically normalized and rendered in the UI `配置` tab).
+  - `manifest.json`: metadata, `commands`, `schedules`, optional `priority` (ascending execution order, default `100`), optional `observe: true` (side-effect observer that never short-circuits downstream extensions), and `configSchema` (preferred array format `[{ key, label, type: "string"|"number"|"boolean"|"select"|"string_list", default, options?, min?, max? }]`; standard JSON Schema `{ type: "object", properties: { ... } }` is also automatically normalized and rendered in the UI `Config` tab).
   - `index.mjs`: thin orchestration entry—supports both classic `export default { ... }` and **`pi`-style `export default function setup(api)`** (`api.command(spec, fn)`, `api.on("event" | "beforeAgent" | "beforeSend" | "afterSend" | "schedule", fn)`, `api.schedule(spec, fn)`). Handle `wext:` reply button clicks inside `onEvent` by matching `event.kind === "interaction" && event.subType === "button"` and inspecting `event.rawMeta?.buttonId`.
   - `lib/*.mjs`: pure-JS parsers, counters, and formatters (0 Token).
   - `SKILL.md`: domain prompt automatically injected by `ctx.session.run(...)`.
@@ -241,12 +241,12 @@ Pass `files` to `world_extension(action="save_package", name="group-digest", fil
 // manifest.json
 {
   "name": "group-digest",
-  "title": "群聊日报助手",
+  "title": "Group Daily Digest",
   "version": "1.0.0",
   "entry": "index.mjs",
   "configSchema": [
-    { "key": "hours", "label": "统计窗口(小时)", "type": "number", "default": 24, "min": 1, "max": 168 },
-    { "key": "minMessages", "label": "最少消息数", "type": "number", "default": 5, "min": 1, "max": 500 }
+    { "key": "hours", "label": "Lookback window (hours)", "type": "number", "default": 24, "min": 1, "max": 168 },
+    { "key": "minMessages", "label": "Minimum messages", "type": "number", "default": 5, "min": 1, "max": 500 }
   ]
 }
 ```
@@ -255,20 +255,20 @@ Pass `files` to `world_extension(action="save_package", name="group-digest", fil
 // index.mjs  (pi-style setup(api) using ctx.config + ctx.history + ctx.session.run + ctx.files + ctx.reply)
 export default function setup(api) {
   api.command(
-    { name: "日报", aliases: ["digest"], usage: "/日报", description: "生成本群近期讨论日报", permission: "anyone" },
+    { name: "digest", aliases: ["daily"], usage: "/digest", description: "Generate a digest of recent group discussions", permission: "anyone" },
     async (_cmd, ctx) => {
       const cfg = await ctx.config.get();
       const hist = await ctx.history({ hours: Number(cfg.hours || 24), limit: 200 });
       const msgs = hist?.messages ?? [];
       if (msgs.length < Number(cfg.minMessages || 5)) {
-        return ctx.reply(`过去 ${cfg.hours} 小时仅 ${msgs.length} 条消息，暂无需生成日报。`);
+        return ctx.reply(`Only ${msgs.length} message(s) in the last ${cfg.hours}h; skipping digest.`);
       }
       const transcript = msgs.map((m) => `${m.senderLabel || m.senderId}: ${m.body}`).join("\n");
-      const ai = await ctx.session.run({ prompt: `基于以下 ${msgs.length} 条群消息生成简明日报：\n${transcript}`, isolate: true });
+      const ai = await ctx.session.run({ prompt: `Summarize the following ${msgs.length} group messages into a concise daily digest:\n${transcript}`, isolate: true });
       const reportPath = `reports/${new Date().toISOString().slice(0, 10)}.md`;
-      const saved = await ctx.files.write(reportPath, `# 群聊日报\n\n${ai.text || "(无摘要)"}\n`);
+      const saved = await ctx.files.write(reportPath, `# Group Daily Digest\n\n${ai.text || "(No summary)"}\n`);
       return ctx.reply({
-        text: `📊 已生成日报（共统计 ${msgs.length} 条消息）\n${ai.text}\n完整存档：${ctx.files.url(saved.relPath)}`,
+        text: `Daily digest generated (${msgs.length} messages analyzed)\n${ai.text}\nFull archive: ${ctx.files.url(saved.relPath)}`,
         markdown: true,
         files: [{ dataFile: saved.relPath, name: "daily-digest.md" }],
       });
@@ -279,13 +279,13 @@ export default function setup(api) {
 
 ```markdown
 <!-- SKILL.md (auto-injected into ctx.session.run) -->
-总结群聊消息时请输出：1) 核心议题（≤3条）；2) 明确结论与待办；3) 不编造未出现的事实。
+When summarizing group discussions, output: 1) Key topics (up to 3); 2) Explicit decisions and action items; 3) Never fabricate facts not present in the transcript.
 ```
 
 ### Golden Rules, Security Guard & CLI Parity
 
 1. **Zero External Dependencies & Zero `node:fs` Best Practice**: NEVER import npm packages (`axios`, `lodash`, etc.). Prefer pure JS + `ctx.template(relPath)` + `ctx.files.*` over `node:fs` so extensions pass static import inspection with 0 warnings and run cleanly inside Node `--permission` restricted hard-isolation workers (`mode: "restricted"`).
-2. **Never Shadow Reserved Commands & Add ASCII Aliases for Native `/` Menus**: `/stop`, `/status`, `/sessions`, `/relay`, `/confirm`, `/approve`, `/reject`, and `/help` are strictly reserved by the runtime. Telegram (`[a-z0-9_]`) and Discord (`[a-z0-9_-]`) native `/` menus only accept ASCII command names—when authoring Chinese commands like `/日报`, always include a concise ASCII alias (e.g. `aliases: ["daily"]`) so native menu auto-sync covers every platform (omitting one triggers a non-blocking warning on save/inspect).
+2. **Never Shadow Reserved Commands & Add ASCII Aliases for Native `/` Menus**: `/stop`, `/status`, `/sessions`, `/relay`, `/confirm`, `/approve`, `/reject`, and `/help` are strictly reserved by the runtime. Telegram (`[a-z0-9_]`) and Discord (`[a-z0-9_-]`) native `/` menus only accept ASCII command names—when authoring non-ASCII commands (e.g. `/日报`), always include a concise ASCII alias (e.g. `aliases: ["daily"]`) so native menu auto-sync covers every platform (omitting one triggers a non-blocking warning on save/inspect).
 3. **Version Awareness, Full-Package Snapshots & Changelog Discipline**:
    - **Prefer `world_extension` write actions over raw disk edits**: ALWAYS modify extension files (`templates/*`, `lib/*`, `manifest.json`, `SKILL.md`, `index.mjs`) through `world_extension(action="write_file" | "save_package" | "save")` so World computes a full-package SHA-256 snapshot (capturing ALL package files, `changedFiles`, and `manifest.version`) and supports full-package rollback. If you ever edited package files directly on disk, immediately call `world_extension(action="reload", name, note="<changelog>", bumpVersion="patch"|"minor"|"major")` to capture the snapshot cleanly.
    - **Always write a clear changelog `note` and bump semver**: On every meaningful feature, layout, or bugfix iteration, pass a concise human-readable `note` (e.g. `"add daily schedule summary and fix empty-history guard"`) and `bumpVersion: "patch" | "minor" | "major"` (or update `manifest.version` directly)—never leave opaque `"reload"` notes.
@@ -297,7 +297,7 @@ export default function setup(api) {
    - `import_bundle(..., initialScopes?, overwrite?)` enforces safe soft-landing defaults (`mode: "restricted"` under Node `--permission` + `scopePolicy: { mode: "only", scopes: initialScopes ?? [] }`); external IM triggers require `extension_write` owner approval first.
 6. **3-Tier Self-Modification Guard**:
    - `local_desktop`: `install_pack` / `import_bundle` / `save` / `save_package` / `write_file` / `scaffold` / `set_scope_policy` syntax-checks, hot-reloads, and auto-dry-runs immediately.
-   - External IM (`trusted_controller`): may run `install_pack`, `set_config`, and `set_scope_policy` without code-write approval; custom code writes, `import_bundle`, & `delete` inspect/dry-run in isolation and create a local `extension_write` approval (`status: "approval_required"`) for owner confirmation in「待处理中心」—unless the owner explicitly enabled global `trustedAutoApprove` on desktop (`Settings › Plugins › World` or「待处理中心」), in which case trusted-controller actions execute immediately while preserving snapshots and approval history (`untrusted_member` remains strictly blocked).
+   - External IM (`trusted_controller`): may run `install_pack`, `set_config`, and `set_scope_policy` without code-write approval; custom code writes, `import_bundle`, & `delete` inspect/dry-run in isolation and create a local `extension_write` approval (`status: "approval_required"`) for owner confirmation in the Pending Center—unless the owner explicitly enabled global `trustedAutoApprove` on desktop (`Settings › Plugins › World` or the Pending Center), in which case trusted-controller actions execute immediately while preserving snapshots and approval history (`untrusted_member` remains strictly blocked).
    - `untrusted_member`: strictly limited to read-only actions (`capabilities`, `packs`, `logs`, `list`, `templates`, `read`, `list_files`, `read_file`, `get_config`, `data_files`, `commands`, `kv`, `dry_run`, `export_bundle`, `inspect_import`) plus `run` strictly for `anyone`-permission commands inside their own triggering `scopeKey` (zero privilege escalation, zero cross-scope execution).
 7. **Curated Packs, Templates & CLI Parity**:
    - Curated packs (`action="packs"` / `install_pack`): `group-digest`, `feed-catcher`, `room-sense`, `point-checkin`.

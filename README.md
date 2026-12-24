@@ -2,7 +2,7 @@
 
 Standalone full-stack PenguinHarness plugin (`Server` · `Web` · `CLI` · `Skills`) connecting PenguinHarness agents to external messaging and collaboration platforms (**QQ**, **Discord**, **Telegram**, **Feishu**, **WeChat**, and **GitHub**) through the World 4-quadrant model (Active Pull / Active Push & Actions / Passive Inbound Hook / Passive Outbound Hook).
 
-## Architecture (8 Acyclic Layers)
+## Architecture (9 Acyclic Layers)
 
 - `src/shared/` (**L0**): Pure types, Scope/Binding/Filter/Approval/Worker vocabulary, and structural host ports (`zero IO`, `zero DOM`).
 - `src/storage/` (**L1**): Independent SQLite database (`<paths.root>/world-plugin.db` via Node 24 `node:sqlite`) with automatic read-only, idempotent first-boot migration from legacy `<paths.root>/web.db` + `0o600` credential/webhook-secret vaults.
