@@ -133,5 +133,6 @@ describe("Issue #6: Heartbeat anti-premature-steer", () => {
     guard2.stop();
     expect(steered).toHaveLength(1);
     expect(steered[0]).toContain("切勿重复发送");
+    expect(steered[0]).toContain("如宿主支持");
   });
 });

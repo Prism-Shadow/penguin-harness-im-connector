@@ -5,8 +5,8 @@
  * - ZERO hardcoded robotic messages sent directly to IM behind the Agent's back.
  * - While an IM turn is actively running across ANY tool (host `exec_command`,
  *   `read_file`, `write_file`, `browser`, or `world_*`), monitors wall-clock silence:
- *   1) Stepped silent-work heartbeat (first trigger at 18s so multi-step tool chains
- *      never sit silent, then 45s backoff, up to 3 reminders per turn): steers an
+ *   1) Stepped silent-work heartbeat (first trigger at 45s so multi-step tool chains
+ *      never sit silent, then 60s backoff, up to 2 reminders per turn): steers an
  *      actionable reminder via `steerIfBusy: true` asking the Agent to call
  *      `world_send_message(text="...")` with a brief natural progress update.
  *   2) Compaction pause & single-unconsumed dedupe: NEVER stacks duplicate reminders
@@ -35,11 +35,11 @@ export const DEFAULT_MAX_SILENT_HEARTBEATS = 2;
 export const DEFAULT_PASSIVE_WINDOW_URGENT_MARGIN_MS = 75_000;
 
 export interface TurnFeedbackTimings {
-  /** Override first silent-work trigger delay (ms, default 18s). */
+  /** Override first silent-work trigger delay (ms, default 45s). */
   initialSilentHeartbeatMs?: number;
-  /** Override subsequent silent-work heartbeat interval (ms, default 45s). */
+  /** Override subsequent silent-work heartbeat interval (ms, default 60s). */
   silentHeartbeatIntervalMs?: number;
-  /** Maximum silent-work heartbeat steers per turn (default 3). */
+  /** Maximum silent-work heartbeat steers per turn (default 2). */
   maxSilentHeartbeats?: number;
   /** Override delay (ms) before firing the short passive-reply window urgency steer. */
   passiveWindowSafetyDelayMs?: number;
@@ -78,7 +78,7 @@ async function trySteerInternalReminder(
 function buildSilentHeartbeatReminder(elapsedSec: number): string {
   return (
     `[World 运行时时钟提醒] 当前 IM 任务已静默执行约 ${elapsedSec} 秒（群里尚未看到进展）。` +
-    "若你仍在执行耗时步骤且尚未给出最终结论，请调用 world_send_message(text='...') 用自然口吻向群聊同步 1 句真实进展（超数分钟任务建议改走 run_subagent 或 world_handover_scope(action='background')）；" +
+    "若你仍在执行耗时步骤且尚未给出最终结论，请调用 world_send_message(text='...') 用自然口吻向群聊同步 1 句真实进展（超数分钟任务建议委托隔离 subagent（如宿主支持）或调用 world_handover_scope(action='background')）；" +
     "若最终答复已发出，直接回复 NO_REPLY 结束，切勿重复发送。"
   );
 }
@@ -160,13 +160,15 @@ export function createTurnFeedbackGuard(args: {
     silentTimer = null;
     if (stopped || isSettled() || activeTurn.aborted || silentSentCount >= maxSilentHeartbeats) return;
 
+    // Stop silent-work timer once the turn has already delivered a visible reply.
+    if (activeTurn.repliedInTurn === true) return;
+
     // Pause during host context compaction, single-shot 0-tool replies, finalized draft replies,
-    // turns that already emitted a visible reply, and never stack duplicate unconsumed heartbeats.
+    // and never stack duplicate unconsumed heartbeats.
     if (
       activeTurn.inCompaction === true ||
       activeTurn.pendingHeartbeatSteer === true ||
       activeTurn.hasDraftReply === true ||
-      activeTurn.repliedInTurn === true ||
       activeTurn.stepCount <= 0
     ) {
       scheduleNextSilentCheck(Math.min(subsequentIntervalMs, 10_000));
