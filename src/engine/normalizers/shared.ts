@@ -82,6 +82,8 @@ export interface NormalizedFrame {
   eventId: string;
   senderId: string;
   senderLabel?: string;
+  /** Set once on the turn where an existing `senderId` changed its display name. */
+  previousSenderLabel?: string;
   mentioned: boolean;
   text: string;
   quotedMessage?: WorldQuotedMessage;

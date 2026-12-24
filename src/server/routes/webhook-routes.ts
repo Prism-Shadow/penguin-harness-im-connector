@@ -137,6 +137,20 @@ export async function handleGitHubWebhookRequest(c: Context<AppEnv>, deps: World
   if (normalized.kind === "ping") {
     return c.json({ ok: true, event: "ping", ...(normalized.zen ? { zen: normalized.zen } : {}) }, 200);
   }
+  if (normalized.kind === "installation_changed") {
+    const authInvalidated = deps.controller?.invalidateTransportAuthCache("github", account.botId) ?? false;
+    return c.json(
+      {
+        ok: true,
+        ...(deliveryId ? { deliveryId } : {}),
+        event: normalized.eventName,
+        ...(normalized.action ? { action: normalized.action } : {}),
+        authInvalidated,
+        ingested: false,
+      },
+      200,
+    );
+  }
   if (normalized.kind === "ignored") {
     return c.json(
       { ok: true, ...(deliveryId ? { deliveryId } : {}), ignored: true, ingested: false, reason: normalized.reason },

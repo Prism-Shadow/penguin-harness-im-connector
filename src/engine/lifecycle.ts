@@ -69,6 +69,10 @@ import {
   type WorldSessionRecord,
 } from "./runtime-bridge.js";
 import {
+  consumePendingSpeakerRename,
+  recordPendingSpeakerRename,
+} from "./speaker-labels.js";
+import {
   applyPassiveInboundFilters,
   attachPersistentOutputHook,
   deduplicateBindingsByScopeSession,
@@ -655,7 +659,7 @@ function recordInboundSpeaker(
   const trimmedSender = normalized.senderId.trim();
   if (!trimmedSender || trimmedSender.startsWith("bot:") || trimmedSender === "system") return;
   try {
-    host.worldState.upsertRecentSpeaker({
+    const rec = host.worldState.upsertRecentSpeaker({
       platform: normalized.platform,
       botId: initialBindings[0]?.botId ?? normalized.botId,
       senderId: trimmedSender,
@@ -664,6 +668,9 @@ function recordInboundSpeaker(
       chatLabel: initialBindings[0]?.chatLabel ?? normalized.chatLabel,
       seenAt: host.getLastEventAt()!,
     });
+    if (rec.previousSenderLabel) {
+      recordPendingSpeakerRename(host.worldState, scopeKey, trimmedSender, rec.previousSenderLabel);
+    }
   } catch {
     // Non-blocking
   }
@@ -862,9 +869,19 @@ export async function runInboundIngest(
   });
   if (filterOutcome.earlyResult) return filterOutcome.earlyResult;
 
+  const pendingPreviousLabel = consumePendingSpeakerRename(
+    host.worldState,
+    scopeKey,
+    filterOutcome.effectiveNormalized.senderId,
+  );
+  const dispatchFrame =
+    pendingPreviousLabel && pendingPreviousLabel !== filterOutcome.effectiveNormalized.senderLabel
+      ? { ...filterOutcome.effectiveNormalized, previousSenderLabel: pendingPreviousLabel }
+      : filterOutcome.effectiveNormalized;
+
   return await dispatchInboundToBindings(turnPort, {
     scopeKey,
-    normalized: filterOutcome.effectiveNormalized,
+    normalized: dispatchFrame,
     wakingBindings,
     autoCreatedSession,
     req,

@@ -58,6 +58,11 @@ import {
   rawWsDataToBytes,
   type FeishuProtoFrame,
 } from "./feishu-proto.js";
+import {
+  discardResponseBody,
+  RefreshableTokenCache,
+  type AcquiredTokenSnapshot,
+} from "../token-refresh-guard.js";
 
 export * from "./feishu-api.js";
 export * from "./feishu-enrichment.js";
@@ -95,9 +100,7 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
   private readonly explicitHeartbeatMs?: number;
   private effectiveHeartbeatMs: number;
 
-  private cachedToken = "";
-  private tokenExpiresAtMs = 0;
-  private tokenInFlight: Promise<string> | null = null;
+  private readonly tokenCache = new RefreshableTokenCache();
   private resolvedGatewayUrl: string | null = null;
   private botOpenId: string | null = null;
   private selfBotName: string | null = null;
@@ -180,15 +183,12 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     this.opts.callbacks.onStatusChange?.(this.getStatus());
   }
 
-  private async getTenantAccessToken(forceRefresh = false): Promise<string> {
-    if (!forceRefresh && this.cachedToken !== "" && Date.now() < this.tokenExpiresAtMs) {
-      return this.cachedToken;
-    }
+  private async acquireTenantAccessToken(forceRefresh = false): Promise<AcquiredTokenSnapshot> {
     if (!this.appId || !this.appSecret) {
       throw new Error("缺少飞书应用的 App ID 或 App Secret");
     }
-    if (!this.tokenInFlight) {
-      this.tokenInFlight = (async () => {
+    return this.tokenCache.acquire(
+      async () => {
         const res = await fetch(
           `${this.apiBaseUrl}/open-apis/auth/v3/tenant_access_token/internal`,
           {
@@ -209,14 +209,21 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
         }
         const expire = Number(body?.expire);
         const seconds = Number.isFinite(expire) && expire > 0 ? Math.min(expire, 7200) : 7200;
-        this.cachedToken = token;
-        this.tokenExpiresAtMs = Date.now() + Math.max(seconds - TOKEN_REFRESH_MARGIN_SEC, 1) * 1000;
-        return token;
-      })().finally(() => {
-        this.tokenInFlight = null;
-      });
-    }
-    return this.tokenInFlight;
+        return {
+          token,
+          expiresAtMs: Date.now() + Math.max(seconds - TOKEN_REFRESH_MARGIN_SEC, 1) * 1000,
+        };
+      },
+      { forceRefresh },
+    );
+  }
+
+  private async getTenantAccessToken(forceRefresh = false): Promise<string> {
+    return (await this.acquireTenantAccessToken(forceRefresh)).token;
+  }
+
+  invalidateAuthCache(): void {
+    this.tokenCache.invalidate();
   }
 
   private async apiJson<T = Record<string, unknown>>(
@@ -225,23 +232,36 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
     body?: Record<string, unknown>,
     timeoutMs = CALL_TIMEOUT_MS,
     retried = false,
+    forceRefreshToken = false,
   ): Promise<FeishuApiJsonResponse<T>> {
-    const token = await this.getTenantAccessToken(retried);
+    const acquired = await this.acquireTenantAccessToken(forceRefreshToken);
     const res = await fetch(`${this.apiBaseUrl}${pathStr}`, {
       method,
       headers: {
-        authorization: `Bearer ${token}`,
+        authorization: `Bearer ${acquired.token}`,
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (res.status === 401 && !retried) {
-      this.tokenExpiresAtMs = 0;
-      return this.apiJson<T>(method, pathStr, body, timeoutMs, true);
+      const action = this.tokenCache.decideRetry(acquired, "expired");
+      if (action !== "none") {
+        discardResponseBody(res);
+        return this.apiJson<T>(method, pathStr, body, timeoutMs, true, action === "refresh");
+      }
     }
     const parsed = (await res.json().catch(() => null)) as Record<string, unknown> | null;
     const code = typeof parsed?.code === "number" ? parsed.code : undefined;
+    if (!retried && (code === 99991663 || res.status === 403 || code === 99991672)) {
+      const action = this.tokenCache.decideRetry(
+        acquired,
+        code === 99991663 ? "expired" : "permission",
+      );
+      if (action !== "none") {
+        return this.apiJson<T>(method, pathStr, body, timeoutMs, true, action === "refresh");
+      }
+    }
     const msg = typeof parsed?.msg === "string" ? parsed.msg : undefined;
     const ok = res.ok && (code === undefined || code === 0);
     return {

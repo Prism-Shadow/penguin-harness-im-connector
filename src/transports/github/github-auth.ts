@@ -15,6 +15,11 @@ import {
   type WorldTransportCredentials,
   type WorldTransportProbeResult,
 } from "../types.js";
+import {
+  discardResponseBody,
+  RefreshableTokenCache,
+  type AcquiredTokenSnapshot,
+} from "../token-refresh-guard.js";
 
 export const GITHUB_CALL_TIMEOUT_MS = 15_000;
 export const GITHUB_TOKEN_REFRESH_MARGIN_MS = 2 * 60_000;
@@ -197,13 +202,15 @@ export class GitHubAuthClient {
 
   private readonly baseSecrets: string[];
   private readonly runtimeSecrets = new Set<string>();
+  private readonly tokenCache: RefreshableTokenCache;
   private loadedPemCache: string | null = null;
-  private cachedInstallToken: string | null = null;
-  private cachedInstallTokenExpiresAtMs = 0;
-  private installTokenInflight: Promise<string> | null = null;
   private selfSlug: string | null = null;
 
-  constructor(input: { credentials: WorldTransportCredentials; apiBaseUrl: string }) {
+  constructor(input: {
+    credentials: WorldTransportCredentials;
+    apiBaseUrl: string;
+    permissionRefreshCooldownMs?: number;
+  }) {
     const creds = input.credentials;
     this.appId = (creds.appId ?? "").trim();
     this.installationId = (creds.installationId ?? "").trim();
@@ -211,6 +218,11 @@ export class GitHubAuthClient {
     this.privateKeyPemInline = normalizePem(creds.privateKeyPem);
     this.directToken = (creds.token ?? creds.botToken ?? "").trim();
     this.apiBaseUrl = input.apiBaseUrl;
+    this.tokenCache = new RefreshableTokenCache(
+      input.permissionRefreshCooldownMs !== undefined
+        ? { cooldownMs: input.permissionRefreshCooldownMs }
+        : undefined,
+    );
     this.baseSecrets = [
       ...collectCredentialSecrets(creds),
       ...(creds.webhookSecret?.trim() ? [creds.webhookSecret.trim()] : []),
@@ -361,9 +373,29 @@ export class GitHubAuthClient {
       Number.isFinite(parsedExp) && parsedExp > Date.now()
         ? parsedExp
         : Date.now() + GITHUB_DEFAULT_TOKEN_TTL_MS;
-    this.cachedInstallToken = token;
-    this.cachedInstallTokenExpiresAtMs = expiresAtMs;
     return { ok: true, status: res.status, token, expiresAtMs };
+  }
+
+  private async acquireAppToken(
+    forceRefresh = false,
+    signal?: AbortSignal,
+  ): Promise<AcquiredTokenSnapshot> {
+    return this.tokenCache.acquire(
+      async () => {
+        const jwt = await this.createAppJwt();
+        const exchanged = await this.exchangeInstallationToken(jwt, signal);
+        if (!exchanged.ok || !exchanged.token) {
+          throw new Error(
+            `获取 GitHub Installation Access Token 失败 (HTTP ${exchanged.status}): ${exchanged.errorMessage ?? "unknown"}`,
+          );
+        }
+        return {
+          token: exchanged.token,
+          expiresAtMs: exchanged.expiresAtMs ?? Date.now() + GITHUB_DEFAULT_TOKEN_TTL_MS,
+        };
+      },
+      { forceRefresh, refreshMarginMs: GITHUB_TOKEN_REFRESH_MARGIN_MS },
+    );
   }
 
   async getAuthToken(forceRefresh = false, signal?: AbortSignal): Promise<string> {
@@ -373,38 +405,13 @@ export class GitHubAuthClient {
       }
       return this.directToken;
     }
+    const snap = await this.acquireAppToken(forceRefresh, signal);
+    return snap.token;
+  }
 
-    if (
-      !forceRefresh &&
-      this.cachedInstallToken &&
-      Date.now() < this.cachedInstallTokenExpiresAtMs - GITHUB_TOKEN_REFRESH_MARGIN_MS
-    ) {
-      return this.cachedInstallToken;
-    }
-
-    if (!forceRefresh && this.installTokenInflight) {
-      return this.installTokenInflight;
-    }
-
-    const task = (async () => {
-      const jwt = await this.createAppJwt();
-      const exchanged = await this.exchangeInstallationToken(jwt, signal);
-      if (!exchanged.ok || !exchanged.token) {
-        throw new Error(
-          `获取 GitHub Installation Access Token 失败 (HTTP ${exchanged.status}): ${exchanged.errorMessage ?? "unknown"}`,
-        );
-      }
-      return exchanged.token;
-    })();
-
-    this.installTokenInflight = task;
-    try {
-      return await task;
-    } finally {
-      if (this.installTokenInflight === task) {
-        this.installTokenInflight = null;
-      }
-    }
+  /** Clears the cached GitHub App Installation Access Token so the next call exchanges a fresh one. */
+  invalidateInstallToken(): void {
+    this.tokenCache.invalidate();
   }
 
   async fetchWithAuth(
@@ -416,7 +423,9 @@ export class GitHubAuthClient {
       signal?: AbortSignal;
     } = {},
   ): Promise<Response> {
-    const token = await this.getAuthToken(false, init.signal);
+    const appMode = this.isAppAuthMode();
+    const acquired = appMode ? await this.acquireAppToken(false, init.signal) : null;
+    const token = acquired ? acquired.token : await this.getAuthToken(false, init.signal);
     const timeoutSignal = AbortSignal.timeout(GITHUB_CALL_TIMEOUT_MS);
     const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
 
@@ -427,21 +436,30 @@ export class GitHubAuthClient {
       signal,
     });
 
-    // Retry once on 401 when using cached GitHub App installation token
-    if (res.status === 401 && this.isAppAuthMode()) {
-      this.cachedInstallToken = null;
-      this.cachedInstallTokenExpiresAtMs = 0;
-      const refreshedToken = await this.getAuthToken(true, init.signal);
-      const retryTimeout = AbortSignal.timeout(GITHUB_CALL_TIMEOUT_MS);
-      const retrySignal = init.signal
-        ? AbortSignal.any([init.signal, retryTimeout])
-        : retryTimeout;
-      res = await fetch(url, {
-        method: init.method ?? "GET",
-        headers: buildGitHubHeaders(refreshedToken, init.headers),
-        ...(init.body !== undefined ? { body: init.body } : {}),
-        signal: retrySignal,
-      });
+    if (appMode && acquired && (res.status === 401 || res.status === 403)) {
+      const isRateLimited403 =
+        res.status === 403 &&
+        (res.headers.get("x-ratelimit-remaining") === "0" || Boolean(res.headers.get("retry-after")));
+      if (!isRateLimited403) {
+        const retryAction = this.tokenCache.decideRetry(
+          acquired,
+          res.status === 401 ? "expired" : "permission",
+        );
+        if (retryAction !== "none") {
+          discardResponseBody(res);
+          const refreshed = await this.acquireAppToken(retryAction === "refresh", init.signal);
+          const retryTimeout = AbortSignal.timeout(GITHUB_CALL_TIMEOUT_MS);
+          const retrySignal = init.signal
+            ? AbortSignal.any([init.signal, retryTimeout])
+            : retryTimeout;
+          res = await fetch(url, {
+            method: init.method ?? "GET",
+            headers: buildGitHubHeaders(refreshed.token, init.headers),
+            ...(init.body !== undefined ? { body: init.body } : {}),
+            signal: retrySignal,
+          });
+        }
+      }
     }
 
     return res;

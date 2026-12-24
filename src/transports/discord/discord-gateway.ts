@@ -513,6 +513,40 @@ export class DiscordGatewayClient {
     }
   }
 
+  private handleGuildRoleUpsert(d: Record<string, unknown>): void {
+    const guildId = d.guild_id != null ? String(d.guild_id) : "";
+    const role = isRecord(d.role) ? d.role : null;
+    const roleId = role?.id != null ? String(role.id) : "";
+    if (!guildId || !role || !roleId) return;
+    // Only patch role maps already seeded by GUILD_CREATE (avoid partial map missing @everyone)
+    const rolesMap = this.guildRolesCache.get(guildId);
+    if (!rolesMap) return;
+    rolesMap.set(roleId, parsePermissionBits(role.permissions));
+  }
+
+  private handleGuildRoleDelete(d: Record<string, unknown>): void {
+    const guildId = d.guild_id != null ? String(d.guild_id) : "";
+    const roleId = d.role_id != null ? String(d.role_id) : "";
+    if (!guildId || !roleId) return;
+    this.guildRolesCache.get(guildId)?.delete(roleId);
+    const botRoles = this.guildBotRolesCache.get(guildId);
+    if (botRoles) {
+      this.guildBotRolesCache.set(guildId, botRoles.filter((id) => id !== roleId));
+    }
+  }
+
+  private handleGuildMemberUpdate(d: Record<string, unknown>): void {
+    const guildId = d.guild_id != null ? String(d.guild_id) : "";
+    const u = isRecord(d.user) ? d.user : null;
+    const uid = u?.id != null ? String(u.id) : "";
+    if (!guildId || !uid || !Array.isArray(d.roles)) return;
+    const selfIds = new Set(
+      [this.host.getSelfId(), this.host.getApplicationId(), this.host.botId].filter(Boolean),
+    );
+    if (!selfIds.has(uid)) return;
+    this.guildBotRolesCache.set(guildId, d.roles.map((r) => String(r)).filter(Boolean));
+  }
+
   /** Handles `READY` dispatch: persists session ID, bot identity, and marks transport connected. */
   private handleReadyEvent(d: Record<string, unknown>): void {
     if (typeof d.session_id === "string") this.sessionId = d.session_id;
@@ -556,6 +590,16 @@ export class DiscordGatewayClient {
         return;
       case "GUILD_CREATE":
         this.handleGuildCreate(d);
+        return;
+      case "GUILD_ROLE_CREATE":
+      case "GUILD_ROLE_UPDATE":
+        this.handleGuildRoleUpsert(d);
+        return;
+      case "GUILD_ROLE_DELETE":
+        this.handleGuildRoleDelete(d);
+        return;
+      case "GUILD_MEMBER_UPDATE":
+        this.handleGuildMemberUpdate(d);
         return;
       case "CHANNEL_CREATE":
       case "CHANNEL_UPDATE":

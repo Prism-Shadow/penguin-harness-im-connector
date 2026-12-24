@@ -15,6 +15,11 @@ import type {
   WorldTransportStatusInfo,
 } from "../../shared/vocabulary.js";
 import {
+  discardResponseBody,
+  RefreshableTokenCache,
+  type AcquiredTokenSnapshot,
+} from "../token-refresh-guard.js";
+import {
   OFFICIAL_API_BASE_URLS,
   TRANSPORT_STATE_LABELS,
   collectCredentialSecrets,
@@ -128,9 +133,7 @@ export class QQWorldTransport implements WorldPlatformTransport {
   private readonly configuredGatewayUrl?: string;
   private readonly secrets: string[];
 
-  private cachedToken = "";
-  private tokenExpiresAtMs = 0;
-  private tokenInFlight: Promise<string> | null = null;
+  private readonly tokenCache = new RefreshableTokenCache();
   private resolvedGatewayUrl: string | null = null;
 
   private readonly replySeqByMsgId = new Map<string, number>();
@@ -235,15 +238,12 @@ export class QQWorldTransport implements WorldPlatformTransport {
     this.opts.callbacks.onStatusChange?.(this.getStatus());
   }
 
-  private async getAccessToken(forceRefresh = false): Promise<string> {
-    if (!forceRefresh && this.cachedToken !== "" && Date.now() < this.tokenExpiresAtMs) {
-      return this.cachedToken;
-    }
+  private async acquireAccessToken(forceRefresh = false): Promise<AcquiredTokenSnapshot> {
     if (!this.appId || !this.appSecret) {
       throw new Error("缺少 QQ 机器人的 App ID 或 App Secret");
     }
-    if (!this.tokenInFlight) {
-      this.tokenInFlight = (async () => {
+    return this.tokenCache.acquire(
+      async () => {
         const res = await fetch(`${this.apiBaseUrl}/app/getAppAccessToken`, {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -260,14 +260,21 @@ export class QQWorldTransport implements WorldPlatformTransport {
         }
         const ttl = Number(body?.expires_in);
         const seconds = Number.isFinite(ttl) && ttl > 0 ? Math.min(ttl, 7200) : 7200;
-        this.cachedToken = accessToken;
-        this.tokenExpiresAtMs = Date.now() + Math.max(seconds - TOKEN_REFRESH_MARGIN_SEC, 1) * 1000;
-        return accessToken;
-      })().finally(() => {
-        this.tokenInFlight = null;
-      });
-    }
-    return this.tokenInFlight;
+        return {
+          token: accessToken,
+          expiresAtMs: Date.now() + Math.max(seconds - TOKEN_REFRESH_MARGIN_SEC, 1) * 1000,
+        };
+      },
+      { forceRefresh },
+    );
+  }
+
+  private async getAccessToken(forceRefresh = false): Promise<string> {
+    return (await this.acquireAccessToken(forceRefresh)).token;
+  }
+
+  invalidateAuthCache(): void {
+    this.tokenCache.invalidate();
   }
 
   private async apiRequest<T = Record<string, unknown>>(
@@ -275,20 +282,28 @@ export class QQWorldTransport implements WorldPlatformTransport {
     pathStr: string,
     body?: Record<string, unknown>,
     retried = false,
+    forceRefreshToken = false,
   ): Promise<{ ok: boolean; status: number; data: T | null; rawText?: string }> {
-    const token = await this.getAccessToken(retried);
+    const acquired = await this.acquireAccessToken(forceRefreshToken);
     const res = await fetch(`${this.apiBaseUrl}${pathStr}`, {
       method,
       headers: {
-        authorization: `QQBot ${token}`,
+        authorization: `QQBot ${acquired.token}`,
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
     });
-    if (res.status === 401 && !retried) {
-      this.tokenExpiresAtMs = 0;
-      return this.apiRequest<T>(method, pathStr, body, true);
+    const isMarkdownPayload = body?.msg_type === 2;
+    if (!retried && (res.status === 401 || (res.status === 403 && !isMarkdownPayload))) {
+      const action = this.tokenCache.decideRetry(
+        acquired,
+        res.status === 401 ? "expired" : "permission",
+      );
+      if (action !== "none") {
+        discardResponseBody(res);
+        return this.apiRequest<T>(method, pathStr, body, true, action === "refresh");
+      }
     }
     const rawText = await res.text().catch(() => "");
     let data: T | null = null;

@@ -71,6 +71,22 @@ function resolveSpeakerName(m, botName) {
   return "群成员";
 }
 
+function resolveSpeakerIdentityKey(m, botName) {
+  const label = typeof m?.senderLabel === "string" ? m.senderLabel.trim() : "";
+  const id = typeof m?.senderId === "string" ? m.senderId.trim() : "";
+  if (m?.direction === "outbound" || id.startsWith("bot:") || BOT_PLACEHOLDER_RE.test(label)) {
+    return "__bot__";
+  }
+  if (id) return `id:${id}`;
+  return `name:${resolveSpeakerName(m, botName)}`;
+}
+
+function hasExplicitSpeakerLabel(m) {
+  const label = typeof m?.senderLabel === "string" ? m.senderLabel.trim() : "";
+  if (!label) return false;
+  return !BOT_PLACEHOLDER_RE.test(label);
+}
+
 function isLikelyQuestion(text) {
   return QUESTION_END_RE.test(text) || QUESTION_HINT_RE.test(text);
 }
@@ -82,17 +98,33 @@ function isLikelyQuestion(text) {
 export function computeGroupStats(rawMessages, opts = {}) {
   const botName = opts?.botName;
   const messages = filterDigestMessages(rawMessages);
-  const speakerCounts = new Map();
+  const speakerStats = new Map();
   const hourlyHistogram = Array.from({ length: 24 }, () => 0);
   let linkCount = 0;
   let minTs = Infinity;
   let maxTs = -Infinity;
 
   for (const m of messages) {
-    const speaker = resolveSpeakerName(m, botName);
-    speakerCounts.set(speaker, (speakerCounts.get(speaker) || 0) + 1);
-
+    const key = resolveSpeakerIdentityKey(m, botName);
+    const label = resolveSpeakerName(m, botName);
+    const explicit = hasExplicitSpeakerLabel(m) || (key === "__bot__" && Boolean(cleanBotLabel(botName, "")));
     const ts = typeof m.createdAtMs === "number" && Number.isFinite(m.createdAtMs) ? m.createdAtMs : 0;
+    const prev = speakerStats.get(key);
+    if (!prev) {
+      speakerStats.set(key, { count: 1, latestLabel: label, latestTs: ts, hasExplicitLabel: explicit });
+    } else {
+      prev.count += 1;
+      const isNewerOrSame = (ts === 0 && prev.latestTs === 0) || (ts > 0 && ts >= prev.latestTs);
+      if (isNewerOrSame && (explicit || !prev.hasExplicitLabel)) {
+        prev.latestLabel = label;
+        prev.hasExplicitLabel = prev.hasExplicitLabel || explicit;
+      } else if (explicit && !prev.hasExplicitLabel) {
+        prev.latestLabel = label;
+        prev.hasExplicitLabel = true;
+      }
+      if (ts > prev.latestTs) prev.latestTs = ts;
+    }
+
     if (ts > 0) {
       if (ts < minTs) minTs = ts;
       if (ts > maxTs) maxTs = ts;
@@ -106,13 +138,13 @@ export function computeGroupStats(rawMessages, opts = {}) {
   }
 
   const total = messages.length;
-  const topSpeakers = [...speakerCounts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  const topSpeakers = [...speakerStats.values()]
+    .sort((a, b) => b.count - a.count || a.latestLabel.localeCompare(b.latestLabel))
     .slice(0, 6)
-    .map(([name, count]) => ({
-      name,
-      count,
-      share: total > 0 ? Math.round((count / total) * 100) : 0,
+    .map((entry) => ({
+      name: entry.latestLabel,
+      count: entry.count,
+      share: total > 0 ? Math.round((entry.count / total) * 100) : 0,
     }));
 
   let peakHour = 0;
@@ -128,15 +160,16 @@ export function computeGroupStats(rawMessages, opts = {}) {
   const unansweredQuestions = [];
   for (let i = 0; i < messages.length; i += 1) {
     const m = messages[i];
-    if (m.direction === "outbound" || String(m.senderId || "").startsWith("bot:")) continue;
+    const askerKey = resolveSpeakerIdentityKey(m, botName);
+    if (askerKey === "__bot__") continue;
     const body = String(m.body || "").trim();
     if (!isLikelyQuestion(body)) continue;
-    const asker = resolveSpeakerName(m, botName);
+    const asker = speakerStats.get(askerKey)?.latestLabel || resolveSpeakerName(m, botName);
     const lookahead = messages.slice(i + 1, i + 4);
     const hasDifferentResponder = lookahead.some((next) => {
-      const nextSpeaker = resolveSpeakerName(next, botName);
+      const nextKey = resolveSpeakerIdentityKey(next, botName);
       const nextBody = String(next.body || "").trim();
-      return nextSpeaker !== asker && !isLikelyQuestion(nextBody) && nextBody.length >= 6;
+      return nextKey !== askerKey && !isLikelyQuestion(nextBody) && nextBody.length >= 6;
     });
     if (!hasDifferentResponder) {
       unansweredQuestions.push({
@@ -152,7 +185,7 @@ export function computeGroupStats(rawMessages, opts = {}) {
 
   return {
     messageCount: total,
-    activeSpeakers: speakerCounts.size,
+    activeSpeakers: speakerStats.size,
     topSpeakers,
     hourlyHistogram,
     peakHour,

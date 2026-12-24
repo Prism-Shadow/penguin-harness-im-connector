@@ -270,7 +270,7 @@ describe("Round 42 C49: getScopeHistory local_db & remote speaker-label enrichme
         scopeKey,
         eventId: "ev_in_named",
         platform: "qq",
-        senderId: "user_same_scope",
+        senderId: "user_custom_only",
         senderLabel: "自定义昵称",
         direction: "inbound",
         body: "保留已有昵称",

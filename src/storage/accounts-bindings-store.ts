@@ -610,6 +610,18 @@ export class AccountsBindingsStore {
     const senderId = input.senderId.trim();
     const senderLabel = input.senderLabel?.trim() || null;
     const now = input.seenAt ?? new Date().toISOString();
+    const existingRow = this.db
+      .prepare(
+        "SELECT sender_label, scope_key FROM world_recent_speakers WHERE platform = ? AND bot_id = ? AND sender_id = ?",
+      )
+      .get(input.platform, input.botId, senderId) as
+      | { sender_label?: unknown; scope_key?: unknown }
+      | undefined;
+    const sameScope = typeof existingRow?.scope_key === "string" && existingRow.scope_key === input.scopeKey;
+    const prevLabel =
+      sameScope && typeof existingRow?.sender_label === "string" && existingRow.sender_label.trim()
+        ? existingRow.sender_label.trim()
+        : undefined;
     this.db
       .prepare(
         `INSERT INTO world_recent_speakers
@@ -636,7 +648,10 @@ export class AccountsBindingsStore {
         "SELECT * FROM world_recent_speakers WHERE platform = ? AND bot_id = ? AND sender_id = ?",
       )
       .get(input.platform, input.botId, senderId) as Record<string, unknown>;
-    return mapRecentSpeakerRow(row);
+    const mapped = mapRecentSpeakerRow(row);
+    return prevLabel && senderLabel && prevLabel !== senderLabel
+      ? { ...mapped, previousSenderLabel: prevLabel }
+      : mapped;
   }
 
   listRecentSpeakers(filter?: {
@@ -648,11 +663,11 @@ export class AccountsBindingsStore {
       filter?.platform && filter?.botId
         ? (this.db
             .prepare(
-              "SELECT * FROM world_recent_speakers WHERE platform = ? AND bot_id = ? ORDER BY last_seen_at DESC LIMIT 50",
+              "SELECT * FROM world_recent_speakers WHERE platform = ? AND bot_id = ? ORDER BY last_seen_at DESC LIMIT 200",
             )
             .all(filter.platform, filter.botId) as Record<string, unknown>[])
         : (this.db
-            .prepare("SELECT * FROM world_recent_speakers ORDER BY last_seen_at DESC LIMIT 100")
+            .prepare("SELECT * FROM world_recent_speakers ORDER BY last_seen_at DESC LIMIT 200")
             .all() as Record<string, unknown>[]);
     return rows.map(mapRecentSpeakerRow);
   }

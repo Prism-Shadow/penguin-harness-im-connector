@@ -204,6 +204,8 @@ export interface WorldTrustedControllerRecord {
 export interface WorldRecentSpeakerRecord {
   senderId: string;
   senderLabel?: string;
+  /** Populated on the single upsert where an existing speaker's display name changed. */
+  previousSenderLabel?: string;
   platform: WorldPlatform;
   botId: string;
   scopeKey: string;

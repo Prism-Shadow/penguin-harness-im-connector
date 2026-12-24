@@ -271,7 +271,14 @@ export async function getScopeHistory(
   );
   const cleanedLocal =
     opts.includeSystemNoise === true ? queried.messages : sanitizePlatformHistoryNoise(queried.messages);
-  const finalMessages = enrichHistoryMessagesSpeakerLabels(port.worldState, trimmedKey, platform, botId, cleanedLocal);
+  const finalMessages = enrichHistoryMessagesSpeakerLabels(
+    port.worldState,
+    trimmedKey,
+    platform,
+    botId,
+    cleanedLocal,
+    { normalizeStaleLabels: true },
+  );
   const fallbackNotice = remoteFailure
     ? `${remoteFailure.errorMessage}${
         queried.retained

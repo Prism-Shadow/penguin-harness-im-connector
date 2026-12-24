@@ -894,4 +894,5 @@ export class WorldLiveController {
   private deliverOutbound(args: DeliverOutboundArgs): Promise<WorldOutboxReceipt> {
     return deliverOutbound(buildDeliveryPort(this.portsSource), args);
   }
+  invalidateTransportAuthCache(platform: WorldPlatform, botId: string): boolean { return this.transportSupervisor.invalidateAuthCache(platform, botId); }
 }
