@@ -274,21 +274,39 @@ export function buildSendMessageTool(
         if (result.ok && isSameTriggerScope) {
           controller.markTurnUserVisibleReply?.(ctx.sessionId, resolved.target.scopeKey, { replied: true });
         }
+        if (result.ok) {
+          const compactReceipt = result.receipt
+            ? {
+                id: result.receipt.id,
+                deliveredAt: result.receipt.deliveredAt,
+                ...(result.receipt.remoteMessageId ? { remoteMessageId: result.receipt.remoteMessageId } : {}),
+              }
+            : undefined;
+          const compactDelivery = result.delivery
+            ? { id: result.delivery.id, state: result.delivery.state }
+            : undefined;
+          return yield* emitJsonResult(execCtx, {
+            ok: true,
+            scopeKey: resolved.target.scopeKey,
+            chatLabel: resolved.target.chatLabel,
+            ...(replyToMessageId ? { replyToMessageId } : {}),
+            ...(attachments.length > 0 ? { attachmentCount: attachments.length } : {}),
+            ...(isSameTriggerScope
+              ? {
+                  hint: "已直达当前空间；若最终答复已完整发出，请直接回复 NO_REPLY 避免重复发两遍。",
+                }
+              : {}),
+            ...(compactReceipt ? { receipt: compactReceipt } : {}),
+            ...(compactDelivery ? { delivery: compactDelivery } : {}),
+          });
+        }
         return yield* emitJsonResult(execCtx, {
-          ok: result.ok,
+          ok: false,
           scopeKey: resolved.target.scopeKey,
           chatLabel: resolved.target.chatLabel,
-          ...(replyToMessageId ? { replyToMessageId } : {}),
-          ...(attachments.length > 0 ? { attachmentCount: attachments.length } : {}),
           ...(result.code ? { code: result.code } : {}),
           reason: result.reason,
-          ...(result.ok && isSameTriggerScope
-            ? {
-                hint: "已直接投递至当前触发空间；若本轮结果已完整发出且无需额外说明，请直接回复 NO_REPLY 避免重复发两遍。",
-              }
-            : {}),
-          ...(result.receipt ? { receipt: result.receipt } : {}),
-          ...(result.delivery ? { delivery: result.delivery } : {}),
+          ...(result.receipt?.transportError ? { transportError: result.receipt.transportError } : {}),
         });
       } catch (err) {
         const info = extractErrorInfo(err);

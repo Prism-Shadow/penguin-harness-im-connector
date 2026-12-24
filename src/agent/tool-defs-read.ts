@@ -354,6 +354,21 @@ export function buildInspectCapabilitiesTool(
   };
 }
 
+function compactHistoryMessagesForTool(
+  messages: WorldScopeMessagesResponse["messages"],
+): Array<Record<string, unknown>> {
+  return messages.map((m) => ({
+    id: m.id,
+    eventId: m.eventId,
+    senderId: m.senderId,
+    ...(m.senderLabel ? { senderLabel: m.senderLabel } : {}),
+    direction: m.direction,
+    body: m.body,
+    ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
+    createdAtMs: m.createdAtMs,
+  }));
+}
+
 function formatControllerHistoryPayload(
   scopeKey: string,
   chatLabel: string,
@@ -363,6 +378,8 @@ function formatControllerHistoryPayload(
     typeof queried.latestSeq === "number" && Number.isFinite(queried.latestSeq)
       ? queried.latestSeq
       : queried.messages.reduce((max, m) => Math.max(max, m.id), 0);
+  const platform = queried.messages[0]?.platform;
+  const compactMessages = compactHistoryMessagesForTool(queried.messages);
   if (queried.source === "remote") {
     return {
       ok: true,
@@ -371,12 +388,13 @@ function formatControllerHistoryPayload(
       coverage: queried.coverage,
       complete: queried.complete,
       scopeKey,
+      ...(platform ? { platform } : {}),
       chatLabel,
       retained: true,
       count: queried.count,
       latestSeq,
-      returned: queried.messages.length,
-      messages: queried.messages,
+      returned: compactMessages.length,
+      messages: compactMessages,
       ...(queried.notice ? { notice: queried.notice } : {}),
     };
   }
@@ -414,12 +432,13 @@ function formatControllerHistoryPayload(
     coverage: "partial",
     complete: false,
     scopeKey,
+    ...(platform ? { platform } : {}),
     chatLabel,
     retained: true,
     count: queried.count,
     latestSeq,
-    returned: queried.messages.length,
-    messages: queried.messages,
+    returned: compactMessages.length,
+    messages: compactMessages,
     ...(queried.notice ? { notice: queried.notice, note: queried.notice } : {}),
     ...remoteErrExtra,
   };
