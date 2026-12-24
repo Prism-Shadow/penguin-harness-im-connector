@@ -1,6 +1,7 @@
 /**
  * Issue #5: Cross-platform `/new` (alias `/reset`) session rotation command,
- * reserved verb protection, native `commands.sync` parity, and `group_reopen` approval preservation.
+ * reserved verb protection, native Discord `/reset` routing, unmentioned owner rotation,
+ * and `group_reopen` approval preservation.
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -42,10 +43,10 @@ describe("Issue #5: Cross-platform /new (alias /reset) session rotation", () => 
     expect(SYSTEM_RESERVED_COMMANDS.has("reset")).toBe(true);
     expect(isUnifiedControlCommand("/new")).toBe(true);
     expect(isUnifiedControlCommand("/reset")).toBe(true);
-    expect(isUnifiedControlCommand("/reset@AkarinBot")).toBe(true);
+    expect(isUnifiedControlCommand("/reset@DemoBot")).toBe(true);
 
     const registry = new WorldCommandRegistry();
-    const matchReset = registry.resolveCommand("/reset", "qq/1906706705/group/G_RESET");
+    const matchReset = registry.resolveCommand("/reset", "qq/bot_qq_demo/group/G_RESET");
     expect(matchReset?.kind).toBe("builtin");
     expect(matchReset?.spec.name).toBe("new");
     expect(matchReset?.spec.permission).toBe("trusted_owner");
@@ -55,27 +56,50 @@ describe("Issue #5: Cross-platform /new (alias /reset) session rotation", () => 
     expect(synced).toContain("reset");
   });
 
-  it("rotates QQ group binding for trusted owner on /reset and routes untrusted member to group_reopen approval", async () => {
+  it("rotates bindings on both mentioned & unmentioned owner /reset, prevents unmentioned untrusted spam, and handles Discord native /reset", async () => {
     const { worldState, history } = createTempRepos("world-issue5-reset-");
-    const scopeKey = "qq/1906706705/group/G_RESET";
+    const qqScope = "qq/bot_qq_demo/group/G_RESET";
+    const dcScope = "discord/bot_dc_demo/group/ch_reset";
+
     worldState.upsertAccount({
-      name: "qq-akarin",
+      name: "qq-demo",
       platform: "qq",
-      botId: "1906706705",
-      botLabel: "阿卡林酱",
+      botId: "bot_qq_demo",
+      botLabel: "DemoQQBot",
       agentId: "agent-1",
       config: {
-        controllers: [{ senderId: "owner_1", label: "Helian", grantedAt: new Date().toISOString() }],
+        controllers: [{ senderId: "owner_1", label: "OwnerOne", grantedAt: new Date().toISOString() }],
       },
     });
     worldState.upsertBinding({
       name: "qq-reset-group",
-      scopeKey,
+      scopeKey: qqScope,
       sessionId: "sess-old-1",
-      botId: "1906706705",
+      botId: "bot_qq_demo",
       platform: "qq",
       chatKind: "group",
-      chatLabel: "研发群",
+      chatLabel: "测试群",
+      on: "mention",
+      retainHistory: true,
+    });
+    worldState.upsertAccount({
+      name: "dc-demo",
+      platform: "discord",
+      botId: "bot_dc_demo",
+      botLabel: "DemoDiscordBot",
+      agentId: "agent-1",
+      config: {
+        controllers: [{ senderId: "dc_owner_1", label: "OwnerOne", grantedAt: new Date().toISOString() }],
+      },
+    });
+    worldState.upsertBinding({
+      name: "dc-reset-channel",
+      scopeKey: dcScope,
+      sessionId: "sess-dc-old",
+      botId: "bot_dc_demo",
+      platform: "discord",
+      chatKind: "group",
+      chatLabel: "#general",
       on: "mention",
       retainHistory: true,
     });
@@ -87,7 +111,7 @@ describe("Issue #5: Cross-platform /new (alias /reset) session rotation", () => 
       keepLoaded: () => {},
     };
     const sessions: WorldHostSessions = {
-      findById: (id) => ({ sessionId: id, projectId: "proj-1", agentId: "agent-1", title: "研发群" }),
+      findById: (id) => ({ sessionId: id, projectId: "proj-1", agentId: "agent-1", title: "测试群" }),
     };
     const channels: WorldHostChannels = {
       get: () => ({ subscribe: () => () => {} }),
@@ -105,50 +129,92 @@ describe("Issue #5: Cross-platform /new (alias /reset) session rotation", () => 
           sessionId: `sess-fresh-${createdCounter}`,
           projectId: args.projectId,
           agentId: args.agentId,
-          title: args.title ?? "研发群",
+          title: args.title ?? "测试群",
         };
       },
     });
     await controller.start();
     cleanups.push(() => controller.stop());
 
-    // 1. Untrusted group member sending /reset triggers group_reopen approval without mutating binding
-    const untrusted = await controller.ingestFrame({
+    // 1. Unmentioned untrusted /reset in on:mention group is ignored (no approval spam)
+    const unmentionedUntrusted = await controller.ingestFrame({
       platform: "qq",
-      botId: "1906706705",
-      scopeKey,
+      botId: "bot_qq_demo",
+      scopeKey: qqScope,
       frame: {
-        t: "GROUP_AT_MESSAGE_CREATE",
+        t: "GROUP_MESSAGE_CREATE",
         d: {
-          id: "msg_untrusted_reset",
+          id: "msg_unmentioned_untrusted",
           group_openid: "G_RESET",
           content: "/reset",
-          author: { member_openid: "random_user", username: "路人" },
+          author: { member_openid: "member_2", username: "MemberTwo" },
         },
       },
     });
-    expect(untrusted.outcome).toBe("approval_requested");
-    expect(untrusted.approval?.kind).toBe("group_reopen");
+    expect(unmentionedUntrusted.outcome).toBe("ignored");
+    expect(unmentionedUntrusted.reason).toBe("not_mentioned");
     expect(worldState.findBinding("qq-reset-group")?.sessionId).toBe("sess-old-1");
 
-    // 2. Trusted owner sending /reset rotates binding immediately to a fresh session
-    const rotated = await controller.ingestFrame({
+    // 2. Mentioned untrusted /reset triggers group_reopen approval without mutating binding
+    const mentionedUntrusted = await controller.ingestFrame({
       platform: "qq",
-      botId: "1906706705",
-      scopeKey,
+      botId: "bot_qq_demo",
+      scopeKey: qqScope,
       frame: {
         t: "GROUP_AT_MESSAGE_CREATE",
         d: {
-          id: "msg_owner_reset",
+          id: "msg_mentioned_untrusted",
           group_openid: "G_RESET",
           content: "/reset",
-          author: { member_openid: "owner_1", username: "Helian" },
+          author: { member_openid: "member_2", username: "MemberTwo" },
         },
       },
     });
-    expect(rotated.outcome).toBe("rotated");
-    expect(rotated.oldSessionId).toBe("sess-old-1");
-    expect(rotated.newSessionId).toBe("sess-fresh-1");
+    expect(mentionedUntrusted.outcome).toBe("approval_requested");
+    expect(mentionedUntrusted.approval?.kind).toBe("group_reopen");
+    expect(worldState.findBinding("qq-reset-group")?.sessionId).toBe("sess-old-1");
+
+    // 3. Unmentioned trusted owner /reset in on:mention group STILL rotates binding cleanly (no orphan session!)
+    const unmentionedOwner = await controller.ingestFrame({
+      platform: "qq",
+      botId: "bot_qq_demo",
+      scopeKey: qqScope,
+      frame: {
+        t: "GROUP_MESSAGE_CREATE",
+        d: {
+          id: "msg_unmentioned_owner",
+          group_openid: "G_RESET",
+          content: "/reset",
+          author: { member_openid: "owner_1", username: "OwnerOne" },
+        },
+      },
+    });
+    expect(unmentionedOwner.outcome).toBe("rotated");
+    expect(unmentionedOwner.bindingNames).toEqual(["qq-reset-group"]);
+    expect(unmentionedOwner.oldSessionId).toBe("sess-old-1");
+    expect(unmentionedOwner.newSessionId).toBe("sess-fresh-1");
     expect(worldState.findBinding("qq-reset-group")?.sessionId).toBe("sess-fresh-1");
+
+    // 4. Native Discord INTERACTION_CREATE /reset routes via BUILTIN_DISCORD_SLASH_VERBS and rotates binding
+    const dcRotated = await controller.ingestFrame({
+      platform: "discord",
+      botId: "bot_dc_demo",
+      scopeKey: dcScope,
+      frame: {
+        t: "INTERACTION_CREATE",
+        d: {
+          id: "inter_dc_reset_1",
+          type: 2,
+          channel_id: "ch_reset",
+          guild_id: "guild_1",
+          member: { user: { id: "dc_owner_1", username: "OwnerOne" } },
+          data: { name: "reset", options: [] },
+        },
+      },
+    });
+    expect(dcRotated.outcome).toBe("rotated");
+    expect(dcRotated.oldSessionId).toBe("sess-dc-old");
+    expect(dcRotated.newSessionId).toBe("sess-fresh-2");
+    expect(worldState.findBinding("dc-reset-channel")?.sessionId).toBe("sess-fresh-2");
   });
 });
