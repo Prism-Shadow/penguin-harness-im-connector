@@ -18,8 +18,8 @@ function escapeRegExp(value: string): string {
 
 /**
  * Cleans a raw bot label by stripping trailing parenthetical account/ID suffixes
- * (e.g. `"阿卡林酱 (1906706705)"` -> `"阿卡林酱"`, `"Penguin World Bot (ou_585bf241...)"` -> `"Penguin World Bot"`),
- * while preserving clean handles/names like `"@HelianNuits_Bot"` or `"Lolouch · Vi · Britiania"`.
+ * (e.g. `"DemoBot (10001)"` -> `"DemoBot"`, `"TeamBot (ou_12345...)"` -> `"TeamBot"`),
+ * while preserving clean handles/names like `"@Demo_Bot"` or `"Team Assistant"`.
  * Returns `undefined` when empty or a generic placeholder (`"机器人回复"` / `"AI 助手"`).
  */
 export function cleanBotDisplayName(rawLabel?: string, botId?: string): string | undefined {

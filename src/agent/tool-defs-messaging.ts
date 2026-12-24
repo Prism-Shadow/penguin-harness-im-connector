@@ -188,8 +188,8 @@ export function buildSendMessageTool(
       name: "world_send_message",
       permission: "rw",
       description:
-        "【② 主动发送 / 原路多媒体回复 / GitHub PR·Issue 评论（与 Binding 解耦）】向指定外部群聊、私聊或 **GitHub Issue/PR 讨论区**（`scopeKey=\"github/<botId>/repo/<owner>/<repo>/pr/<num>\"` 或 `.../issue/<num>`，即使目标仓库未建被动绑定也可直发）发送文本、图片或文件附件，也适合在执行多步耗时工具前先发一句自然回应再继续后台工作。发本机图片/文件请传 `attachments: [{ filePath }]`（自动识别图片/语音/文件并解析相对路径），切勿在纯文本里写 `![...](file.png)` Markdown 本地图片语法；对当前触发群聊调用且未传 `replyToMessageId` 时自动原路引用当前消息。**GitHub 身份铁律**：凡以机器人身份向 GitHub PR/Issue 公开发评论，必须优先调用本工具（使用已授权 World GitHub App 身份），切勿默认用本机 `gh` CLI 冒充主人个人账号发言；若返回 403 提示仓库未授权，请如实告知主人为该仓库勾选 App 授权，严禁静默回退本机 `gh`。\n" +
-        "Send a text message, local image/file/voice attachments, or a GitHub Issue/PR comment (`scopeKey=\"github/<botId>/repo/<owner>/<repo>/pr/<num>\"`) to any World scope without requiring a passive binding. For public GitHub PR/Issue comments, ALWAYS prefer this tool (authorized GitHub App identity) over local `gh` CLI impersonating the owner's personal account; if GitHub returns 403 (`Resource not accessible by integration`), ask the owner to authorize the repo on the GitHub App instead of silently falling back to local `gh`. Always use `attachments: [{ filePath }]` for local files.",
+        "【② 主动发送 / 多媒体上传 / GitHub PR·Issue 评论（与 Binding 解耦）】向指定外部群聊、私聊或 GitHub Issue/PR（`scopeKey=\"github/<botId>/repo/<owner>/<repo>/pr/<num>\"` 或 `.../issue/<num>`，无需被动绑定）发送文本、图片或文件附件；发本机文件请传 `attachments: [{ filePath }]`，勿在纯文本里写本地 Markdown 图片语法。对当前触发空间调用且未传 `replyToMessageId` 时自动原路引用。GitHub 公开评论必须优先调用本工具（使用已授权 GitHub App 身份），切勿默认用本机 `gh` CLI 冒充主人个人账号；遇 403 请引导主人勾选仓库授权，严禁静默回退本机 `gh`。\n" +
+        "Active Push (decoupled from bindings): send text, local image/file/voice `attachments: [{ filePath }]`, or GitHub Issue/PR comments (`scopeKey=\"github/<botId>/repo/<owner>/<repo>/pr/<num>\"`). For public GitHub comments, prefer this authorized GitHub App tool over local `gh` CLI; report 403 repo-access errors to the owner instead of falling back to `gh`.",
       parameters: {
         type: "object",
         required: [],
@@ -433,8 +433,8 @@ export function buildAskUserTool(deps: WorldAgentToolsDeps, ctx: HostToolContext
       name: "world_ask_user",
       permission: "rw",
       description:
-        "向指定外部聊天空间发送一张 2–4 选 1 的互动选择/提问卡（Telegram/Discord 自动渲染原生按钮卡片，QQ/飞书/微信/GitHub 优雅降级为编号文本回退，内置幂等防重）。未授权普通群友仅允许在其当前来源聊天空间内发起，严禁跨群提问。\n" +
-        "Send a 2–4 option interactive choice card to a World chat scope (native buttons on Telegram/Discord, numbered text fallback on QQ/Feishu/WeChat/GitHub, with idempotent dedupe). Untrusted members may only ask within their own source scopeKey (cross-group asking is blocked).",
+        "向指定外部聊天空间发送一张 2–4 选 1 的互动选择/提问卡（Telegram/Discord/飞书 自动渲染原生按钮卡片，QQ/微信/GitHub 降级为编号文本回退，内置幂等防重）。未授权普通群友仅允许在其当前来源聊天空间内发起，严禁跨群提问。\n" +
+        "Send a 2–4 option interactive choice card to a World chat scope (native buttons on Telegram/Discord/Feishu, numbered text fallback on QQ/WeChat/GitHub, with idempotent dedupe). Untrusted members may only ask within their own source scopeKey (cross-group asking is blocked).",
       parameters: {
         type: "object",
         required: ["scope_key", "question", "options"],
