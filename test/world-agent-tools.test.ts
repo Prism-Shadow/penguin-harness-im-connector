@@ -2235,9 +2235,9 @@ describe("Host Tools Seam (packages/core) + World Agent Tools", () => {
     const toolDefs = await harness.env.listTools();
     const guideDef = toolDefs.find((t) => t.name === "world_guide");
     const onboardDef = toolDefs.find((t) => t.name === "world_onboard");
-    expect(guideDef?.description).toContain("手机上聊天");
+    expect(guideDef?.description).toContain("onboarding");
     expect(guideDef?.description).toContain("Router-Worker");
-    expect(onboardDef?.description).toContain("QQ/微信/Telegram/Discord/飞书/GitHub");
+    expect(onboardDef?.description).toContain("QQ/WeChat/Telegram/Discord/Feishu/GitHub");
     expect(onboardDef?.description).toContain("worldOnboardCard");
 
     // 1. world_onboard(action='start') auto-populates challenge.oneTimeUrl via createOneTimeAuthSubmit & returns worldOnboardCard: true
@@ -2752,8 +2752,8 @@ describe("Host Tools Seam (packages/core) + World Agent Tools", () => {
     const listed = await harness.env.listTools();
     const sendDef = listed.find((t) => t.name === "world_send_message");
     const histDef = listed.find((t) => t.name === "world_read_history");
-    expect(sendDef?.description).toContain("解耦");
-    expect(histDef?.description).toContain("解耦");
+    expect(sendDef?.description).toContain("decoupled from");
+    expect(histDef?.description).toContain("decoupled from");
   });
 
   it("Round 20: modular write split preserves exact canonical 18-tool order and thin barrel compatibility", () => {

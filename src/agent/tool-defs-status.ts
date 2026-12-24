@@ -27,15 +27,14 @@ export function buildGuideTool(): BuiltinTool {
       name: "world_guide",
       permission: "r",
       description:
-        "【World 接入与协作配方指南】查阅官方标准配方，覆盖：机器人接入与首消息认主（onboarding，如把机器人接到手机上聊天）、多群协同与并发安全（multi_group）、双端过滤脚本 Hook（group_timing）、Router-Worker 并发协作与上限护栏（router_worker）、四象限原子 CLI（cli_atoms）、World 扩展插件开发与内置精选包（extensions）。只读安全，支持中英文关键词查询。\n" +
-        "Read-only World workflow guide covering bot onboarding, multi-group collaboration, inbound/outbound hook scripts, Router-Worker concurrency, 4-quadrant CLI atoms, and World extensions (`extensions` topic). Call before guessing setup or workflow steps.",
+        "Read-only World workflow guide covering bot onboarding (`onboarding`), multi-group collaboration (`multi_group`), inbound/outbound hook scripts (`group_timing`), Router-Worker concurrency (`router_worker`), 4-quadrant CLI atoms (`cli_atoms`), and World extensions (`extensions`). Call before guessing setup or workflow steps.",
       parameters: {
         type: "object",
         properties: {
           topic: {
             type: "string",
             description:
-              "Optional topic ID or keyword (e.g. 'onboarding', 'multi_group', 'group_timing', 'router_worker', 'cli_atoms', 'extensions', or keywords like '扩展', '插件', '精选包', '出站脚本', '30%', '脱敏', '四象限', '多群', '认主', '沉默', 'router') / 可选主题或中英文关键词",
+              "Optional topic ID or search keyword (e.g. 'onboarding', 'multi_group', 'group_timing', 'router_worker', 'cli_atoms', 'extensions')",
           },
         },
         additionalProperties: false,
@@ -90,8 +89,7 @@ export function buildCursorTool(deps: WorldAgentToolsDeps, ctx: HostToolContext)
       name: "world_cursor",
       permission: "rw",
       description:
-        "读取或维护消费端在某个聊天空间上的持久化消息进度游标（cursorSeq），用于按单调 seq 增量拉取消息（配合 world_read_history 的 sinceSeq，属于 ① 主动接收通道，与 Binding 解耦）。get/list 为只读查询；set/rm 仅允许电脑端或可信主人执行，严禁未授权群友修改游标。\n" +
-        "Get, list, set, or remove persisted per-(consumer, scopeKey) sequence cursors for incremental message polling. get/list are read-only; set/rm are hard-denied for untrusted_member.",
+        "Get, list, set, or remove persisted per-(consumer, scopeKey) sequence cursors (`cursorSeq`) for incremental message polling paired with `world_read_history(sinceSeq)` (decoupled from bindings). `get`/`list` are read-only; `set`/`rm` are hard-denied for `untrusted_member`.",
       parameters: {
         type: "object",
         required: ["action"],
@@ -99,26 +97,26 @@ export function buildCursorTool(deps: WorldAgentToolsDeps, ctx: HostToolContext)
           action: {
             type: "string",
             enum: ["get", "set", "rm", "list"],
-            description: "Cursor operation: get, set, rm, or list / 游标操作类型",
+            description: "Cursor operation: get, set, rm, or list",
           },
           consumer: {
             type: "string",
             description:
-              "Consumer identifier (required for get/set/rm; optional filter for list) / 消费者标识（如 daily-digest、unanswered-3m）",
+              "Consumer identifier (required for get/set/rm; optional filter for list, e.g. 'daily-digest')",
           },
           scopeKey: {
             type: "string",
             description:
-              "Target scopeKey (required for get/set/rm unless auto-resolvable; optional filter for list) / 目标空间 scopeKey",
+              "Target scopeKey (required for get/set/rm unless auto-resolvable; optional filter for list)",
           },
           cursorSeq: {
             type: "integer",
             minimum: 0,
-            description: "Non-negative integer sequence cursor (required for set) / 单调递增游标序号（set 必填）",
+            description: "Non-negative integer sequence cursor (required for set)",
           },
           metadata: {
             type: "object",
-            description: "Optional JSON metadata object stored alongside the cursor (for set) / 可选附加元信息",
+            description: "Optional JSON metadata object stored alongside the cursor (for set)",
           },
         },
         additionalProperties: false,
@@ -209,8 +207,7 @@ export function buildWorkerStatusTool(deps: WorldAgentToolsDeps): BuiltinTool {
       name: "world_worker_status",
       permission: "r",
       description:
-        "只读查询已派发的 Router-Worker 后台任务状态（running / completed / failed / awaiting_human）、隔离 Git Worktree 路径、分支名、执行摘要与 PR 链接。\n" +
-        "Read-only status lookup of dispatched Workers (status, worktreePath, branch, summary, prUrl).",
+        "Read-only status lookup of dispatched Router-Worker runs (`running` / `completed` / `failed` / `awaiting_human`, `worktreePath`, `branch`, `summary`, `prUrl`).",
       parameters: {
         type: "object",
         properties: {
@@ -218,20 +215,20 @@ export function buildWorkerStatusTool(deps: WorldAgentToolsDeps): BuiltinTool {
             type: "string",
             enum: ["list", "get"],
             description:
-              'Lookup mode: "list" or "get" (defaults to "get" when sessionId is given, else "list") / 查询模式',
+              'Lookup mode: "list" or "get" (defaults to "get" when sessionId is given, else "list")',
           },
           sessionId: {
             type: "string",
-            description: "Target Worker sessionId (required for get) / 目标 Worker 会话 ID（get 必填）",
+            description: "Target Worker sessionId (required for get)",
           },
           scopeKey: {
             type: "string",
-            description: "Optional scopeKey filter for list / 可选按空间筛选",
+            description: "Optional scopeKey filter for list",
           },
           status: {
             type: "string",
             enum: ["running", "completed", "failed", "awaiting_human"],
-            description: "Optional status filter for list / 可选按状态筛选",
+            description: "Optional status filter for list",
           },
         },
         additionalProperties: false,

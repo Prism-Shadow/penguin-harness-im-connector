@@ -188,17 +188,15 @@ export function buildSendMessageTool(
       name: "world_send_message",
       permission: "rw",
       description:
-        "【② 主动发送 / 多媒体上传 / GitHub PR·Issue 评论（与 Binding 解耦）】向指定外部群聊、私聊或 GitHub Issue/PR（`scopeKey=\"github/<botId>/repo/<owner>/<repo>/pr/<num>\"` 或 `.../issue/<num>`，无需被动绑定）发送文本、图片或文件附件；发本机文件请传 `attachments: [{ filePath }]`，勿在纯文本里写本地 Markdown 图片语法。对当前触发空间调用且未传 `replyToMessageId` 时自动原路引用。GitHub 公开评论必须优先调用本工具（使用已授权 GitHub App 身份），切勿默认用本机 `gh` CLI 冒充主人个人账号；遇 403 请引导主人勾选仓库授权，严禁静默回退本机 `gh`。\n" +
-        "Active Push (decoupled from bindings): send text, local image/file/voice `attachments: [{ filePath }]`, or GitHub Issue/PR comments (`scopeKey=\"github/<botId>/repo/<owner>/<repo>/pr/<num>\"`). For public GitHub comments, prefer this authorized GitHub App tool over local `gh` CLI; report 403 repo-access errors to the owner instead of falling back to `gh`.",
+        "Active Push (decoupled from bindings): send text, native local image/file/voice `attachments: [{ filePath }]` (never embed local file paths in Markdown), or GitHub Issue/PR comments (`scopeKey=\"github/<botId>/repo/<owner>/<repo>/pr/<num>\"` or `.../issue/<num>`). Automatically replies in-place when targeting the active turn's scope without an explicit `replyToMessageId`. For public GitHub comments, always prefer this authorized GitHub App tool over local `gh` CLI; report HTTP 403 repo-access errors to the owner instead of falling back to `gh`.",
       parameters: {
         type: "object",
         required: [],
         properties: {
-          text: { type: "string", description: "Message text to send (optional when attachments provided) / 要发送的文本内容（传附件时可省略）" },
+          text: { type: "string", description: "Message text to send (optional when attachments are provided)" },
           attachments: {
             type: "array",
-            description:
-              "Local image/file/voice attachments to upload and send natively (max 4) / 本机图片、文件或语音附件列表（最多 4 个）",
+            description: "Local image, file, or voice attachments to upload and send natively (max 4)",
             items: {
               type: "object",
               required: ["filePath"],
@@ -223,7 +221,7 @@ export function buildSendMessageTool(
           replyToMessageId: {
             type: "string",
             description:
-              "Optional target eventId/messageId to explicitly reply in-place (auto-filled with current inbound eventId when targeting the active turn's scope) / 可选：指定原路引用回复的消息 eventId",
+              "Optional target eventId/messageId to reply in-place (auto-filled with current inbound eventId when targeting the active turn's scope)",
           },
         },
         additionalProperties: false,
@@ -340,8 +338,7 @@ export function buildCallActionTool(
       name: "world_call_action",
       permission: "rw",
       description:
-        "动态调用目标平台在能力清单中声明的专有动作（如 `github.pr.review`、`github.issue.create`、`github.label.add`、`github.issue.info`、`github.pr.files`、`github.pr.checks`、`qq.group.state`、`reaction.add`、`feishu.card.update`、`telegram.topic.create`；属于 ② 主动发送与动作通道，与 Binding 解耦）。执行前会先核验实时能力矩阵，若能力为 locked 或 unsupported，直接返回结构化拒绝原因与 unlockHint。**GitHub 身份铁律**：对 GitHub 执行 PR Review、建 Issue、贴标签等公开写动作时，必须优先使用本工具（走已授权 World GitHub App 身份，支持直接传入 `github/<botId>/repo/<owner>/<repo>/pr/<num>`），切勿默认用本机 `gh` CLI 冒充主人个人账号；遇 403 请如实引导主人为该仓库开通 App 授权。\n" +
-        "Invoke a manifest-declared platform action (e.g. `github.pr.review`, `github.issue.create`, `github.label.add`, `github.pr.files`, `github.pr.checks`, `qq.group.state`, `reaction.add`, `feishu.card.update`, `telegram.topic.create`) without requiring a passive binding. For public GitHub write actions, ALWAYS prefer this tool (authorized GitHub App identity) over local `gh` CLI impersonating the owner's personal account; report 403 repo-access errors clearly instead of falling back to local `gh`.",
+        "Invoke a manifest-declared platform action (e.g. `github.pr.review`, `github.issue.create`, `github.label.add`, `github.issue.info`, `github.pr.files`, `github.pr.checks`, `qq.group.state`, `reaction.add`, `feishu.card.update`, `telegram.topic.create`) without requiring a passive binding. Checks the live capability matrix before execution and returns a structured rejection with `unlockHint` if locked or unsupported. For public GitHub write actions, always prefer this tool (authorized GitHub App identity) over local `gh` CLI; report HTTP 403 repo-access errors clearly instead of falling back to `gh`.",
       parameters: {
         type: "object",
         required: ["action"],
@@ -356,7 +353,7 @@ export function buildCallActionTool(
             description:
               "Manifest-declared action name (e.g. qq.group.state, reaction.add, feishu.card.update, telegram.topic.create)",
           },
-          args: { type: "object", description: "Optional action-specific arguments object / 动作参数" },
+          args: { type: "object", description: "Optional action-specific arguments object" },
           eventId: {
             type: "string",
             description:
@@ -457,16 +454,15 @@ export function buildAskUserTool(deps: WorldAgentToolsDeps, ctx: HostToolContext
       name: "world_ask_user",
       permission: "rw",
       description:
-        "向指定外部聊天空间发送一张 2–4 选 1 的互动选择/提问卡（Telegram/Discord/飞书 自动渲染原生按钮卡片，QQ/微信/GitHub 降级为编号文本回退，内置幂等防重）。未授权普通群友仅允许在其当前来源聊天空间内发起，严禁跨群提问。\n" +
         "Send a 2–4 option interactive choice card to a World chat scope (native buttons on Telegram/Discord/Feishu, numbered text fallback on QQ/WeChat/GitHub, with idempotent dedupe). Untrusted members may only ask within their own source scopeKey (cross-group asking is blocked).",
       parameters: {
         type: "object",
         required: ["scope_key", "question", "options"],
         properties: {
-          scope_key: { type: "string", description: "Target World scopeKey / 目标聊天空间 scopeKey" },
+          scope_key: { type: "string", description: "Target World scopeKey" },
           question: {
             type: "string",
-            description: "Question prompt displayed on the card / 展示在提问卡上的问题正文",
+            description: "Question prompt displayed on the card",
           },
           options: {
             type: "array",
@@ -487,20 +483,18 @@ export function buildAskUserTool(deps: WorldAgentToolsDeps, ctx: HostToolContext
                 },
               ],
             },
-            description:
-              "2–4 selectable choices (strings or { id?, label, description? }) / 2 到 4 个选项（字符串或 { id?, label, description? } 对象）",
+            description: "2–4 selectable choices (strings or { id?, label, description? })",
           },
           timeout_sec: {
             type: "integer",
             minimum: 10,
             maximum: 86400,
-            description: "Optional expiry timeout in seconds (default 600) / 可选超时秒数（默认 600）",
+            description: "Optional expiry timeout in seconds (default 600)",
           },
           allowed_sender_ids: {
             type: "array",
             items: { type: "string" },
-            description:
-              "Optional allowlist of sender IDs permitted to answer this card / 可选允许作答的发送者 ID 白名单",
+            description: "Optional allowlist of sender IDs permitted to answer this card",
           },
         },
         additionalProperties: false,
@@ -581,24 +575,22 @@ export function buildRelaySessionTool(
       name: "world_relay_session",
       permission: "rw",
       description:
-        "执行会话接力迁移：将来源聊天空间（例如主人私聊）当前绑定的完整 Session 无缝搬迁到目标聊天空间（例如团队工作群），自动解除旧绑定并向两端发送迁移提示；目标空间已有绑定时可传 force: true 覆盖。严格仅限本机电脑端（local_desktop）或获授权的可信主人（trusted_controller）调用，严禁未授权普通群友调用。\n" +
-        "Relay/migrate a bound Session seamlessly from one scope (e.g. owner DM) to another scope (e.g. a team group), optionally overriding an existing target binding with `force: true`. Strictly restricted to local_desktop and trusted_controller.",
+        "Relay/migrate a bound Session seamlessly from one scope (e.g. owner DM) to another scope (e.g. a team group), unbinding the source and notifying both sides. Pass `force: true` to override an existing target binding. Strictly restricted to `local_desktop` and `trusted_controller`.",
       parameters: {
         type: "object",
         required: ["from_scope_key", "to_scope_key"],
         properties: {
           from_scope_key: {
             type: "string",
-            description: "Source scopeKey to migrate the session from / 来源聊天空间 scopeKey",
+            description: "Source scopeKey to migrate the session from",
           },
           to_scope_key: {
             type: "string",
-            description: "Destination scopeKey to migrate the session to / 目标聊天空间 scopeKey",
+            description: "Destination scopeKey to migrate the session to",
           },
           force: {
             type: "boolean",
-            description:
-              "Optional: replace an existing binding on to_scope_key if present (default false) / 可选：目标空间已有绑定时强制覆盖（默认 false）",
+            description: "Optional: replace an existing binding on to_scope_key if present (default false)",
           },
         },
         additionalProperties: false,
@@ -678,21 +670,20 @@ export function buildStopTurnTool(deps: WorldAgentToolsDeps, ctx: HostToolContex
       name: "world_stop_turn",
       permission: "rw",
       description:
-        "立即中止指定聊天空间当前正在执行的 AI 推理/工具轮次并清理多余排队，同时完整保留会话上下文方便紧接着纠偏（等价于 IM 中的 /stop）。本机电脑端与可信主人可中止任意空间；未授权普通成员严禁中止群聊或其他空间的运行中任务（仅允许在本人私聊中中止当前私聊轮次）。\n" +
-        "Abort the active AI turn for a scope (clearing queued follow-ups while preserving session context, equivalent to `/stop`). Allowed anywhere for local_desktop and trusted_controller; untrusted_member is blocked from stopping group chats or other scopes (allowed only for their own private DM scope).",
+        "Abort the active AI turn for a scope (clearing queued follow-ups while preserving session context, equivalent to `/stop`). Allowed anywhere for `local_desktop` and `trusted_controller`; `untrusted_member` is blocked from stopping group chats or other scopes (allowed only for their own private DM scope).",
       parameters: {
         type: "object",
         required: ["scope_key"],
         properties: {
           scope_key: {
             type: "string",
-            description: "Target scopeKey whose active turn should be aborted / 目标空间 scopeKey",
+            description: "Target scopeKey whose active turn should be aborted",
           },
           session_id: {
             type: "string",
-            description: "Optional explicit sessionId to abort / 可选指定要中止的 sessionId",
+            description: "Optional explicit sessionId to abort",
           },
-          reason: { type: "string", description: "Optional human-readable abort reason / 可选中止原因说明" },
+          reason: { type: "string", description: "Optional human-readable abort reason" },
         },
         additionalProperties: false,
       },

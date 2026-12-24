@@ -227,19 +227,18 @@ export function buildOnboardTool(deps: WorldAgentToolsDeps, ctx: HostToolContext
       name: "world_onboard",
       permission: "rw",
       description:
-        "【Day 0 机器人接入首选工具】当用户说「我想接一个 QQ/微信/Telegram/Discord/飞书/GitHub 机器人」「怎么把你接到手机上聊天」「帮我连上微信/QQ/飞书/TG/Discord」「看看机器人接入/在线状态」时，请立即调用本工具（先用 action='status' 查现状，或直接用 action='start' 生成聊天流内零跳转交互接入卡与 5 分钟一次性安全录入链接），切勿凭空猜测配置流程！支持：查看接入与在线状态（status）、发起标准接入引导流（start，返回 worldOnboardCard 结构化卡片、oneTimeUrl、扫码端点与 CLI 兜底命令）、单独签发 5 分钟单次有效本机安全提交短链（onetime）。仅允许本机电脑端或可信主人调用。严禁要求用户在聊天框或第三方 IM 中发送任何明文 Token、AppSecret 或 PEM 私钥。\n" +
-        "FIRST-CALL Day 0 onboarding tool: whenever the user wants to connect a QQ/WeChat/Telegram/Discord/Feishu/GitHub bot or chat with Penguin on their phone, IMMEDIATELY call `world_onboard` (`status` or `start`) instead of guessing. `action='start'` returns a structured `worldOnboardCard: true` payload (with `challenge`, `oneTimeUrl`, `cliCommand`, `qrSupported`, `qrEndpoint`, `securityNotice`) for zero-redirect in-chat onboarding. Allowed ONLY for local_desktop and trusted_controller. NEVER asks users to paste raw secrets into chat.",
+        "First-call Day 0 onboarding tool: whenever the user wants to connect a QQ/WeChat/Telegram/Discord/Feishu/GitHub bot, inspect bot connection status, or chat with Penguin from their phone, call `world_onboard` (`status`, `start`, or `onetime`) instead of guessing setup steps. `action='start'` returns a structured `worldOnboardCard: true` payload (with `challenge`, `oneTimeUrl`, `cliCommand`, `qrSupported`, `qrEndpoint`, `securityNotice`) for zero-redirect in-chat onboarding. Allowed ONLY for `local_desktop` and `trusted_controller`. Never asks users to paste raw tokens, AppSecrets, or PEM private keys into chat.",
       parameters: {
         type: "object",
         required: ["action"],
         properties: {
-          action: strProp("Onboarding action: status, start, or onetime / 操作类型", [
+          action: strProp("Onboarding action: status, start, or onetime", [
             "status",
             "start",
             "onetime",
           ]),
           platform: strProp(
-            "Target platform (required for start and onetime) / 目标平台（start 与 onetime 必填）",
+            "Target platform (required for start and onetime)",
             WORLD_PLATFORMS,
           ),
         },
@@ -410,21 +409,18 @@ export function buildClaimOwnerTool(deps: WorldAgentToolsDeps, ctx: HostToolCont
       name: "world_claim_owner",
       permission: "rw",
       description:
-        "查看等待首消息认主的外部发送者列表（list），或将首个发消息的发送者确认为该机器人的本机可信主人并可选自动绑定私聊（claim）。安全硬边界：仅限本机电脑端（local_desktop）执行，严禁任何外部 IM 发送者（含私聊或可信主人）远程调用。\n" +
-        "List pending first-message owner claims or claim the first owner for a bot (optionally auto-binding private chat). STRICTLY restricted to local_desktop — NEVER callable from external IM senders.",
+        "List pending first-message owner claims (`list`) or claim the first owner for a bot (`claim`, optionally auto-binding private chat). Strictly restricted to `local_desktop` — never callable from external IM senders.",
       parameters: {
         type: "object",
         required: ["action"],
         properties: {
-          action: strProp("Owner claim operation: list or claim / 操作类型", ["list", "claim"]),
-          platform: strProp("Target platform (required for claim) / 目标平台（claim 必填）", WORLD_PLATFORMS),
-          botId: strProp("Target botId (required for claim) / 机器人 ID（claim 必填）"),
-          senderId: strProp(
-            "Target senderId to grant as owner (required for claim) / 待设为可信主人的发送者 ID（claim 必填）",
-          ),
-          label: strProp("Optional human-friendly display label for the owner / 可选主人备注名称"),
+          action: strProp("Owner claim operation: list or claim", ["list", "claim"]),
+          platform: strProp("Target platform (required for claim)", WORLD_PLATFORMS),
+          botId: strProp("Target botId (required for claim)"),
+          senderId: strProp("Target senderId to grant as owner (required for claim)"),
+          label: strProp("Optional human-friendly display label for the owner"),
           bindPrivateChat: boolProp(
-            "Whether to auto-bind the owner's private chat (default true) / 是否自动绑定私聊（默认 true）",
+            "Whether to auto-bind the owner's private chat (default true)",
           ),
         },
         additionalProperties: false,
