@@ -28,6 +28,11 @@ describe("Tool descriptions, recipes & SKILL.md hygiene", () => {
     expect(skillText).toContain("world_read_history");
     expect(skillText).toContain("world_filter");
     expect(skillText).toContain("world_request_action");
+
+    // English-primary SKILL.md must remain consistently English except the single
+    // intentional non-ASCII slash command example (`/日报`) explaining ASCII aliases.
+    const cjkWithoutAllowedExample = skillText.replace(/`\/日报`/g, "");
+    expect(cjkWithoutAllowedExample).not.toMatch(/[\u4e00-\u9fff]/);
   });
 
   it("world_ask_user accurately documents Feishu native button support", () => {
