@@ -77,7 +77,7 @@ const RECIPE_CATALOG: readonly WorldRecipeCard[] = [
       "3A 平行隔离：每群独立 `per_channel` 绑定，不同 `sessionId` 100% 并发隔离。",
       "3B 采集播报：源群静默留存（`on: off, retainHistory: true`），① `history --since-seq` + `cursor` 增量拉取 → ② `call send` 主动播报（无需目标群先建绑定）。",
       "3C 审批共享 & 3D 私聊指挥台：跨群共享须走 `cross_group_share` 本机审批；主人私聊设为 `trusted_controller` 即可跨群查询/发送/审批。",
-      "3E 会话接力（/relay / `world_relay_session`）& 3F 提问卡（`world_ask_user`）：`relay <from> <to> [--force]` 无缝搬迁会话；`ask` 发 2–4 选 1 卡片（TG/DC 原生按钮，QQ/GitHub 编号回退，幂等防重）。",
+      "3E 会话接力（/relay / `world_relay_session`）& 3F 提问卡（`world_ask_user`）：`relay <from> <to> [--force]` 无缝搬迁会话；`ask` 发 2–4 选 1 卡片（Telegram/Discord/飞书原生按钮，QQ/微信/GitHub 编号回退，幂等防重）。",
       "并发基线：同 `sessionId` 内强制 Per-Session FIFO 串行调度（单活 Watcher / `triggerOrigin` / `origin`），消灭重复回复与串群泄漏。",
     ],
     cliExamples: [
@@ -291,9 +291,6 @@ const TOPIC_KEYWORDS: Readonly<Record<WorldRecipeTopic, readonly string[]>> = {
     "passthrough",
     "pass-through",
     "handover",
-    "magpie",
-    "superagent",
-    "dsh-superagent",
     "worktree",
     "pr",
     "github",

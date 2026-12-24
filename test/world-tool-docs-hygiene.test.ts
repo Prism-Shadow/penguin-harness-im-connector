@@ -24,6 +24,7 @@ describe("Tool descriptions, recipes & SKILL.md hygiene", () => {
     expect(skillText).not.toContain("Chrome screenshot rendering");
     expect(skillText).not.toContain("_imProgressNudge");
     expect(skillText).not.toContain("粉绯红");
+    expect(skillText).not.toContain("1906706705");
     expect(skillText).toContain("world_read_history");
     expect(skillText).toContain("world_filter");
     expect(skillText).toContain("world_request_action");
@@ -37,14 +38,21 @@ describe("Tool descriptions, recipes & SKILL.md hygiene", () => {
     expect(tool.definition.description).not.toContain("QQ/Feishu/WeChat/GitHub");
   });
 
-  it("world_guide, recipes, and cold-start recommendation avoid internal codenames and hype copy", () => {
+  it("world_guide, recipes, CLI security guide, and cold-start recommendation avoid internal codenames and hype copy", () => {
     const guideTool = buildGuideTool();
     expect(guideTool.definition.description).not.toMatch(/Magpie|DSH Super-Agent|World v2/i);
     expect(EXTENSION_COLD_START_RECOMMENDATION).not.toContain("3 秒一键");
 
     const allRecipes = JSON.stringify(getWorldGuideRecipes());
-    expect(allRecipes).not.toMatch(/Magpie|DSH \/|3 秒一键/i);
+    expect(allRecipes).not.toMatch(/Magpie|DSH \/|3 秒一键|TG\/DC 原生按钮/i);
+    expect(allRecipes).toContain("Telegram/Discord/飞书原生按钮");
     expect(allRecipes).toContain("/approve");
     expect(allRecipes).toContain("/reject");
+
+    const securityCmdsText = fs.readFileSync(
+      path.resolve(process.cwd(), "src", "cli", "security-cmds.ts"),
+      "utf8",
+    );
+    expect(securityCmdsText).not.toMatch(/Magpie|DSH Super-Agent/i);
   });
 });

@@ -375,7 +375,7 @@ function buildLocalFallbackGuide(topic?: string): WorldGuideResponse {
     {
       id: "router_worker",
       topic: "router_worker",
-      title: "Router-Worker 并发研发与直通闭环（DSH Super-Agent / Magpie 范式）",
+      title: "Router-Worker 并发研发与直通闭环",
       summary:
         "per_account 轻量 Router 分诊 + 独立 Worker Session + handover 精确直通 PR + 审批合并 + release 回落。",
       whenToUse: "多任务并发维护 GitHub PR/Issue 或 IM 指挥仓库研发时使用。",

@@ -112,7 +112,7 @@ Use this idempotent recipe in cron jobs, automation schedules, or autonomous Age
 ```bash
 SERVER="${PENGUIN_SERVER_URL:-http://127.0.0.1:7378}"
 CONSUMER="daily-digest"
-SOURCE_SCOPE="qq/1906706705/group/10001"
+SOURCE_SCOPE="qq/1000000001/group/10001"
 TARGET_SCOPE="telegram/88001122/private/99001"
 
 # 1. Read persisted watermark (defaults to 0 when not yet created)
