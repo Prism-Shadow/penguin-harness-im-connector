@@ -30,6 +30,7 @@ import {
   type WorldTransportWatermarkUpdate,
 } from "../types.js";
 import {
+  formatGitHubIntegrationError,
   GitHubAuthClient,
   parseRepoSlug,
   probeGitHubCredentials,
@@ -539,7 +540,7 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
           return {
             ok: false,
             errorCode: `github_review_reply_${res.status}`,
-            errorMessage: this.auth.redact(msg),
+            errorMessage: this.auth.redact(formatGitHubIntegrationError(res.status, msg, repoFullName)),
           };
         }
         const remoteMessageId = String(body.id);
@@ -559,7 +560,7 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
         return {
           ok: false,
           errorCode: `github_send_${res.status}`,
-          errorMessage: this.auth.redact(msg),
+          errorMessage: this.auth.redact(formatGitHubIntegrationError(res.status, msg, repoFullName)),
         };
       }
       const remoteMessageId = String(body.id);

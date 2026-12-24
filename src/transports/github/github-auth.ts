@@ -679,6 +679,23 @@ async function probeGitHubPatCredentials(
   }
 }
 
+/**
+ * Appends an actionable repository-access hint when GitHub App write endpoints
+ * return HTTP 403 (`Resource not accessible by integration`).
+ */
+export function formatGitHubIntegrationError(
+  status: number,
+  rawMessage: string,
+  repoFullName?: string,
+): string {
+  const clean = rawMessage.trim() || `HTTP ${status}`;
+  if (status === 403 && /resource not accessible by integration|forbidden/i.test(clean)) {
+    const repoTag = repoFullName ? `「${repoFullName}」` : "目标仓库";
+    return `${clean}（请检查该 GitHub App 的 Repository access 是否已勾选授权${repoTag}并开通 Issues / Pull requests 写权限；切勿回退用本机 gh CLI 冒充主人个人账号代发）`;
+  }
+  return clean;
+}
+
 /** Secret-free live credential & repo access probe for GitHub App or PAT mode. */
 export async function probeGitHubCredentials(
   auth: GitHubAuthClient,

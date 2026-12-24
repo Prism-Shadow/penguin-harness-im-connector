@@ -18,6 +18,7 @@ import {
   type GitHubActionResult,
   type WorldTransportInboundPayload,
 } from "../src/transports/index.js";
+import { formatGitHubIntegrationError } from "../src/transports/github/github-auth.js";
 
 async function waitFor(
   predicate: () => boolean,
@@ -1775,6 +1776,90 @@ describe("Round 14: GitHub Repository Maintainer Transport & Capabilities", () =
     } finally {
       await multiTransport.stop();
       await new Promise<void>((resolve) => multiServer.close(() => resolve()));
+    }
+  });
+
+  it("enriches HTTP 403 Resource not accessible by integration with repo-access & no-gh-fallback guidance", async () => {
+    const enriched = formatGitHubIntegrationError(
+      403,
+      "Resource not accessible by integration",
+      "SXP-Simon/Panache",
+    );
+    expect(enriched).toContain("Resource not accessible by integration");
+    expect(enriched).toContain("SXP-Simon/Panache");
+    expect(enriched).toContain("Repository access");
+    expect(enriched).toContain("gh CLI");
+
+    // Non-403 or unrelated messages remain untouched
+    expect(formatGitHubIntegrationError(404, "Not Found", "SXP-Simon/Panache")).toBe("Not Found");
+    expect(formatGitHubIntegrationError(422, "Validation Failed", "SXP-Simon/Panache")).toBe(
+      "Validation Failed",
+    );
+
+    // Real HTTP 403 server test for sendMessage & github.pr.review
+    const denyServer = http.createServer((req, res) => {
+      if (req.url === "/app") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ id: 6296498, slug: "penguin-world-bot-simon", name: "penguin-world-bot-simon" }));
+        return;
+      }
+      if (req.url?.includes("/access_tokens")) {
+        res.writeHead(201, { "content-type": "application/json" });
+        res.end(JSON.stringify({ token: "ghs_deny_test_tok", expires_at: new Date(Date.now() + 3600_000).toISOString() }));
+        return;
+      }
+      if (req.method === "POST" && (req.url?.includes("/issues/223/comments") || req.url?.includes("/pulls/223/reviews"))) {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ message: "Resource not accessible by integration" }));
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("[]");
+    });
+    await new Promise<void>((resolve) => denyServer.listen(0, "127.0.0.1", () => resolve()));
+    const addr = denyServer.address() as AddressInfo;
+
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    const pem = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+    const denyTransport = new GitHubWorldTransport({
+      botId: "6296498",
+      credentials: {
+        appId: "6296498",
+        installationId: "194791610",
+        privateKeyPem: pem,
+        repos: ["SXP-Simon/world-sandbox-test"],
+      },
+      endpoints: { apiBaseUrl: `http://127.0.0.1:${addr.port}` },
+      callbacks: { onInbound: () => {} },
+    });
+    try {
+      const sendRes = await denyTransport.sendMessage({
+        scopeKey: "github/6296498/repo/SXP-Simon/Panache/pr/223",
+        chatId: "SXP-Simon/Panache",
+        chatKind: "group",
+        mode: "send",
+        text: "PR review comment",
+      });
+      expect(sendRes.ok).toBe(false);
+      expect(sendRes.errorCode).toBe("github_send_403");
+      expect(sendRes.errorMessage).toContain("SXP-Simon/Panache");
+      expect(sendRes.errorMessage).toContain("Repository access");
+      expect(sendRes.errorMessage).not.toContain("ghs_deny_test_tok");
+
+      const reviewRes = await denyTransport.callAction({
+        scopeKey: "github/6296498/repo/SXP-Simon/Panache/pr/223",
+        chatId: "SXP-Simon/Panache",
+        chatKind: "group",
+        action: "github.pr.review",
+        args: { event: "COMMENT", body: "Edge case notes" },
+      });
+      expect(reviewRes.ok).toBe(false);
+      expect(reviewRes.errorCode).toBe("github_pr_review_403");
+      expect(reviewRes.errorMessage).toContain("SXP-Simon/Panache");
+      expect(reviewRes.errorMessage).toContain("Repository access");
+    } finally {
+      await denyTransport.stop();
+      await new Promise<void>((resolve) => denyServer.close(() => resolve()));
     }
   });
 });

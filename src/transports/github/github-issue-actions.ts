@@ -9,6 +9,7 @@
 import { buildGitHubScopeKey, type WorldHistoryMessage } from "../../shared/vocabulary.js";
 import { isRecord, type WorldTransportHistoryResult } from "../types.js";
 import {
+  formatGitHubIntegrationError,
   formatPrReviewCommentBody,
   parseIssueNumber,
   pruneSet,
@@ -39,8 +40,9 @@ function ghIssueFail(action: string, errorCode: string, errorMessage: string): G
   return { ok: false, action, errorCode, errorMessage };
 }
 
-function ghRespMsg(body: unknown, status: number): string {
-  return isRecord(body) && typeof body.message === "string" ? body.message : `HTTP ${status}`;
+function ghRespMsg(body: unknown, status: number, repoFullName?: string): string {
+  const raw = isRecord(body) && typeof body.message === "string" ? body.message : `HTTP ${status}`;
+  return repoFullName ? formatGitHubIntegrationError(status, raw, repoFullName) : raw;
 }
 
 /** Normalizes emoji or GitHub reaction keyword into a valid GitHub Reactions API `content` value. */
@@ -85,7 +87,11 @@ export async function executeGitHubIssueCreate(
   );
   const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   if (!res.ok || !body) {
-    return ghIssueFail(req.action, `github_issue_create_${res.status}`, ctx.auth.redact(ghRespMsg(body, res.status)));
+    return ghIssueFail(
+      req.action,
+      `github_issue_create_${res.status}`,
+      ctx.auth.redact(ghRespMsg(body, res.status, `${owner}/${repo}`)),
+    );
   }
   const createdNumber = parseIssueNumber(body.number) ?? 0;
   if (body.id !== undefined && body.id !== null) {
@@ -219,7 +225,7 @@ async function handleGitHubIssueState(
     return ghIssueFail(
       req.action,
       `github_issue_state_${res.status}`,
-      ctx.auth.redact(ghRespMsg(body, res.status)),
+      ctx.auth.redact(ghRespMsg(body, res.status, `${owner}/${repo}`)),
     );
   }
   return {
@@ -262,7 +268,7 @@ async function handleGitHubLabelAdd(
     return ghIssueFail(
       req.action,
       `github_label_add_${res.status}`,
-      ctx.auth.redact(ghRespMsg(body, res.status)),
+      ctx.auth.redact(ghRespMsg(body, res.status, `${owner}/${repo}`)),
     );
   }
   const returnedLabels = Array.isArray(body)
@@ -312,7 +318,7 @@ async function handleGitHubLabelRemove(
       return ghIssueFail(
         req.action,
         `github_label_remove_${res.status}`,
-        ctx.auth.redact(ghRespMsg(body, res.status)),
+        ctx.auth.redact(ghRespMsg(body, res.status, `${owner}/${repo}`)),
       );
     }
     removed.push(labelName);
@@ -368,7 +374,7 @@ async function handleGitHubAssigneesSet(
     return ghIssueFail(
       req.action,
       `github_assignees_set_${res.status}`,
-      ctx.auth.redact(ghRespMsg(body, res.status)),
+      ctx.auth.redact(ghRespMsg(body, res.status, `${owner}/${repo}`)),
     );
   }
   const returnedAssignees = Array.isArray(body.assignees)
@@ -431,7 +437,7 @@ async function handleGitHubReactionAdd(
     return ghIssueFail(
       req.action,
       `github_reaction_${res.status}`,
-      ctx.auth.redact(ghRespMsg(body, res.status)),
+      ctx.auth.redact(ghRespMsg(body, res.status, `${owner}/${repo}`)),
     );
   }
   return {
