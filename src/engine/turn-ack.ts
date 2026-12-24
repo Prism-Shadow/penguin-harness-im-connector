@@ -29,9 +29,9 @@ import {
 } from "./runtime-bridge.js";
 import type { TurnDispatcherPort } from "./turn-progress.js";
 
-export const DEFAULT_INITIAL_SILENT_HEARTBEAT_MS = 25_000;
-export const DEFAULT_SILENT_HEARTBEAT_INTERVAL_MS = 45_000;
-export const DEFAULT_MAX_SILENT_HEARTBEATS = 3;
+export const DEFAULT_INITIAL_SILENT_HEARTBEAT_MS = 45_000;
+export const DEFAULT_SILENT_HEARTBEAT_INTERVAL_MS = 60_000;
+export const DEFAULT_MAX_SILENT_HEARTBEATS = 2;
 export const DEFAULT_PASSIVE_WINDOW_URGENT_MARGIN_MS = 75_000;
 
 export interface TurnFeedbackTimings {
@@ -77,9 +77,9 @@ async function trySteerInternalReminder(
 
 function buildSilentHeartbeatReminder(elapsedSec: number): string {
   return (
-    `[World 运行时时钟提醒] 当前 IM 任务已静默执行约 ${elapsedSec} 秒（群里尚未看到你的进展）。` +
-    "请立刻先调用 world_send_message(text='...') 用自然口吻向群聊同步 1 句当前真实进展，再继续其他工具调用；" +
-    "若剩余步骤仍需数分钟，也可在汇报后调用 world_handover_scope(action='background') 释放前台。"
+    `[World 运行时时钟提醒] 当前 IM 任务已静默执行约 ${elapsedSec} 秒（群里尚未看到进展）。` +
+    "若你仍在执行耗时步骤且尚未给出最终结论，请调用 world_send_message(text='...') 用自然口吻向群聊同步 1 句真实进展（超数分钟任务建议改走 run_subagent 或 world_handover_scope(action='background')）；" +
+    "若最终答复已发出，直接回复 NO_REPLY 结束，切勿重复发送。"
   );
 }
 
@@ -161,11 +161,12 @@ export function createTurnFeedbackGuard(args: {
     if (stopped || isSettled() || activeTurn.aborted || silentSentCount >= maxSilentHeartbeats) return;
 
     // Pause during host context compaction, single-shot 0-tool replies, finalized draft replies,
-    // and never stack duplicate unconsumed heartbeats.
+    // turns that already emitted a visible reply, and never stack duplicate unconsumed heartbeats.
     if (
       activeTurn.inCompaction === true ||
       activeTurn.pendingHeartbeatSteer === true ||
       activeTurn.hasDraftReply === true ||
+      activeTurn.repliedInTurn === true ||
       activeTurn.stepCount <= 0
     ) {
       scheduleNextSilentCheck(Math.min(subsequentIntervalMs, 10_000));
