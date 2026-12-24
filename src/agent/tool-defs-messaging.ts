@@ -271,7 +271,8 @@ export function buildSendMessageTool(
           ...(replyToMessageId ? { replyToMessageId } : {}),
           ...(attachments.length > 0 ? { attachments } : {}),
         });
-        if (result.ok && isSameTriggerScope) {
+        const transportFailed = result.receipt?.transportDelivered === false;
+        if (result.ok && !transportFailed && isSameTriggerScope) {
           controller.markTurnUserVisibleReply?.(ctx.sessionId, resolved.target.scopeKey, { replied: true });
         }
         if (result.ok) {
@@ -280,6 +281,10 @@ export function buildSendMessageTool(
                 id: result.receipt.id,
                 deliveredAt: result.receipt.deliveredAt,
                 ...(result.receipt.remoteMessageId ? { remoteMessageId: result.receipt.remoteMessageId } : {}),
+                ...(result.receipt.transportDelivered !== undefined
+                  ? { transportDelivered: result.receipt.transportDelivered }
+                  : {}),
+                ...(result.receipt.transportError ? { transportError: result.receipt.transportError } : {}),
               }
             : undefined;
           const compactDelivery = result.delivery
@@ -291,7 +296,8 @@ export function buildSendMessageTool(
             chatLabel: resolved.target.chatLabel,
             ...(replyToMessageId ? { replyToMessageId } : {}),
             ...(attachments.length > 0 ? { attachmentCount: attachments.length } : {}),
-            ...(isSameTriggerScope
+            ...(transportFailed ? { reason: result.reason } : {}),
+            ...(!transportFailed && isSameTriggerScope
               ? {
                   hint: "已直达当前空间；若最终答复已完整发出，请直接回复 NO_REPLY 避免重复发两遍。",
                 }

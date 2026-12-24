@@ -372,13 +372,14 @@ function compactHistoryMessagesForTool(
 function formatControllerHistoryPayload(
   scopeKey: string,
   chatLabel: string,
+  targetPlatform: string,
   queried: WorldScopeMessagesResponse,
 ): Record<string, unknown> {
   const latestSeq =
     typeof queried.latestSeq === "number" && Number.isFinite(queried.latestSeq)
       ? queried.latestSeq
       : queried.messages.reduce((max, m) => Math.max(max, m.id), 0);
-  const platform = queried.messages[0]?.platform;
+  const platform = queried.messages[0]?.platform ?? targetPlatform;
   const compactMessages = compactHistoryMessagesForTool(queried.messages);
   if (queried.source === "remote") {
     return {
@@ -527,7 +528,7 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
           withSilentProgressNudge(
             controller,
             ctx.sessionId,
-            formatControllerHistoryPayload(target.scopeKey, target.chatLabel, queried),
+            formatControllerHistoryPayload(target.scopeKey, target.chatLabel, target.platform, queried),
           ),
         );
       }
@@ -553,18 +554,20 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
           note: UNRETAINED_HISTORY_NOTICE,
         });
       }
+      const compactFallbackMessages = compactHistoryMessagesForTool(queried.messages);
       return yield* emitJsonResult(execCtx, {
         ok: true,
         source: "local_db",
         coverage: "partial",
         complete: false,
         scopeKey: target.scopeKey,
+        platform: target.platform,
         chatLabel: target.chatLabel,
         retained: true,
         count: queried.count,
         latestSeq,
-        returned: queried.messages.length,
-        messages: queried.messages,
+        returned: compactFallbackMessages.length,
+        messages: compactFallbackMessages,
       });
     },
   };
