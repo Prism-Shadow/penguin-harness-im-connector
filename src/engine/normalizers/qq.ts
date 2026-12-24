@@ -79,6 +79,28 @@ function extractQqQuotedMessage(
   });
 }
 
+const QQ_FACE_TAG_RE = /<faceType=\d+[^>]*>/gi;
+const QQ_FACE_EXT_RE = /\bext="([^"]*)"/i;
+
+/** Decodes raw QQ `<faceType=...,faceId=...,ext="base64">` protocol tags into readable `[表情]` labels. */
+export function sanitizeQqProtocolTags(raw: string): string {
+  if (!raw || !raw.includes("<faceType=")) return raw;
+  return raw.replace(QQ_FACE_TAG_RE, (tag) => {
+    const extMatch = QQ_FACE_EXT_RE.exec(tag);
+    if (extMatch?.[1]) {
+      try {
+        const decoded = Buffer.from(extMatch[1], "base64").toString("utf8");
+        const parsed = JSON.parse(decoded) as { text?: unknown };
+        const label = typeof parsed?.text === "string" ? parsed.text.trim().replace(/^\/+/, "") : "";
+        if (label) return `[${label.slice(0, 24)}]`;
+      } catch {
+        // Fallback to generic emoji tag below
+      }
+    }
+    return "[表情]";
+  });
+}
+
 /** Normalizes QQ C2C and Group gateway frames into canonical `NormalizedFrame` records. */
 export function normalizeQqFrame(
   req: WorldIngestRequest,
@@ -123,6 +145,7 @@ export function normalizeQqFrame(
     }
     cleanText = stripLeadingMention(cleanText, /^<@!?[^>]+>\s*/);
   }
+  cleanText = sanitizeQqProtocolTags(cleanText).trim();
   const att = normalizeAttachments(d.attachments);
   const parts = normalizeMessageParts(d.parts ?? frame.parts);
   const { msgIdx, refMsgIdx } = parseQqMessageSceneExt(d);
