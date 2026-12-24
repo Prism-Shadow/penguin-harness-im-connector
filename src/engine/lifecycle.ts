@@ -410,7 +410,7 @@ export function normalizeInboundFrame(
 
 // ---- Fast-Path Callbacks & Inbound Frame Orchestration ----
 
-const BUILTIN_DISCORD_SLASH_VERBS = new Set(["status", "new", "share", "stop", "sessions", "relay"]);
+const BUILTIN_DISCORD_SLASH_VERBS = new Set(["status", "new", "reset", "share", "stop", "sessions", "relay"]);
 
 async function tryHandleFastPathCallbacks(
   host: ControllerLifecycleHost,
@@ -529,6 +529,7 @@ async function handleBindingControlFastPaths(
     scopeKey: string;
     activePrimary: WorldBindingRecord;
     wakingBindings: WorldBindingRecord[];
+    enabledNonOffBindings: WorldBindingRecord[];
     singlePendingQuestion: WorldQuestionRecord | null;
     matchesPendingQuestionOption: boolean;
     normalized: NormalizedFrame;
@@ -536,7 +537,7 @@ async function handleBindingControlFastPaths(
     req: WorldIngestRequest;
   },
 ): Promise<WorldIngestResult | null> {
-  const { trimmedText, scopeKey, activePrimary, wakingBindings, singlePendingQuestion, matchesPendingQuestionOption, normalized, autoCreatedSession, req } = args;
+  const { trimmedText, scopeKey, activePrimary, wakingBindings, enabledNonOffBindings, singlePendingQuestion, matchesPendingQuestionOption, normalized, autoCreatedSession, req } = args;
   const imPort = host.getImCommandsPort();
 
   const textApprovalRes = await handleTextApprovalCommand({ host: imPort, trimmedText, scopeKey, activePrimary, normalized, req });
@@ -578,18 +579,19 @@ async function handleBindingControlFastPaths(
     }
   }
 
-  const isNewCmd = /^\/new(?:\s|$)/i.test(trimmedText);
+  const isNewCmd = /^\/(new|reset)(?:@[A-Za-z0-9_.-]+)?(?:\s|$)/i.test(trimmedText);
   const isAuthorizedReopen =
     activePrimary.chatKind === "private" ||
     req.authorizedReopen === true ||
     host.isTrustedController(activePrimary.platform, activePrimary.botId, normalized.senderId);
+  const rotateTargets = wakingBindings.length > 0 ? wakingBindings : enabledNonOffBindings;
   if (isNewCmd && isAuthorizedReopen) {
     const oldSessionId = activePrimary.sessionId;
     const created = await host.createRotatedSession(
       activePrimary,
       `${PLATFORM_LABELS[activePrimary.platform]} · ${activePrimary.chatLabel}${activePrimary.topicLabel ? ` / ${activePrimary.topicLabel}` : ""}`,
     );
-    for (const b of wakingBindings) host.worldState.patchBinding(b.name, { sessionId: created.sessionId });
+    for (const b of rotateTargets) host.worldState.patchBinding(b.name, { sessionId: created.sessionId });
     host.sync();
     const receipt = await host.deliverOutbound({
       binding: { ...activePrimary, sessionId: created.sessionId },
@@ -607,9 +609,12 @@ async function handleBindingControlFastPaths(
       newSessionId: created.sessionId,
       sessionId: created.sessionId,
       autoCreatedSession,
-      bindingNames: wakingBindings.map((b) => b.name),
+      bindingNames: rotateTargets.map((b) => b.name),
       receipts: [receipt],
     };
+  }
+  if (isNewCmd && !isAuthorizedReopen && wakingBindings.length === 0) {
+    return { outcome: "ignored", reason: "not_mentioned", scopeKey, eventId: normalized.eventId };
   }
 
   const approvalKind = detectApprovalIntent(trimmedText, activePrimary.chatKind, isNewCmd, isAuthorizedReopen);
@@ -840,6 +845,7 @@ export async function runInboundIngest(
     scopeKey,
     activePrimary,
     wakingBindings,
+    enabledNonOffBindings,
     singlePendingQuestion,
     matchesPendingQuestionOption,
     normalized: effectiveFrame,

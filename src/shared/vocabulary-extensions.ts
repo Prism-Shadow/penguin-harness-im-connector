@@ -566,7 +566,7 @@ export interface WorldExtensionRunInput {
   command?: string;
   /** Optional argument string (alternative to `commandText`). */
   args?: string;
-  /** Target scopeKey (e.g. `"qq/1906706705/group/..."`). */
+  /** Target scopeKey (e.g. `"qq/1000000001/group/..."`). */
   scopeKey: string;
   /** Real caller senderId inherited from `triggerOrigin` (never spoofed). */
   senderId?: string;

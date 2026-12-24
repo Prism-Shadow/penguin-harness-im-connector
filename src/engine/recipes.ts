@@ -77,7 +77,7 @@ const RECIPE_CATALOG: readonly WorldRecipeCard[] = [
       "3A 平行隔离：每群独立 `per_channel` 绑定，不同 `sessionId` 100% 并发隔离。",
       "3B 采集播报：源群静默留存（`on: off, retainHistory: true`），① `history --since-seq` + `cursor` 增量拉取 → ② `call send` 主动播报（无需目标群先建绑定）。",
       "3C 审批共享 & 3D 私聊指挥台：跨群共享须走 `cross_group_share` 本机审批；主人私聊设为 `trusted_controller` 即可跨群查询/发送/审批。",
-      "3E 会话接力（/relay / `world_relay_session`）& 3F 提问卡（`world_ask_user`）：`relay <from> <to> [--force]` 无缝搬迁会话；`ask` 发 2–4 选 1 卡片（TG/DC 原生按钮，QQ/GitHub 编号回退，幂等防重）。",
+      "3E 会话接力（/relay / `world_relay_session`）& 3F 提问卡（`world_ask_user`）：`relay <from> <to> [--force]` 无缝搬迁会话；`ask` 发 2–4 选 1 卡片（Telegram/Discord/飞书原生按钮，QQ/微信/GitHub 编号回退，幂等防重）。",
       "并发基线：同 `sessionId` 内强制 Per-Session FIFO 串行调度（单活 Watcher / `triggerOrigin` / `origin`），消灭重复回复与串群泄漏。",
     ],
     cliExamples: [
@@ -119,7 +119,7 @@ const RECIPE_CATALOG: readonly WorldRecipeCard[] = [
   {
     id: "router_worker",
     topic: "router_worker",
-    title: "Router-Worker 并发研发、防重派与并发上限护栏（DSH / Magpie 范式）",
+    title: "Router-Worker 并发研发、防重派与并发上限护栏",
     summary:
       "用 `per_account` 轻量 Router（FIFO 串行队列）统一分诊，派工到隔离 Worker Session + Git Worktree（内置 `worker_already_running` 防重派与 `worker_concurrency_limit` 并发上限），精确直通 PR Review，审批合并后摘绑回落。",
     whenToUse:
@@ -170,12 +170,12 @@ const RECIPE_CATALOG: readonly WorldRecipeCard[] = [
     topic: "extensions",
     title: "World 扩展插件冷启动与内置精选包（capabilities → install_pack → save_package）",
     summary:
-      "开发或推荐 IM 扩展插件前，第一步先调用 world_extension(action='capabilities') 一次性获取全部 6 个钩子、flat ctx 原语、在线平台动作矩阵与 4 个内置精选包；高频需求 3 秒一键 install_pack，长尾需求再用 save_package 分层包 + steps 多步试跑。",
+      "开发或推荐 IM 扩展插件前，第一步先调用 world_extension(action='capabilities') 一次性获取全部 6 个钩子、flat ctx 原语、在线平台动作矩阵与 4 个内置精选包；常见需求优先使用 install_pack，长尾需求再用 save_package 分层包 + steps 多步试跑。",
     whenToUse:
-      "为群聊/频道增加每日签到积分、群聊梳理日报、多源链接与 RSS 捕手、AI 读空气、定时巡检、自定义斜杠指令、原生按钮回调或定制 IM 扩展插件时使用。",
+      "为群聊/频道增加定时汇总、自定义斜杠指令、原生按钮回调或定制 IM 扩展插件时使用。",
     atomicSteps: [
-      "0. 1 步能力自省：调 `world_extension(action='capabilities')`（或 CLI `ext capabilities`）一次性读取钩子、ctx 原语（含 `ctx.scopes()` / `ctx.kv.incr()`）、在线平台动作矩阵、保留指令与内置精选包清单。",
-      "1. 3 秒一键精选包：命中 `group-digest`、`feed-catcher`、`room-sense`、`point-checkin` 时，直接 `world_extension(action='install_pack', packId=...)`（或 CLI `ext install <packId>`）并按需 `set_config` 微调，勿重复造轮子。",
+      "0. 能力自省：调 `world_extension(action='capabilities')`（或 CLI `ext capabilities`）一次性读取钩子、ctx 原语（含 `ctx.scopes()` / `ctx.kv.incr()`）、在线平台动作矩阵、保留指令与内置精选包清单。",
+      "1. 优先复用内置精选包：命中 `group-digest`、`feed-catcher`、`room-sense`、`point-checkin` 时，直接 `world_extension(action='install_pack', packId=...)`（或 CLI `ext install <packId>`）并按需 `set_config` 微调，勿重复造轮子。",
       "2. 长尾定制分层包：仅对定制场景用 `save_package` 创建 Level 2 目录包（`manifest.json` + `index.mjs` + `lib/*` + `SKILL.md` + `templates/*`），支持 `priority` 优先级、`observe: true` 旁路与 `wext:` 交互按钮回调。",
       "3. 多步试跑与运行日志：用 `dry_run`（支持 `steps` 连续多步状态试跑、`mockSessionText`、`buttonId`）与 `logs` 验收后再交付。",
     ],
@@ -186,7 +186,7 @@ const RECIPE_CATALOG: readonly WorldRecipeCard[] = [
       "penguin world --server http://127.0.0.1:7369 ext logs group-digest --limit 20",
     ],
     safetyNotes: [
-      "扩展严格零外部 npm 依赖，严禁覆盖保留指令（/stop、/status、/sessions、/relay、/confirm、/help）。",
+      "扩展严格零外部 npm 依赖，严禁覆盖保留指令（/stop、/status、/sessions、/relay、/confirm、/approve、/reject、/help）。",
       "普通群友仅允许只读与 dry_run；外部 IM 自定义代码写入仍走 extension_write 本机审批。",
     ],
   },
@@ -291,9 +291,6 @@ const TOPIC_KEYWORDS: Readonly<Record<WorldRecipeTopic, readonly string[]>> = {
     "passthrough",
     "pass-through",
     "handover",
-    "magpie",
-    "superagent",
-    "dsh-superagent",
     "worktree",
     "pr",
     "github",

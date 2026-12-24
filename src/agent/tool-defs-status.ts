@@ -27,8 +27,8 @@ export function buildGuideTool(): BuiltinTool {
       name: "world_guide",
       permission: "r",
       description:
-        "【Day 0 接入与四象限/双端脚本/扩展插件协作首选指南】当用户问「我想接一个 QQ/微信/Telegram/Discord/飞书/GitHub 机器人」「怎么把你接到手机上聊天」「怎么配置多群协同或 Router-Worker」「多人并发聊天会不会串群或越权」「怎么配置 30% 概率群触发或出站自动脱敏/草稿拦截脚本」「怎么写或安装群聊扩展插件（签到/群梳理/资讯捕手/读空气/按钮指令）」时，请第一时间调用本工具（并配合 world_onboard / world_extension）查阅官方标准配方，切勿凭空猜测步骤！覆盖主题：Day 0 零 WebUI 接入与首消息认主（onboarding）、4 类高频多群协同与多人并发安全（multi_group）、双端脚本 Hook（入站 30% 概率/合批/VIP + 出站脱敏/草稿拦截，group_timing）、DSH Super-Agent / Magpie 范式 Router-Worker 并发研发与上限护栏（router_worker）、四象限原子 CLI（cli_atoms）、World 扩展插件冷启动与内置精选包（extensions）。只读安全，支持中英文模糊主题查询（如「扩展」「插件」「精选包」「多群」「出站脚本」「30%」「脱敏」「四象限」「认主」「沉默」「router」）。\n" +
-        "FIRST-CALL Day 0, World v2 4-quadrant & extension collaboration guide: whenever the user asks how to connect a bot, configure multi-group workflows, inbound/outbound hook scripts, concurrency/FIFO queues, Router-Worker automation, or install/build World extensions (extensions topic), ALWAYS call this tool first instead of guessing. Strictly read-only and safe for all tiers.",
+        "【World 接入与协作配方指南】查阅官方标准配方，覆盖：机器人接入与首消息认主（onboarding，如把机器人接到手机上聊天）、多群协同与并发安全（multi_group）、双端过滤脚本 Hook（group_timing）、Router-Worker 并发协作与上限护栏（router_worker）、四象限原子 CLI（cli_atoms）、World 扩展插件开发与内置精选包（extensions）。只读安全，支持中英文关键词查询。\n" +
+        "Read-only World workflow guide covering bot onboarding, multi-group collaboration, inbound/outbound hook scripts, Router-Worker concurrency, 4-quadrant CLI atoms, and World extensions (`extensions` topic). Call before guessing setup or workflow steps.",
       parameters: {
         type: "object",
         properties: {

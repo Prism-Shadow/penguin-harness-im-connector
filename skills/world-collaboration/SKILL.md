@@ -29,10 +29,10 @@ Separate **Active (binding-free, explicit calls)** from **Passive (binding-attac
 
 | Quadrant | Needs Binding? | Primary Tools / CLI | Semantics & Guardrails |
 |---|---|---|---|
-| **1. Active Pull** | No | `world_list_scopes`, `world_get_history`, `world_cursor` (`ls` / `history --since-seq` / `cursor`) | Pull remote history (Discord/Feishu/GitHub) or opt-in local cache (`retainHistory: true`). Never fabricate unavailable history. |
+| **1. Active Pull** | No | `world_list_scopes`, `world_read_history`, `world_cursor` (`ls` / `history --since-seq` / `cursor`) | Pull remote history (Discord/Feishu/GitHub) or opt-in local cache (`retainHistory: true`). Never fabricate unavailable history. |
 | **2. Active Push / Action** | No | `world_send_message`, `world_call_action` (`call send` / `call reply` / `call <action>`) | Explicitly send messages, files, reactions, or GitHub PR/Issue actions to any `scopeKey`. Protected by `sendChecked` anti-drift verification and trust policy. |
-| **3. Passive Inbound Hook** (`World -> Session`) | Yes | `world_manage_binding` (`on: off\|mention\|all`), `world_manage_filters` (`direction: "inbound"`) | Routes inbound events into a bound Session, binding minimal-granularity `origin` (`scopeKey`, `chatId`, `threadId`, `replyToMessageId`). Supports `drop` / `defer` / `dispatch` + `debounce`. |
-| **4. Passive Outbound Hook** (`Session -> World`) | Yes | `NO_REPLY`, `world_manage_filters` (`direction: "outbound"`) | Delivers public assistant replies back along `origin`. Strips thinking/tool logs, honors `NO_REPLY` silent exit, and runs fail-closed outbound scripts (`onError: "drop"`). |
+| **3. Passive Inbound Hook** (`World -> Session`) | Yes | `world_manage_binding` (`on: off\|mention\|all`), `world_filter` (`direction: "inbound"`) | Routes inbound events into a bound Session, binding minimal-granularity `origin` (`scopeKey`, `chatId`, `threadId`, `replyToMessageId`). Supports `drop` / `defer` / `dispatch` + `debounce`. |
+| **4. Passive Outbound Hook** (`Session -> World`) | Yes | `NO_REPLY`, `world_filter` (`direction: "outbound"`) | Delivers public assistant replies back along `origin`. Strips thinking/tool logs, honors `NO_REPLY` silent exit, and runs fail-closed outbound scripts (`onError: "drop"`). |
 
 **Precision Pass-Through Rule**: An exact enabled binding (e.g. `github/<bot>/repo/<owner>/<repo>/pr/42`) strictly overrides an account-level `per_account` default binding. Removing the exact binding automatically falls back to the account Router.
 
@@ -41,8 +41,8 @@ Separate **Active (binding-free, explicit calls)** from **Passive (binding-attac
 ## 3. Multi-Group Patterns & Safety Invariants
 
 - **Parallel Isolation (`per_channel`, default)**: Each group/topic/PR binds to its own `sessionId` for 100% isolated context and full cross-session concurrency.
-- **Collect & Broadcast**: Set source groups to silent capture (`on: "off"`, `retainHistory: true`), read deltas via Quadrant 1 (`world_get_history` + `world_cursor`), and publish summaries via Quadrant 2 (`world_send_message`) without needing a passive binding on the target group.
-- **Cross-Group Sharing & High-Risk Actions**: Cross-group data transfer (`cross_group_share`), group reopen (`group_reopen`), external file send (`file_send`), and GitHub PR merge (`github_pr_merge`) require explicit human approval via `world_request_approval`—confirmed ONLY on `local_desktop` or a `trusted_controller`'s private chat (never in a public group).
+- **Collect & Broadcast**: Set source groups to silent capture (`on: "off"`, `retainHistory: true`), read deltas via Quadrant 1 (`world_read_history` + `world_cursor`), and publish summaries via Quadrant 2 (`world_send_message`) without needing a passive binding on the target group.
+- **Cross-Group Sharing & High-Risk Actions**: Cross-group data transfer (`cross_group_share`), group reopen (`group_reopen`), external file send (`file_send`), and GitHub PR merge (`github_pr_merge`) require explicit human approval via `world_request_action`—confirmed ONLY on `local_desktop` or a `trusted_controller`'s private chat (never in a public group).
 - **Per-Session FIFO Serialization**: Same `sessionId` dispatches run strictly one turn at a time with a single active watcher and `triggerOrigin`, eliminating duplicate replies, cross-group leaks, and TOCTOU privilege escalation.
 - **Desktop Output Sync**: `syncDesktopOutput` defaults to `false` so local desktop conversations never accidentally broadcast to IM groups unless explicitly enabled.
 - **GitHub App Identity First (Do NOT Impersonate Owner via Local `gh` CLI)**:
@@ -52,16 +52,17 @@ Separate **Active (binding-free, explicit calls)** from **Passive (binding-attac
     - Merge a PR: `world_request_action(action="github_pr_merge", ...)` (human approval required)
   - **Never** default to local `gh pr comment` / `gh issue comment` / `gh pr review` / `gh api -X POST` in shell (which posts under the owner's personal GitHub account instead of the bot identity), unless the owner explicitly asks to post from their personal account.
   - If the GitHub App returns **HTTP 403 (`Resource not accessible by integration`)**, report clearly to the owner that `<owner>/<repo>` needs to be enabled in the GitHub App's **Repository access** settings—**never** silently fall back to local `gh` CLI to impersonate the owner. (Read-only local inspection like `git diff` / `gh pr diff` remains unrestricted.)
-- **IM-First Background Offload, Lean Context Hygiene & Native Image Upload**:
+- **IM-First Background Offload, Lean Context Hygiene, Progress Updates & Native Image Upload**:
   - **Direct Passive Replies for Simple & Fast Turns**: For simple replies and quick 1–2 step lookups, output your final answer directly as assistant text (delivered automatically along `origin` with zero extra `NO_REPLY` turn). Reserve `world_send_message` for long-running progress updates, local image/file attachments, and cross-scope/GitHub sends.
   - **Keep Group Sessions Lean via Isolated Subagents & Background Workers**: Avoid dumping large multi-file reads, full diffs, or raw multi-query search output directly into a shared group session. Delegate heavy read/research tasks to an isolated subagent tool if available (e.g. `run_subagent`, returning only a concise summary to the group), and use `world_handover_scope(action="background", prompt=...)` for multi-minute workspace tasks so the foreground FIFO lock stays free.
+  - **Progress Narration for Long Tasks**: For long-running foreground multi-step tasks, send brief progress updates at meaningful phase transitions (World supports `reaction` and `live_edit` progress feedback, plus runtime heartbeat steering when a tool chain remains silent).
   - **Native Image/File Upload & Anti-Double-Send**: To send local images, screenshots, or files to IM (QQ / Feishu / Discord / Telegram), ALWAYS call `world_send_message(attachments=[{ filePath }], text?)`—NEVER embed local paths in Markdown `![...](file.png)` text. When `world_send_message` has already delivered your complete final answer/image to the current triggering scope, reply `NO_REPLY` to avoid sending the conclusion twice.
 
 ---
 
 ## 4. Dual-Direction Scriptable Hook Filters
 
-Use `world_manage_filters` (or `binding` `inboundFilter` / `outboundFilter`) for custom routing and redaction without modifying core code. Wildcard/scope rules run first, followed by binding-specific rules; any `drop` short-circuits immediately.
+Use `world_filter` (or `binding` `inboundFilter` / `outboundFilter`) for custom routing and redaction without modifying core code. Wildcard/scope rules run first, followed by binding-specific rules; any `drop` short-circuits immediately.
 
 - **Security & Isolation**: External command hooks run in a child process with a sanitized environment (all `*TOKEN*`, `*SECRET*`, `*KEY*`, `*PASSWORD*`, `*AUTH*`, `*CREDENTIAL*`, `*PEM*` variables stripped) and forced timeout (default `5000ms`, clamped `500–30000ms`).
 - **Inbound Hook (`direction: "inbound"`)**:
@@ -102,7 +103,7 @@ Use this idempotent recipe in cron jobs, automation schedules, or autonomous Age
 ### Step-by-Step Flow (① Active Pull → Summarize → ② Active Push → Advance Cursor)
 
 1. **Read current watermark (`cursor get`)**: Fetch the last processed sequence number (`cursorSeq`, default `0` if unset).
-2. **Pull incremental delta (① Active Pull)**: Query messages strictly after `cursorSeq` using `history --since-seq <seq>` (alias `--after-seq <seq>`) or `world_get_history(scopeKey, sinceSeq)`.
+2. **Pull incremental delta (① Active Pull)**: Query messages strictly after `cursorSeq` using `history --since-seq <seq>` (alias `--after-seq <seq>`) or `world_read_history(scopeKey, sinceSeq)`.
 3. **Zero-delta short-circuit**: If `messages.length === 0`, exit immediately without invoking any summary or outbound send (100% idempotent no-op).
 4. **Summarize & Publish (② Active Push)**: Summarize ONLY the delta messages and explicitly broadcast to `<targetScopeKey>` via `call send` / `world_send_message` (no passive binding required on the target channel).
 5. **Advance watermark (`cursor set`)**: Persist `latestSeq` ONLY AFTER delivery succeeds, so transient errors safely retry on the next tick without skipping messages.
@@ -112,7 +113,7 @@ Use this idempotent recipe in cron jobs, automation schedules, or autonomous Age
 ```bash
 SERVER="${PENGUIN_SERVER_URL:-http://127.0.0.1:7378}"
 CONSUMER="daily-digest"
-SOURCE_SCOPE="qq/1906706705/group/10001"
+SOURCE_SCOPE="qq/1000000001/group/10001"
 TARGET_SCOPE="telegram/88001122/private/99001"
 
 # 1. Read persisted watermark (defaults to 0 when not yet created)
@@ -142,7 +143,7 @@ penguin world --server "$SERVER" cursor set "$CONSUMER" "$SOURCE_SCOPE" --seq "$
 
 ```text
 1. world_cursor(action="get", consumer="daily-digest", scopeKey="<sourceScopeKey>") -> lastSeq (default 0)
-2. world_get_history(scopeKey="<sourceScopeKey>", sinceSeq=lastSeq, limit=200) -> { messages, latestSeq }
+2. world_read_history(scopeKey="<sourceScopeKey>", sinceSeq=lastSeq, limit=200) -> { messages, latestSeq }
 3. If messages.length === 0: reply "NO_NEW_MESSAGES" and stop (do NOT call world_send_message).
 4. Summarize messages concisely -> world_send_message(scopeKey="<targetScopeKey>", text="<summary>")
 5. world_cursor(action="set", consumer="daily-digest", scopeKey="<sourceScopeKey>", cursorSeq=latestSeq)
@@ -180,7 +181,7 @@ Use `world_extension` to inspect capabilities, install bundled curated packs, or
 ### Step 0 Cold-Start Rule (ALWAYS First!)
 
 1. **Always call `world_extension(action="capabilities")` FIRST** (1 step, `< 5ms`): inspect all 6 lifecycle hooks, flat `ctx` primitives, online platform real action matrix (including `nativeButtons`), reserved commands, currently installed extensions, and bundled curated packs (`group-digest`, `feed-catcher`, `room-sense`, `point-checkin`).
-2. **Prefer `install_pack` (3s) over reinventing the wheel**: if a curated pack fits (or fits after `set_config` / `set_scope_policy` tuning), run `world_extension(action="install_pack", packId=...)` (or CLI `penguin world ext install <packId> [--scope <key>] [--overwrite]`).
+2. **Prefer `install_pack` over reinventing the wheel**: if a curated pack fits (or fits after `set_config` / `set_scope_policy` tuning), run `world_extension(action="install_pack", packId=...)` (or CLI `penguin world ext install <packId> [--scope <key>] [--overwrite]`).
 3. **Only write custom code for tailored workflows**: create a Level 2 package via `save_package` (or small Level 1 file via `save`), verify multi-step state via `dry_run` (`steps` + `mockSessionText` + `mockAttachment` + `buttonId`), manage per-scope allow/deny lists via `set_scope_policy` without editing code, and inspect persistent SQLite logs + `stats` (`totalRuns`, `totalSessionRuns`, `errorRuns`, `avgDurationMs`) via `action="logs"`.
 
 ### Natural-Language Extension Triggering (`world_extension` `action="run"`)
@@ -284,21 +285,21 @@ export default function setup(api) {
 ### Golden Rules, Security Guard & CLI Parity
 
 1. **Zero External Dependencies & Zero `node:fs` Best Practice**: NEVER import npm packages (`axios`, `lodash`, etc.). Prefer pure JS + `ctx.template(relPath)` + `ctx.files.*` over `node:fs` so extensions pass static import inspection with 0 warnings and run cleanly inside Node `--permission` restricted hard-isolation workers (`mode: "restricted"`).
-2. **Never Shadow Reserved Commands & Add ASCII Aliases for Native `/` Menus**: `/stop`, `/status`, `/sessions`, `/relay`, `/confirm`, and `/help` are strictly reserved by the runtime. Telegram (`[a-z0-9_]`) and Discord (`[a-z0-9_-]`) native `/` menus only accept ASCII command names—when authoring Chinese commands like `/日报`, always include a concise ASCII alias (e.g. `aliases: ["daily"]`) so native menu auto-sync covers every platform (omitting one triggers a non-blocking warning on save/inspect).
+2. **Never Shadow Reserved Commands & Add ASCII Aliases for Native `/` Menus**: `/stop`, `/status`, `/sessions`, `/relay`, `/confirm`, `/approve`, `/reject`, and `/help` are strictly reserved by the runtime. Telegram (`[a-z0-9_]`) and Discord (`[a-z0-9_-]`) native `/` menus only accept ASCII command names—when authoring Chinese commands like `/日报`, always include a concise ASCII alias (e.g. `aliases: ["daily"]`) so native menu auto-sync covers every platform (omitting one triggers a non-blocking warning on save/inspect).
 3. **Version Awareness, Full-Package Snapshots & Changelog Discipline**:
    - **Prefer `world_extension` write actions over raw disk edits**: ALWAYS modify extension files (`templates/*`, `lib/*`, `manifest.json`, `SKILL.md`, `index.mjs`) through `world_extension(action="write_file" | "save_package" | "save")` so World computes a full-package SHA-256 snapshot (capturing ALL package files, `changedFiles`, and `manifest.version`) and supports full-package rollback. If you ever edited package files directly on disk, immediately call `world_extension(action="reload", name, note="<changelog>", bumpVersion="patch"|"minor"|"major")` to capture the snapshot cleanly.
-   - **Always write a clear Chinese changelog `note` and bump semver**: On every meaningful feature, layout, or bugfix iteration, pass a concise human-readable `note` (e.g. `"升级粉绯红草木绿配色并修复双栏底部对齐"`) and `bumpVersion: "patch" | "minor" | "major"` (or update `manifest.version` directly)—never leave opaque `"reload"` notes.
-   - **Inspect history on demand**: Call `world_extension(action="revisions", name)` before major upgrades or when reporting version changes to users so you cite the exact semantic version (`v2.0.0`), revision number (`rev #2`), changed files, and changelog accurately.
+   - **Always write a clear changelog `note` and bump semver**: On every meaningful feature, layout, or bugfix iteration, pass a concise human-readable `note` (e.g. `"add daily schedule summary and fix empty-history guard"`) and `bumpVersion: "patch" | "minor" | "major"` (or update `manifest.version` directly)—never leave opaque `"reload"` notes.
+   - **Inspect history on demand**: Call `world_extension(action="revisions", name)` before major upgrades or when reporting version changes to users so you cite the exact semantic version, revision number, changed files, and changelog accurately.
 4. **Always Verify via Multi-Step `dry_run`, `scopePolicy` & Persistent `logs`**: After `save`, `save_package`, `write_file`, or `scaffold`, confirm `dryRun.ok === true` and the expected `decision` before replying. Use `dry_run` with `steps` (sequential stateful KV checks), `mockSessionText` (mock `ctx.session.run`), `mockAttachment` (mock `ctx.downloadAttachment`), and `buttonId` (test `wext:` button callbacks). Configure per-scope whitelist/blacklist (`mode: "all" | "only" | "except"`) via `set_scope_policy` / `PATCH /extensions/:name` without editing plugin code, and inspect SQLite-persisted `logs` + `stats` (`totalSessionRuns`, `errorRuns`, `avgDurationMs`) via `action="logs"`.
-4. **Privacy-Stripped Sharing & Safe Soft-Landing Import (`export_bundle` / `inspect_import` / `import_bundle`)**:
+5. **Privacy-Stripped Sharing & Safe Soft-Landing Import (`export_bundle` / `inspect_import` / `import_bundle`)**:
    - `export_bundle(name, format="json"|"zip")` strips all KV, `data/`, `.attachments/`, per-scope configs, and credentials into clean `.wext.json` / `.zip` bundles.
    - `inspect_import(bundle|jsonText|zipBase64|url)` runs zero-execution syntax + static security scanning (blocking `child_process`, `node:http`, `process.env`, `eval`/`Function`, and reserved commands).
    - `import_bundle(..., initialScopes?, overwrite?)` enforces safe soft-landing defaults (`mode: "restricted"` under Node `--permission` + `scopePolicy: { mode: "only", scopes: initialScopes ?? [] }`); external IM triggers require `extension_write` owner approval first.
-5. **3-Tier Self-Modification Guard**:
+6. **3-Tier Self-Modification Guard**:
    - `local_desktop`: `install_pack` / `import_bundle` / `save` / `save_package` / `write_file` / `scaffold` / `set_scope_policy` syntax-checks, hot-reloads, and auto-dry-runs immediately.
    - External IM (`trusted_controller`): may run `install_pack`, `set_config`, and `set_scope_policy` without code-write approval; custom code writes, `import_bundle`, & `delete` inspect/dry-run in isolation and create a local `extension_write` approval (`status: "approval_required"`) for owner confirmation in「待处理中心」—unless the owner explicitly enabled global `trustedAutoApprove` on desktop (`Settings › Plugins › World` or「待处理中心」), in which case trusted-controller actions execute immediately while preserving snapshots and approval history (`untrusted_member` remains strictly blocked).
    - `untrusted_member`: strictly limited to read-only actions (`capabilities`, `packs`, `logs`, `list`, `templates`, `read`, `list_files`, `read_file`, `get_config`, `data_files`, `commands`, `kv`, `dry_run`, `export_bundle`, `inspect_import`) plus `run` strictly for `anyone`-permission commands inside their own triggering `scopeKey` (zero privilege escalation, zero cross-scope execution).
-6. **Curated Packs, Templates & CLI Parity**:
+7. **Curated Packs, Templates & CLI Parity**:
    - Curated packs (`action="packs"` / `install_pack`): `group-digest`, `feed-catcher`, `room-sense`, `point-checkin`.
    - Built-in templates (`action="templates"`): `point-checkin`, `keyword-reply`, `member-welcome`, `scheduled-digest`.
    - CLI: `penguin world ext capabilities|packs|install|logs|ls|templates|create|read|save|test|reload|revisions|rollback|toggle|mode|scope-policy|delete|commands|kv|files|config|data|export|import`.
