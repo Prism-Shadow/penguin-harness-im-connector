@@ -146,7 +146,7 @@ export interface ImCommandsPort {
 // ---- Command & Callback Parsers ----
 
 export function isUnifiedControlCommand(trimmedText: string): boolean {
-  return /^\/(stop|sessions|status|relay|help)(?:@[A-Za-z0-9_.-]+)?(?:\s|$)/i.test(trimmedText);
+  return /^\/(stop|sessions|status|relay|help|new|reset)(?:@[A-Za-z0-9_.-]+)?(?:\s|$)/i.test(trimmedText);
 }
 
 function extractStopToken(raw: string | undefined): string | null {

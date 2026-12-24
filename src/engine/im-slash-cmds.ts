@@ -506,7 +506,7 @@ async function handleDiscordNewSlash(
     port.isTrustedController("discord", cmd.botId, cmd.senderId);
   if (!isAuthorized) {
     const denyMsg =
-      "权限不足：仅获授权的可信主人可在频道中使用 /new 重开 AI 对话。请由可信主人操作，或前往电脑端「本机审批」处理。";
+      `权限不足：仅获授权的可信主人可在频道中使用 /${cmd.commandName} 重开 AI 对话。请由可信主人操作，或前往电脑端「本机审批」处理。`;
     port.recordActivity({
       kind: "approval",
       status: "warning",
@@ -514,14 +514,14 @@ async function handleDiscordNewSlash(
       scopeKey: cmd.scopeKey,
       chatLabel: primary?.chatLabel ?? cmd.chatLabel,
       ...(primary ? { sessionId: primary.sessionId } : {}),
-      summary: `已拦截未授权的 Discord /new 指令（${cmd.senderLabel || cmd.senderId}）`,
+      summary: `已拦截未授权的 Discord /${cmd.commandName} 指令（${cmd.senderLabel || cmd.senderId}）`,
       detail: denyMsg,
     });
     const receipt = await sendSlashReply(denyMsg);
     return { outcome: "denied", reason: "slash_new_untrusted_member", scopeKey: cmd.scopeKey, eventId: cmd.interactionId, ...(primary ? { sessionId: primary.sessionId } : {}), receipts: [receipt] };
   }
   if (!primary || enabledBindings.length === 0) {
-    const receipt = await sendSlashReply("当前频道尚未绑定已启用的 AI 对话，请先在「我的机器人与群」中关联对话后再使用 /new。");
+    const receipt = await sendSlashReply(`当前频道尚未绑定已启用的 AI 对话，请先在「我的机器人与群」中关联对话后再使用 /${cmd.commandName}。`);
     return { outcome: "ignored", reason: "unbound", scopeKey: cmd.scopeKey, eventId: cmd.interactionId, receipts: [receipt] };
   }
   const oldSessionId = primary.sessionId;
@@ -621,7 +621,7 @@ export async function handleDiscordSlashCommand(
       sendReply: sendSlashReply,
     });
   }
-  if (cmd.commandName === "new") {
+  if (cmd.commandName === "new" || cmd.commandName === "reset") {
     return handleDiscordNewSlash(port, cmd, req, primary, enabledBindings, sendSlashReply);
   }
   return handleDiscordShareSlash(port, cmd, primary, allBindings, enabledBindings, sendSlashReply);
