@@ -9,7 +9,7 @@
  */
 
 import type { DatabaseSync } from "node:sqlite";
-import { ensureWorldSchema } from "./world-db.js";
+import { ensureWorldSchema, getWorldMeta, setWorldMeta } from "./world-db.js";
 import {
   AccountsBindingsStore,
   type PatchWorldBindingInput,
@@ -518,5 +518,15 @@ export class WorldStateRepo {
 
   deleteExtensionGovernanceData(extName: string): void {
     this.extGovernance.deleteExtensionGovernanceData(extName);
+  }
+
+  getMetaValue(key: string): string | null {
+    this.ensureSchema();
+    return getWorldMeta(this.db, key);
+  }
+
+  setMetaValue(key: string, value: string): void {
+    this.ensureSchema();
+    setWorldMeta(this.db, key, value);
   }
 }

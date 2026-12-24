@@ -51,7 +51,7 @@ export class WorldLiveController {
   private readonly extensionManager: WorldExtensionManager;
   private readonly oneTimeAuthManager: OneTimeAuthTokenManager;
   private readonly filterCircuitBreaker = new FilterCircuitBreakerTracker();
-  private readonly sessionExtensionHints = new SessionExtensionHintTracker();
+  private readonly sessionExtensionHints: SessionExtensionHintTracker;
   private readonly watermarkTracker: TransportWatermarkTracker;
   private readonly commandMenuSync: CommandMenuSyncCoordinator;
   private readonly portsSource: ControllerPortsSource;
@@ -105,6 +105,7 @@ export class WorldLiveController {
     this.now = deps.now ?? (() => Date.now());
     this.log = deps.log ?? (() => {});
     this.oneTimeAuthManager = new OneTimeAuthTokenManager(this.now);
+    this.sessionExtensionHints = new SessionExtensionHintTracker(undefined, deps.worldState);
     this.watermarkTracker = new TransportWatermarkTracker(deps.worldState, this.now);
     this.defaultMaxConcurrentWorkers =
       typeof deps.maxConcurrentWorkers === "number" &&

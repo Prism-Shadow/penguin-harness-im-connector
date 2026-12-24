@@ -287,17 +287,77 @@ function compareCodepoint(a: string, b: string): number {
 export const IM_COLLAB_GUIDANCE =
   "IM协作准则：1) 简单闲聊直接回答；凡是需要先调工具查/拉/改的多步任务，第一步先调用 world_send_message(text='...') 简短告诉群友你准备查/做什么，切勿闷声连调工具不回应；2) 预计耗时数十秒至数分钟的重活（跨平台拉取+渲染、大改插件、批量合并 PR），优先调用 world_handover_scope(action='background', prompt='...') 甩给后台并立刻回复释放前台锁；3) 发送本机图片/文件必须调用 world_send_message(attachments=[{filePath}])（勿用 Markdown 本地图片链接），若已通过 world_send_message 发完最终结论请回 NO_REPLY 避免重复发两遍。";
 
-/** Tracks per-`(sessionId, scopeKey)` extension command digests & once-per-session IM guidance (zero cache churn). */
+const HINT_META_KEY = "world_session_extension_hints_v1";
+const MAX_COMPACT_DESC_CHARS = 12;
+
+export interface SessionHintMetaStore {
+  getMetaValue?(key: string): string | null;
+  setMetaValue?(key: string, value: string): void;
+}
+
+/** Trims a command description into a concise label without dangling brackets or punctuation. */
+export function formatCompactCommandDesc(raw?: string): string {
+  const clean = typeof raw === "string" ? raw.trim().replace(/\s+/g, " ") : "";
+  if (!clean) return "";
+  const firstClause = clean.split(/[，,。；;（(—]/)[0]?.trim() || clean;
+  const sliced = firstClause.length <= MAX_COMPACT_DESC_CHARS
+    ? firstClause
+    : firstClause.slice(0, MAX_COMPACT_DESC_CHARS);
+  return sliced.replace(/[\s、，,。；;:：(（【\[「『与及或]+$/u, "").trim();
+}
+
+/** Tracks per-`(sessionId, scopeKey)` extension command digests & once-per-session IM guidance (persisted across restarts). */
 export class SessionExtensionHintTracker {
   private readonly lastDigestByKey = new Map<string, string>();
   private readonly seenGuidanceKeys = new Set<string>();
   private readonly maxEntries: number;
+  private readonly metaStore?: SessionHintMetaStore;
+  private hydrated = false;
 
-  constructor(maxEntries = MAX_HINT_TRACKER_ENTRIES) {
+  constructor(maxEntries = MAX_HINT_TRACKER_ENTRIES, metaStore?: SessionHintMetaStore) {
     this.maxEntries = Math.max(16, Math.floor(maxEntries));
+    this.metaStore = metaStore;
+  }
+
+  private ensureHydrated(): void {
+    if (this.hydrated) return;
+    this.hydrated = true;
+    if (!this.metaStore?.getMetaValue) return;
+    try {
+      const raw = this.metaStore.getMetaValue(HINT_META_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { digests?: Record<string, string>; guided?: string[] };
+      if (parsed.digests && typeof parsed.digests === "object") {
+        for (const [k, v] of Object.entries(parsed.digests).slice(-this.maxEntries)) {
+          if (typeof v === "string") this.lastDigestByKey.set(k, v);
+        }
+      }
+      if (Array.isArray(parsed.guided)) {
+        for (const k of parsed.guided.slice(-this.maxEntries)) {
+          if (typeof k === "string" && k) this.seenGuidanceKeys.add(k);
+        }
+      }
+    } catch {
+      // Ignore corrupt persisted state cleanly
+    }
+  }
+
+  private persist(): void {
+    if (!this.metaStore?.setMetaValue) return;
+    try {
+      const digests: Record<string, string> = {};
+      for (const [k, v] of [...this.lastDigestByKey.entries()].slice(-this.maxEntries)) {
+        digests[k] = v;
+      }
+      const guided = [...this.seenGuidanceKeys].slice(-this.maxEntries);
+      this.metaStore.setMetaValue(HINT_META_KEY, JSON.stringify({ digests, guided }));
+    } catch {
+      // Non-blocking persistence
+    }
   }
 
   getImCollabGuidanceOnce(sessionId: string, scopeKey: string): string | null {
+    this.ensureHydrated();
     const key = `${sessionId}::${scopeKey}`;
     if (this.seenGuidanceKeys.has(key)) return null;
     if (this.seenGuidanceKeys.size >= this.maxEntries) {
@@ -305,10 +365,12 @@ export class SessionExtensionHintTracker {
       if (oldest !== undefined) this.seenGuidanceKeys.delete(oldest);
     }
     this.seenGuidanceKeys.add(key);
+    this.persist();
     return IM_COLLAB_GUIDANCE;
   }
 
   getHintIfChanged(sessionId: string, scopeKey: string, registry: WorldCommandRegistry): string | null {
+    this.ensureHydrated();
     const key = `${sessionId}::${scopeKey}`;
     const extCommands = registry
       .listCommands(scopeKey)
@@ -316,7 +378,10 @@ export class SessionExtensionHintTracker {
       .sort((a, b) => compareCodepoint(a.name, b.name) || compareCodepoint(a.extensionName ?? "", b.extensionName ?? ""));
 
     if (extCommands.length === 0) {
-      if (this.lastDigestByKey.get(key)) this.lastDigestByKey.set(key, "");
+      if (this.lastDigestByKey.get(key)) {
+        this.lastDigestByKey.set(key, "");
+        this.persist();
+      }
       return null;
     }
 
@@ -329,27 +394,32 @@ export class SessionExtensionHintTracker {
       if (oldest !== undefined) this.lastDigestByKey.delete(oldest);
     }
     this.lastDigestByKey.set(key, digest);
+    this.persist();
 
     const items = extCommands.slice(0, MAX_HINT_COMMANDS).map((c) => {
-      const desc = c.description?.trim().replace(/\s+/g, " ");
-      return `/${c.name}${desc ? `(${desc.slice(0, 18)})` : ""}`;
+      const desc = formatCompactCommandDesc(c.description);
+      return `/${c.name}${desc ? `(${desc})` : ""}`;
     });
     const more = extCommands.length > MAX_HINT_COMMANDS ? `等共${extCommands.length}项` : "";
     return `[本群可用扩展指令：${items.join("、")}${more} —— 当用户用自然语言请求上述能力时，请直接调用 world_extension(action="run", commandText="/...", deliver=true) 代执行，勿自己编造替代]`;
   }
 
   clearSession(sessionId: string): void {
+    this.ensureHydrated();
     const prefix = `${sessionId}::`;
+    let changed = false;
     for (const key of [...this.lastDigestByKey.keys()]) {
-      if (key.startsWith(prefix)) this.lastDigestByKey.delete(key);
+      if (key.startsWith(prefix)) { this.lastDigestByKey.delete(key); changed = true; }
     }
     for (const key of [...this.seenGuidanceKeys]) {
-      if (key.startsWith(prefix)) this.seenGuidanceKeys.delete(key);
+      if (key.startsWith(prefix)) { this.seenGuidanceKeys.delete(key); changed = true; }
     }
+    if (changed) this.persist();
   }
 
   clear(): void {
     this.lastDigestByKey.clear();
     this.seenGuidanceKeys.clear();
+    this.persist();
   }
 }
