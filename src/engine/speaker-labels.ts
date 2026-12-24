@@ -105,6 +105,44 @@ export function recordPendingSpeakerRename(
   map.set(key, prev);
 }
 
+const QQ_INLINE_MENTION_RE = /<@!?([A-Za-z0-9_-]{8,})>/g;
+
+/**
+ * Resolves residual QQ `<@OPENID>` inline mention tags into human-readable `@<senderLabel>`
+ * using `world_recent_speakers` for `(platform="qq", botId)` (preferring same `scopeKey`
+ * before account-wide fallback) without fabricating unknown IDs.
+ */
+export function resolveQqInlineMentions(
+  worldState: WorldState,
+  scopeKey: string,
+  botId: string,
+  text: string,
+): string {
+  if (!text || !text.includes("<@")) return text;
+  if (typeof worldState?.listRecentSpeakers !== "function") return text;
+  const speakers = worldState.listRecentSpeakers({ platform: "qq", botId });
+  if (speakers.length === 0) return text;
+  const byId = new Map<string, string>();
+  const register = (senderId: string, label: string): void => {
+    if (!byId.has(senderId)) {
+      byId.set(senderId, label);
+      byId.set(senderId.toUpperCase(), label);
+    }
+  };
+  for (const s of speakers) {
+    const label = s.senderLabel?.trim();
+    if (s.scopeKey === scopeKey && label) register(s.senderId, label);
+  }
+  for (const s of speakers) {
+    const label = s.senderLabel?.trim();
+    if (label) register(s.senderId, label);
+  }
+  return text.replace(QQ_INLINE_MENTION_RE, (full, openId: string) => {
+    const resolved = byId.get(openId) ?? byId.get(openId.toUpperCase());
+    return resolved ? `@${resolved}` : full;
+  });
+}
+
 /** Consumes and clears any pending same-scope speaker rename hint when dispatching to the AI. */
 export function consumePendingSpeakerRename(
   worldState: WorldState,

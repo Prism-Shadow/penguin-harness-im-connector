@@ -62,7 +62,8 @@ function extractQqQuotedMessage(
   const senderName = refAuthor
     ? firstString(refAuthor.username, refAuthor.nick, refAuthor.nickname, refAuthor.global_name)
     : undefined;
-  const rawRefText = typeof refMsg?.content === "string" ? refMsg.content.trim() : "";
+  const rawRefText =
+    typeof refMsg?.content === "string" ? sanitizeQqProtocolTags(refMsg.content).trim() : "";
   const refAttNames = Array.isArray(refMsg?.attachments)
     ? refMsg.attachments
         .filter(isRecord)
@@ -76,6 +77,31 @@ function extractQqQuotedMessage(
     senderName,
     text: rawRefText,
     ...(refAttNames.length > 0 ? { attachments: refAttNames } : {}),
+  });
+}
+
+const QQ_FACE_TAG_RE = /<faceType=\d+[^>]*>/gi;
+const QQ_FACE_EXT_RE = /\bext="([^"]*)"/i;
+
+/** Decodes raw QQ `<faceType=...,faceId=...,ext="base64">` protocol tags into readable `[表情]` labels. */
+export function sanitizeQqProtocolTags(raw: string): string {
+  if (!raw || !/<faceType=/i.test(raw)) return raw;
+  return raw.replace(QQ_FACE_TAG_RE, (tag) => {
+    const extMatch = QQ_FACE_EXT_RE.exec(tag);
+    if (extMatch?.[1]) {
+      try {
+        const decoded = Buffer.from(extMatch[1], "base64").toString("utf8");
+        const parsed = JSON.parse(decoded) as { text?: unknown };
+        const label =
+          typeof parsed?.text === "string"
+            ? parsed.text.replace(/[\r\n\]]+/g, " ").trim().replace(/^\/+/, "").trim()
+            : "";
+        if (label) return `[${label.slice(0, 24)}]`;
+      } catch {
+        // Fallback to generic emoji tag below
+      }
+    }
+    return "[表情]";
   });
 }
 
@@ -123,6 +149,7 @@ export function normalizeQqFrame(
     }
     cleanText = stripLeadingMention(cleanText, /^<@!?[^>]+>\s*/);
   }
+  cleanText = sanitizeQqProtocolTags(cleanText).trim();
   const att = normalizeAttachments(d.attachments);
   const parts = normalizeMessageParts(d.parts ?? frame.parts);
   const { msgIdx, refMsgIdx } = parseQqMessageSceneExt(d);

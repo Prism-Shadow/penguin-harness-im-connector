@@ -71,6 +71,7 @@ import {
 import {
   consumePendingSpeakerRename,
   recordPendingSpeakerRename,
+  resolveQqInlineMentions,
 } from "./speaker-labels.js";
 import {
   applyPassiveInboundFilters,
@@ -750,9 +751,13 @@ export async function runInboundIngest(
   host.rememberEvent(scopeKey, normalized.eventId);
   host.bumpInbound(nowMs);
   recordInboundSpeaker(host, normalized, scopeKey, initialBindings);
-  recordInboundMessageQuoteRef(host.messagingHistory, scopeKey, normalized);
+  const resolvedNormalized =
+    normalized.platform === "qq" && normalized.text.includes("<@")
+      ? { ...normalized, text: resolveQqInlineMentions(host.worldState, scopeKey, initialBindings[0]?.botId ?? normalized.botId, normalized.text) }
+      : normalized;
+  recordInboundMessageQuoteRef(host.messagingHistory, scopeKey, resolvedNormalized);
 
-  let effectiveFrame = enrichFrameQuotedMessage(host.messagingHistory, scopeKey, normalized);
+  let effectiveFrame = enrichFrameQuotedMessage(host.messagingHistory, scopeKey, resolvedNormalized);
   const initialTrimmed = effectiveFrame.text.trim();
   const isSlashLikeCommand = /^\/[\p{L}\p{N}_-]+/u.test(initialTrimmed);
   let inboundHistoryRecorded = false;
