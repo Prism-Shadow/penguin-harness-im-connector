@@ -745,11 +745,11 @@ export async function runInboundIngest(
   }
   host.rememberEvent(scopeKey, normalized.eventId);
   host.bumpInbound(nowMs);
+  recordInboundSpeaker(host, normalized, scopeKey, initialBindings);
   const resolvedNormalized =
     normalized.platform === "qq" && normalized.text.includes("<@")
-      ? { ...normalized, text: resolveQqInlineMentions(host.worldState, initialBindings[0]?.botId ?? normalized.botId, normalized.text) }
+      ? { ...normalized, text: resolveQqInlineMentions(host.worldState, scopeKey, initialBindings[0]?.botId ?? normalized.botId, normalized.text) }
       : normalized;
-  recordInboundSpeaker(host, resolvedNormalized, scopeKey, initialBindings);
   recordInboundMessageQuoteRef(host.messagingHistory, scopeKey, resolvedNormalized);
 
   let effectiveFrame = enrichFrameQuotedMessage(host.messagingHistory, scopeKey, resolvedNormalized);
