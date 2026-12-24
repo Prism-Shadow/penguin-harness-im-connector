@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { createWorldAgentTools } from "../src/agent/index.js";
 import { buildAskUserTool } from "../src/agent/tool-defs-messaging.js";
 import { buildGuideTool } from "../src/agent/tool-defs-status.js";
 import { EXTENSION_COLD_START_RECOMMENDATION } from "../src/engine/extension-packs.js";
@@ -37,10 +38,24 @@ describe("Tool descriptions, recipes & SKILL.md hygiene", () => {
 
   it("world_ask_user accurately documents Feishu native button support", () => {
     const tool = buildAskUserTool({ controller: {} } as never, { agentId: "a", workspaceDir: "." });
-    expect(tool.definition.description).toContain("Telegram/Discord/飞书");
     expect(tool.definition.description).toContain("Telegram/Discord/Feishu");
-    expect(tool.definition.description).not.toContain("QQ/飞书/微信/GitHub");
+    expect(tool.definition.description).toContain("QQ/WeChat/GitHub");
     expect(tool.definition.description).not.toContain("QQ/Feishu/WeChat/GitHub");
+  });
+
+  it("all registered World Agent tool schemas are pure English with zero bilingual duplication", () => {
+    const tools = createWorldAgentTools(
+      { worldState: {}, messagingHistory: {}, controller: {} } as never,
+      { agentId: "a", workspaceDir: "." },
+    );
+    expect(tools.length).toBeGreaterThanOrEqual(15);
+    for (const t of tools) {
+      expect(t.definition.description, `${t.name} description contains CJK`).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(
+        JSON.stringify(t.definition.parameters ?? {}),
+        `${t.name} parameters contain CJK`,
+      ).not.toMatch(/[\u4e00-\u9fff]/);
+    }
   });
 
   it("world_guide, recipes, CLI security guide, and cold-start recommendation avoid internal codenames and hype copy", () => {

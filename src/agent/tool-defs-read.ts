@@ -148,15 +148,14 @@ export function buildListScopesTool(deps: WorldAgentToolsDeps, ctx: HostToolCont
       name: "world_list_scopes",
       permission: "r",
       description:
-        "列出已配置的外部聊天机器人、已关联的群聊/私聊/话题空间（高亮绑定到当前会话的空间）、新发现的未绑定空间，以及每个空间的上下文隔离状态（独立/共享/未绑定）。绝不返回任何明文密钥。\n" +
-        "List connected/configured World IM bots, bound chat scopes (highlighting scopes bound to the current session), newly discovered unbound scopes, and each scope's isolation status (independent/shared/unbound). Never returns raw secrets.",
+        "List configured World IM bots, bound chat scopes (highlighting scopes bound to the current session), newly discovered unbound scopes, and each scope's isolation status (independent/shared/unbound). Never returns raw secrets.",
       parameters: {
         type: "object",
         properties: {
           platform: {
             type: "string",
             enum: ["qq", "feishu", "telegram", "discord", "wechat", "github"],
-            description: "Optional platform filter / 可选按平台筛选",
+            description: "Optional platform filter",
           },
         },
         additionalProperties: false,
@@ -257,8 +256,7 @@ export function buildInspectCapabilitiesTool(
       name: "world_inspect_capabilities",
       permission: "r",
       description:
-        "检查指定聊天空间（或自动匹配当前会话关联空间）的实时能力矩阵（allowed 可用 / locked 未开通 / unsupported 平台不支持、白话原因、unlockHint 开通方式、回复时间窗 ttlMs）、隔离状态和平台提示。\n" +
-        "Inspect the live dynamic capability matrix (allowed/locked/unsupported, plain-Chinese reasons, unlockHint, reply window ttlMs), isolation state, and platform hint for a scope (auto-resolving the current session's bound scope if omitted).",
+        "Inspect the live capability matrix (`allowed` / `locked` / `unsupported`, reasons, `unlockHint`, reply window `ttlMs`), isolation state, and platform hint for a scope (auto-resolving the current session's bound scope if omitted).",
       parameters: {
         type: "object",
         properties: {
@@ -454,8 +452,7 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
       name: "world_read_history",
       permission: "r",
       description:
-        "【① 主动接收 / Active Pull（与 Binding 解耦）】按需读取任意指定聊天空间（不要求该空间已建立 Session 绑定，且不受被动入站过滤脚本影响）的平台远端历史或已授权本机记录，支持按单调 seq 增量拉取（sinceSeq / beforeSeq）并返回最新序号 latestSeq。如果该空间未开启本机聊天记录且无远端接口，会明确返回 retained: false，此时严禁编造历史内容；如果返回包含 remoteFetchFailed / remoteErrorCode / remoteErrorMessage，必须向用户如实转述远端拉取失败的真实原因（如目标已删除 404/NOT_FOUND、缺少平台权限 403、机器人离线等），严禁猜测平台不支持远端拉取或误导用户开启本机记录。\n" +
-        "Active Pull (decoupled from Session Binding and unaffected by passive inbound filters): read authorized local or remote message history for any target scope (default limit 20, max 100) with monotonic sequence cursor pagination (sinceSeq / beforeSeq) and latestSeq. If remoteFetchFailed is true, report remoteErrorCode/remoteErrorMessage verbatim instead of claiming remote history is unsupported.",
+        "Active Pull (decoupled from Session Binding and unaffected by passive inbound filters): read authorized local or remote message history for any target scope (default limit 20, max 100) with monotonic sequence cursor pagination (`sinceSeq` / `beforeSeq`) and `latestSeq`. Never fabricate unavailable history when `retained: false`. If `remoteFetchFailed` is true, report `remoteErrorCode` / `remoteErrorMessage` verbatim instead of claiming remote history is unsupported.",
       parameters: {
         type: "object",
         properties: {
@@ -477,13 +474,13 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
             type: "integer",
             minimum: 0,
             description:
-              "Optional exclusive lower-bound local message sequence ID (returns messages with id > sinceSeq in ascending order) / 增量起始游标 seq（返回 id > sinceSeq 的消息）",
+              "Optional exclusive lower-bound local message sequence ID (returns messages with id > sinceSeq in ascending order)",
           },
           beforeSeq: {
             type: "integer",
             minimum: 1,
             description:
-              "Optional exclusive upper-bound local message sequence ID (returns messages with id < beforeSeq) / 向上翻页截止游标 seq（返回 id < beforeSeq 的消息）",
+              "Optional exclusive upper-bound local message sequence ID (returns messages with id < beforeSeq)",
           },
         },
         additionalProperties: false,
@@ -585,7 +582,6 @@ export function buildExplainRoutingTool(
       name: "world_explain_routing",
       permission: "r",
       description:
-        "零副作用模拟解释一条外部平台消息或预设场景将如何匹配当前挂载规则、兼容性检查与可用动作（不会触发真实回复或写入）。\n" +
         "Run a zero-side-effect routing and capability explain simulation for a preset or custom scope/platform/text/mention event.",
       parameters: {
         type: "object",

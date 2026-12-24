@@ -134,13 +134,12 @@ export function buildRequestActionTool(
       name: "world_request_action",
       permission: "rw",
       description:
-        "为敏感 World 操作（单群重开对话 group_reopen、跨群共享上下文 cross_group_share、外部文件发送 file_send、合并 GitHub PR github_pr_merge）发起一条真实的本机审批请求（viewVersion: 1）。绝不绕过审批，返回审批 ID 并提示用户在 Penguin「本机审批」中确认。\n" +
-        "Submit a sensitive World action (group_reopen, cross_group_share, file_send, or github_pr_merge) into Penguin's local approval state machine (viewVersion: 1). Never bypasses approval; returns approval ID and instructs the user to confirm in local approvals.",
+        "Submit a sensitive World action (`group_reopen`, `cross_group_share`, `file_send`, or `github_pr_merge`) into Penguin's local approval state machine (`viewVersion: 1`). Never bypasses approval; returns the approval ID and instructs the user to confirm in local approvals.",
       parameters: {
         type: "object",
         required: ["action"],
         properties: {
-          action: strProp("Sensitive operation type / 敏感操作类型", [
+          action: strProp("Sensitive operation type", [
             "group_reopen",
             "cross_group_share",
             "file_send",
@@ -395,13 +394,12 @@ export function buildManageBindingTool(
       name: "world_manage_binding",
       permission: "rw",
       description:
-        "以受控方式调整单个聊天空间的被动收发挂载规则（upsert/update/pause/resume/remove，如修改 on、observe、back、emit、split、markdown、retainHistory、inboundFilter、outboundFilter、offlineCatchUp）。严禁绕过跨群隔离边界：若尝试把不同群绑到已绑定的会话，会自动触发真实本机审批（viewVersion: 1）而不是直接生效。绝不返回任何密钥。\n" +
-        "Manage single-scope World binding settings (upsert, update, pause, resume, remove, including optional inboundFilter / outboundFilter hook names and offlineCatchUp policy). Enforces cross-group isolation boundary by automatically raising a real v1 cross_group_share approval instead of sharing a session directly. Never exposes raw secrets.",
+        "Manage single-scope World binding settings (`upsert`, `update`, `pause`, `resume`, `remove`, including `on`, `observe`, `back`, `emit`, `split`, `markdown`, `retainHistory`, `inboundFilter`, `outboundFilter`, and `offlineCatchUp`). Enforces the cross-group isolation boundary by automatically raising a `cross_group_share` approval (`viewVersion: 1`) instead of sharing a session directly. Never exposes raw secrets.",
       parameters: {
         type: "object",
         required: ["operation"],
         properties: {
-          operation: strProp("Binding management operation / 操作类型", [
+          operation: strProp("Binding management operation", [
             "upsert",
             "update",
             "pause",
@@ -411,27 +409,27 @@ export function buildManageBindingTool(
           scopeKey: strProp("Target scopeKey (optional; auto-resolves from current session if omitted)"),
           chatLabel: strProp("Target chat/group name to resolve or set (optional)"),
           bindingName: strProp("Existing binding name (optional)"),
-          on: strProp("Inbound wakeup mode / 触发方式", ["off", "mention", "all"]),
-          observe: boolProp("Observe-only mode / 是否仅观察"),
-          back: strProp("Outbound mode / 发回方式", ["off", "reply", "send"]),
-          emit: strProp("Emit cadence / 发送时机", ["final", "each"]),
-          split: boolProp("Split reply by line / 是否按行拆分回复"),
-          markdown: boolProp("Render Markdown / 是否启用 Markdown"),
-          retainHistory: boolProp("Opt-in local history retention / 是否开启本机记录"),
+          on: strProp("Inbound wakeup mode", ["off", "mention", "all"]),
+          observe: boolProp("Observe-only mode"),
+          back: strProp("Outbound mode", ["off", "reply", "send"]),
+          emit: strProp("Emit cadence", ["final", "each"]),
+          split: boolProp("Split reply by line"),
+          markdown: boolProp("Render Markdown when supported"),
+          retainHistory: boolProp("Opt-in local history retention"),
           allowProactiveTool: boolProp(
-            "Allow explicit Agent proactive send via world_send_message (independent of auto-reply) / 是否允许 AI 按指令主动发群消息",
+            "Allow explicit Agent proactive send via world_send_message (independent of auto-reply)",
           ),
           syncDesktopOutput: boolProp(
-            "Auto-broadcast desktop-initiated session replies to this chat (default false to prevent leaks) / 是否将电脑端对话自动同步进群（播报模式，默认关闭）",
+            "Auto-broadcast desktop-initiated session replies to this chat (default false to prevent leaks)",
           ),
           inboundFilter: strProp(
-            "Optional persisted inbound filter rule name attached to this binding / 可选绑定的入站过滤脚本名",
+            "Optional persisted inbound filter rule name attached to this binding",
           ),
           outboundFilter: strProp(
-            "Optional persisted outbound filter rule name attached to this binding / 可选绑定的出站过滤脚本名",
+            "Optional persisted outbound filter rule name attached to this binding",
           ),
           offlineCatchUp: strProp(
-            'Optional offline catch-up policy override for this binding ("skip_to_now", "digest_batch", or "replay_recent") / 可选离线追平策略（覆盖账号与全局默认）',
+            'Optional offline catch-up policy override for this binding ("skip_to_now", "digest_batch", or "replay_recent")',
             ["skip_to_now", "digest_batch", "replay_recent"],
           ),
           sessionId: strProp("Target sessionId (optional; defaults to current session for upsert)"),
