@@ -79,7 +79,7 @@ function buildSilentHeartbeatReminder(elapsedSec: number): string {
   return (
     `[World 运行时时钟提醒] 当前 IM 任务已静默执行约 ${elapsedSec} 秒（群里尚未看到进展）。` +
     "若你仍在执行耗时步骤且尚未给出最终结论，请调用 world_send_message(text='...') 用自然口吻向群聊同步 1 句真实进展（超数分钟任务建议委托隔离 subagent（如宿主支持）或调用 world_handover_scope(action='background')）；" +
-    "若最终答复已发出，直接回复 NO_REPLY 结束，切勿重复发送。"
+    "若你上一条已经输出了完整最终正文（即使尚未出现在历史库中，系统会在本轮结束时自动原路发出），请直接回复 NO_REPLY 结束，切勿调用 world_read_history 复查或重复发送。"
   );
 }
 

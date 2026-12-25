@@ -475,6 +475,22 @@ export async function dispatchToSession(
 }
 
 const DEFAULT_INTERIM_NARRATION_COOLDOWN_MS = 15_000;
+const MAX_INTERIM_MILESTONE_CHARS = 280;
+const NON_WORK_SELF_CHECK_TOOLS = new Set([
+  "world_read_history",
+  "world_list_scopes",
+  "world_inspect_capabilities",
+]);
+
+function normalizeTurnReplyForDedupe(text: string): string {
+  return text.trim().replace(/\s+/g, " ");
+}
+
+function shouldSkipInterimMilestoneFlush(candidate: string, toolName?: string): boolean {
+  if (candidate.length > MAX_INTERIM_MILESTONE_CHARS) return true;
+  if (toolName && NON_WORK_SELF_CHECK_TOOLS.has(toolName.trim().toLowerCase())) return true;
+  return false;
+}
 
 function subscribeTurnChannelEvents(args: {
   port: TurnDispatcherPort;
@@ -518,7 +534,7 @@ function subscribeTurnChannelEvents(args: {
     port.interimNarrationCooldownMs ?? DEFAULT_INTERIM_NARRATION_COOLDOWN_MS,
   );
 
-  const flushMilestoneBeforeTool = () => {
+  const flushMilestoneBeforeTool = (toolName?: string) => {
     if (heldReply === null || activeTurn.aborted || isNoReplyText(heldReply)) return;
     const candidate = heldReply;
     if (supportsLiveEdit) {
@@ -529,6 +545,7 @@ function subscribeTurnChannelEvents(args: {
       }
       return;
     }
+    if (shouldSkipInterimMilestoneFlush(candidate, toolName)) return;
     if (interimFlushedCount >= maxInterimFlushes) return;
     const nowMs = port.now();
     if (interimFlushedCount > 0 && nowMs - lastInterimFlushedAtMs < interimCooldownMs) return;
@@ -559,8 +576,8 @@ function subscribeTurnChannelEvents(args: {
       else if (ev.type === "usage") recordObservedUsage(port.lastObservedUsageBySession, port.now, runSessionId, ev);
       if (ev.type === "tool_call" || ev.type === "tool_start" || ev.type === "status") {
         const isToolCall = ev.type !== "status";
-        if (isToolCall) flushMilestoneBeforeTool();
         const toolLabel = asNonEmptyString(ev.tool) ?? asNonEmptyString(ev.toolName) ?? asNonEmptyString(ev.name) ?? asNonEmptyString(ev.status);
+        if (isToolCall) flushMilestoneBeforeTool(toolLabel);
         if (toolLabel) onProgressStep(toolLabel, isToolCall);
         return;
       }
@@ -595,8 +612,8 @@ function subscribeTurnChannelEvents(args: {
         activeTurn.pendingHeartbeatSteer = false;
       } else if (payload.type === "tool_call" || payload.type === "tool_start" || payload.type === "tool_use" || payload.type === "status") {
         const isToolCall = payload.type !== "status";
-        if (isToolCall) flushMilestoneBeforeTool();
         const toolLabel = asNonEmptyString(payload.name) ?? asNonEmptyString(payload.tool) ?? asNonEmptyString(payload.toolName) ?? asNonEmptyString(payload.label);
+        if (isToolCall) flushMilestoneBeforeTool(toolLabel);
         if (toolLabel) onProgressStep(toolLabel, isToolCall);
       }
       return;
@@ -604,8 +621,8 @@ function subscribeTurnChannelEvents(args: {
     if (msg.type !== "model_msg" || inCompaction) return;
     if (payload.type === "tool_call" || payload.type === "tool_use") {
       activeTurn.hasDraftReply = false;
-      flushMilestoneBeforeTool();
       const toolLabel = asNonEmptyString(payload.name) ?? asNonEmptyString(payload.tool_name) ?? asNonEmptyString(payload.toolName);
+      flushMilestoneBeforeTool(toolLabel);
       if (toolLabel) onProgressStep(toolLabel, true);
       return;
     }
@@ -785,7 +802,13 @@ export async function executeSerializedSessionTurn(
   };
   const cleanupWatcher = () => cleanup("aborted");
 
+  const sentReplyFingerprints = new Set<string>();
   const enqueueDelivery = (body: string, isInterimOpening = false) => {
+    const dedupeKey = normalizeTurnReplyForDedupe(body);
+    if (dedupeKey && !isNoReplyText(body)) {
+      if (sentReplyFingerprints.has(dedupeKey)) return;
+      sentReplyFingerprints.add(dedupeKey);
+    }
     activeTurn.lastUserVisibleSendAtMs = port.now();
     activeTurn.pendingHeartbeatSteer = false;
     activeTurn.repliedInTurn = true;
