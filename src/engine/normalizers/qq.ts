@@ -11,7 +11,6 @@ import {
   normalizeAttachments,
   normalizeMessageParts,
   normalizeQuotedMessage,
-  stripLeadingMention,
   type KnownBotSelfIdentity,
   type NormalizedFrame,
   type WorldIngestRequest,
@@ -105,6 +104,53 @@ export function sanitizeQqProtocolTags(raw: string): string {
   });
 }
 
+const QQ_LEADING_MENTION_RE = /^<@(!?)([^>\s]+)>\s*/;
+const QQ_MEMBER_OPENID_HEX_RE = /^[0-9a-f]{32}$/i;
+
+/**
+ * Strips ONLY a leading mention that refers to the bot itself, preserving any
+ * leading `<@MEMBER_OPENID>` mention of another group member (in QQ group
+ * `GROUP_AT_MESSAGE_CREATE`, Tencent's server already removes the bot's own `@`
+ * before delivering `d.content`, so the first `<@...>` is often another member).
+ */
+function stripLeadingQqBotMention(
+  text: string,
+  selfMentionObj: Record<string, unknown> | undefined,
+  knownBotSelf: KnownBotSelfIdentity | undefined,
+  fallbackBotId: string,
+  qqMentions: readonly unknown[],
+): string {
+  const match = QQ_LEADING_MENTION_RE.exec(text);
+  if (!match) return text;
+  const hasBang = match[1] === "!";
+  const mentionId = match[2] ?? "";
+  const lowerId = mentionId.toLowerCase();
+
+  const selfIds = new Set<string>();
+  for (const cand of [
+    typeof selfMentionObj?.id === "string" ? selfMentionObj.id : undefined,
+    knownBotSelf?.selfId,
+    fallbackBotId !== "default" ? fallbackBotId : undefined,
+  ]) {
+    if (cand && cand.trim()) selfIds.add(cand.trim().toLowerCase());
+  }
+  if (selfIds.has(lowerId)) {
+    return text.slice(match[0].length);
+  }
+
+  const otherIds = new Set<string>();
+  for (const m of qqMentions) {
+    if (!isRecord(m) || m.is_you === true) continue;
+    const id = typeof m.id === "string" ? m.id.trim().toLowerCase() : "";
+    if (id && !selfIds.has(id)) otherIds.add(id);
+  }
+  if (otherIds.has(lowerId) || QQ_MEMBER_OPENID_HEX_RE.test(mentionId)) {
+    return text;
+  }
+  // Legacy Guild / synthetic `<@!BOT_SELF>` fallback when no explicit selfMentionObj is present.
+  return !selfMentionObj && hasBang ? text.slice(match[0].length) : text;
+}
+
 /** Normalizes QQ C2C and Group gateway frames into canonical `NormalizedFrame` records. */
 export function normalizeQqFrame(
   req: WorldIngestRequest,
@@ -143,11 +189,13 @@ export function normalizeQqFrame(
         : false;
   let cleanText = rawContent.trim();
   if (mentioned) {
-    if (selfMentionObj && typeof selfMentionObj.id === "string" && selfMentionObj.id.trim() !== "") {
-      const escapedId = selfMentionObj.id.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      cleanText = stripLeadingMention(cleanText, new RegExp(`^<@!?${escapedId}>\\s*`));
-    }
-    cleanText = stripLeadingMention(cleanText, /^<@!?[^>]+>\s*/);
+    cleanText = stripLeadingQqBotMention(
+      cleanText,
+      selfMentionObj,
+      knownBotSelf,
+      fallbackBotId,
+      qqMentions,
+    );
   }
   cleanText = sanitizeQqProtocolTags(cleanText).trim();
   const att = normalizeAttachments(d.attachments);

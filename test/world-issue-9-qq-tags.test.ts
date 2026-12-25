@@ -244,5 +244,58 @@ describe("Issue #9: QQ inbound protocol tag sanitization", () => {
     expect(capturedTexts[0]).toContain("帮我看下 @Bob 和 @Alice 发的记录");
     expect(capturedTexts[0]).not.toContain("<@U_BOB_99887766>");
     expect(capturedTexts[0]).not.toContain("<@U_ALICE_0001>");
+
+    // Real QQ GROUP_AT_MESSAGE_CREATE where Tencent already stripped `@bot`, leaving
+    // `<@MEMBER_32HEX> 他是谁` at the very start of `d.content` must NOT be eaten!
+    const memberOpenId = "AABBCCDD11223344556677889900FFEE";
+    worldState.upsertRecentSpeaker({
+      platform: "qq",
+      botId: "bot_qq_demo",
+      senderId: memberOpenId,
+      senderLabel: "Shaoyou",
+      scopeKey,
+      chatLabel: "Demo Group",
+    });
+
+    // Wait for first turn mock timeout (5ms) to release FIFO session lock before second turn.
+    await new Promise((r) => setTimeout(r, 30));
+
+    await controller.ingestFrame({
+      platform: "qq",
+      botId: "bot_qq_demo",
+      waitForReplyMs: 1_000,
+      frame: {
+        t: "GROUP_AT_MESSAGE_CREATE",
+        d: {
+          id: "msg_e2e_leading_member",
+          group_openid: "G_E2E",
+          content: ` <@${memberOpenId}> 他是谁`,
+          author: { member_openid: "U_ALICE_0001", username: "Alice" },
+        },
+      },
+    });
+    expect(capturedTexts.length).toBe(2);
+    expect(capturedTexts[1]).toContain("@Shaoyou 他是谁");
+    expect(capturedTexts[1]).not.toContain(memberOpenId);
+
+    // Double leading mention (`<@!bot> <@MEMBER_32HEX> 他是谁`) strips ONLY the bot mention.
+    const doubleFrame = normalizeQqFrame(
+      {
+        platform: "qq",
+        botId: "bot_qq_demo",
+        frame: {
+          t: "GROUP_AT_MESSAGE_CREATE",
+          d: {
+            id: "msg_double_mention",
+            group_openid: "G_E2E",
+            content: `<@!bot_qq_demo> <@${memberOpenId}> 他是谁`,
+            mentions: [{ id: "bot_qq_demo", is_you: true }],
+            author: { member_openid: "U_ALICE_0001", username: "Alice" },
+          },
+        },
+      },
+      Date.now(),
+    );
+    expect(doubleFrame.text).toBe(`<@${memberOpenId}> 他是谁`);
   });
 });
