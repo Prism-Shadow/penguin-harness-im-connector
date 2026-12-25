@@ -491,8 +491,15 @@ async function handlePatchAccountSecurity(c: Context<AppEnv>, deps: WorldRouteDe
 
   let policy: WorldMemberToolPolicy | undefined;
   if (rawPolicy !== undefined) {
-    if (rawPolicy !== "chat_only" && rawPolicy !== "workspace_readonly" && rawPolicy !== "inherit") {
-      throw badRequest('memberToolPolicy 必须为 "chat_only"、"workspace_readonly" 或 "inherit"。');
+    if (
+      rawPolicy !== "chat_only" &&
+      rawPolicy !== "web_readonly" &&
+      rawPolicy !== "workspace_readonly" &&
+      rawPolicy !== "inherit"
+    ) {
+      throw badRequest(
+        'memberToolPolicy 必须为 "chat_only"、"web_readonly"、"workspace_readonly" 或 "inherit"。',
+      );
     }
     policy = rawPolicy;
   }

@@ -31,6 +31,7 @@ import {
   type WorldSessionTriggerOrigin,
 } from "../shared/vocabulary.js";
 import type { WorldAgentToolsController } from "./tool-types.js";
+import { isSafeReadOnlyWebExecCall, isSafeReadOnlyWebTool } from "./web-cli-guard.js";
 
 export type {
   WorldAgentAuthStatusResult,
@@ -275,15 +276,37 @@ export function createWorldHostToolGuard(controller: GuardController): HostToolG
       ALWAYS_DANGEROUS_UNTRUSTED_TOOLS.has(lower) ||
       /(bash|shell|exec|command|terminal|write|edit|delete|remove|patch|spawn)/i.test(lower);
 
-    if (policy === "workspace_readonly") {
-      if (input.permission === "r" && !isExplicitlyDangerous) return { allow: true };
+    if (policy === "web_readonly") {
+      if (
+        isSafeReadOnlyWebTool(toolName, input.permission) ||
+        isSafeReadOnlyWebExecCall(toolName, input.args)
+      ) {
+        return { allow: true };
+      }
       return blockUntrustedTool(
         controller,
         trigger,
         input.context.sessionId,
         toolName,
         policy,
-        `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「仅允许只读查资料」，已禁止执行写入或命令行工具（${toolName}）。请礼貌告知需要获授权的可信主人或在电脑端操作。`,
+        `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「仅联网只读」，禁止读取本机工作区文件或执行任意终端命令（被拦截工具：${toolName}）。如需联网检索或读取公开网页，请仅使用只读联网工具，或单条只读命令 \`penguin tools search '<query>' --json\` / \`penguin tools fetch '<https://...>' --json\`；涉及本机文件或终端操作请提示由可信主人在电脑端处理。`,
+      );
+    }
+
+    if (policy === "workspace_readonly") {
+      if (
+        (input.permission === "r" && !isExplicitlyDangerous) ||
+        isSafeReadOnlyWebExecCall(toolName, input.args)
+      ) {
+        return { allow: true };
+      }
+      return blockUntrustedTool(
+        controller,
+        trigger,
+        input.context.sessionId,
+        toolName,
+        policy,
+        `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「仅允许只读查资料」，已禁止执行写入或任意命令行工具（${toolName}）。如需联网检索或抓取公开网页，请使用 \`penguin tools search '<query>' --json\` / \`penguin tools fetch '<https://...>' --json\`；其余操作请礼貌告知需要获授权的可信主人或在电脑端处理。`,
       );
     }
 

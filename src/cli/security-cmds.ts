@@ -22,7 +22,8 @@ import {
 
 const MEMBER_POLICY_LABELS: Readonly<Record<WorldMemberToolPolicy, string>> = {
   chat_only: "🛡️ 纯聊天最安全（禁止普通群友访问本机文件与终端）",
-  workspace_readonly: "📖 仅允许只读查资料（禁止写入与终端）",
+  web_readonly: "🌐 仅联网只读（允许联网检索与网页总结，禁止本机文件与终端）",
+  workspace_readonly: "📖 工作区只读 + 联网（禁止写入与任意终端）",
   inherit: "⚙️ 跟随电脑端权限（高权限注意）",
 };
 
@@ -226,7 +227,9 @@ async function runSecurityGet(
   }
   const rawPolicy = bot?.memberToolPolicy ?? acc?.config?.memberToolPolicy;
   const policy: WorldMemberToolPolicy =
-    rawPolicy === "workspace_readonly" || rawPolicy === "inherit" ? rawPolicy : "chat_only";
+    rawPolicy === "web_readonly" || rawPolicy === "workspace_readonly" || rawPolicy === "inherit"
+      ? rawPolicy
+      : "chat_only";
   const result = {
     accountName,
     platform: bot?.platform ?? acc?.platform,
@@ -268,7 +271,7 @@ async function runSecuritySet(
     return 1;
   }
   if (!policy || !VALID_MEMBER_TOOL_POLICIES.has(policy)) {
-    io.stderr.write("参数 --policy 必须为 chat_only、workspace_readonly 或 inherit。\n");
+    io.stderr.write("参数 --policy 必须为 chat_only、web_readonly、workspace_readonly 或 inherit。\n");
     return 1;
   }
   const res = await requestWorldApi<{
@@ -304,7 +307,7 @@ export async function runSecuritySubcommand(
       [
         "用法：",
         "  penguin world --server <url> security get <accountName> [--json]",
-        "  penguin world --server <url> security set <accountName> --policy chat_only|workspace_readonly|inherit [--json]",
+        "  penguin world --server <url> security set <accountName> --policy chat_only|web_readonly|workspace_readonly|inherit [--json]",
         "",
       ].join("\n"),
     );

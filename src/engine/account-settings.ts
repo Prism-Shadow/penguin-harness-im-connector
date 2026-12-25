@@ -121,7 +121,8 @@ export function setAccountMemberToolPolicy(
   const updated = patchAccountConfig(port.worldState, account, { memberToolPolicy: normalized });
   const labelMap: Record<WorldMemberToolPolicy, string> = {
     chat_only: "纯聊天最安全（禁止本机文件与终端）",
-    workspace_readonly: "仅允许只读查资料（禁止写入与终端）",
+    web_readonly: "仅联网只读（允许联网检索与网页总结，禁止本机文件与终端）",
+    workspace_readonly: "工作区只读 + 联网（禁止写入与任意终端）",
     inherit: "跟随电脑端权限",
   };
   port.recordActivity({
