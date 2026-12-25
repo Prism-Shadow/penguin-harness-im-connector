@@ -271,7 +271,7 @@ export function formatServerHelp(): string {
     "              [--label <name>] [--scope <scopeKey>] [--chat <label>] [--json]",
     "  controllers revoke <accountName> <senderId>      撤销可信主人权限（立即失效）",
     "  security get <accountName> [--json]              查看普通群友本机工具安全档位",
-    "  security set <accountName> --policy <policy>     切换安全档位（chat_only|workspace_readonly|inherit）",
+    "  security set <accountName> --policy <policy>     切换安全档位（chat_only|web_readonly|workspace_readonly|inherit）",
     "  approvals ls [--status pending|approved|rejected] [--json]  查看本机审批列表",
     "  approvals approve <id> [--version <n>] [--note <text>] [--json]  批准敏感操作并查看通知送达明细",
     "  approvals reject <id> [--version <n>] [--note <text>] [--json]   拒绝敏感操作",

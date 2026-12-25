@@ -83,9 +83,14 @@ function parseSettingsPatchBody(body: Record<string, unknown>) {
 
   let defaultMemberToolPolicy: WorldMemberToolPolicy | undefined;
   if (rawPolicy !== undefined) {
-    if (rawPolicy !== "chat_only" && rawPolicy !== "workspace_readonly" && rawPolicy !== "inherit") {
+    if (
+      rawPolicy !== "chat_only" &&
+      rawPolicy !== "web_readonly" &&
+      rawPolicy !== "workspace_readonly" &&
+      rawPolicy !== "inherit"
+    ) {
       throw badRequest(
-        'defaultMemberToolPolicy 必须为 "chat_only"、"workspace_readonly" 或 "inherit"。',
+        'defaultMemberToolPolicy 必须为 "chat_only"、"web_readonly"、"workspace_readonly" 或 "inherit"。',
       );
     }
     defaultMemberToolPolicy = rawPolicy;

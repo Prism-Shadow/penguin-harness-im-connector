@@ -45,7 +45,8 @@ export const TURN_PROGRESS_OPTIONS = [
 
 export const MEMBER_POLICY_OPTIONS = [
   { value: "chat_only", label: "纯聊天" },
-  { value: "workspace_readonly", label: "只读资料" },
+  { value: "web_readonly", label: "仅联网" },
+  { value: "workspace_readonly", label: "工作区只读" },
   { value: "inherit", label: "跟随电脑端" },
 ] as const;
 

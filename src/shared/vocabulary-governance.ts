@@ -183,11 +183,16 @@ export interface WorldPendingOwnerClaim {
 
 export type WorldSenderTrustTier = "local_desktop" | "trusted_controller" | "untrusted_member";
 
-export type WorldMemberToolPolicy = "chat_only" | "workspace_readonly" | "inherit";
+export type WorldMemberToolPolicy = "chat_only" | "web_readonly" | "workspace_readonly" | "inherit";
 
 /** Normalizes untrusted-member local tool access policy, defaulting to `"chat_only"`. */
 export function normalizeWorldMemberToolPolicy(raw: unknown): WorldMemberToolPolicy {
-  if (raw === "workspace_readonly" || raw === "inherit" || raw === "chat_only") {
+  if (
+    raw === "web_readonly" ||
+    raw === "workspace_readonly" ||
+    raw === "inherit" ||
+    raw === "chat_only"
+  ) {
     return raw;
   }
   return "chat_only";

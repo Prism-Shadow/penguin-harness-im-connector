@@ -177,6 +177,7 @@ export const VALID_EMIT_MODES = new Set<string>(["final", "each"]);
 export const VALID_CHAT_KINDS = new Set<string>(["group", "private"]);
 export const VALID_MEMBER_TOOL_POLICIES = new Set<string>([
   "chat_only",
+  "web_readonly",
   "workspace_readonly",
   "inherit",
 ]);
