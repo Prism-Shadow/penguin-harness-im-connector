@@ -53,6 +53,7 @@ const SHORT_PASSIVE_REPLY_WINDOW_MS: Readonly<Partial<Record<WorldPlatform, numb
 const INTERIM_REPLY_BUDGET_BY_PLATFORM: Readonly<Partial<Record<WorldPlatform, number>>> = {
   qq: 3,
   wechat: 3,
+  github: 0,
 };
 const DEFAULT_INTERIM_REPLY_BUDGET = 6;
 

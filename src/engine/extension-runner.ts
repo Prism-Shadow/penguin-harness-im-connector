@@ -285,7 +285,7 @@ function compareCodepoint(a: string, b: string): number {
 }
 
 export const IM_COLLAB_GUIDANCE =
-  "IM协作准则：1) 简单对话与 1–2 步快查直接输出最终正文（系统自动原路回流，无需额外调用 world_send_message + NO_REPLY）；仅在长任务中途同步进度、发送本机图片/文件（attachments=[{filePath}]，勿用 Markdown 本地图片链接）或跨空间发送时调用 world_send_message（若已发完最终结论则回 NO_REPLY 防重复）；2) 多文件阅读、代码审计或大规模检索等重上下文任务，优先委托隔离 subagent（如宿主支持）或 world_handover_scope(action='background')，主群会话仅保留精炼结论。";
+  "IM协作准则：1) 简单对话与 1 步快查直接输出最终正文（自动原路回流，无需 world_send_message + NO_REPLY）；在即时聊天（QQ/飞书/TG/Discord，不含 GitHub 异步评论）中遇到需多步查仓库/联网/分析的任务，请在发起第 1 个 tool_call 的同一步顺手输出 1 句 ≤25 字自然开场短句（系统会自动先发群里告知正在处理，0 额外轮次，无需为此回复 NO_REPLY），并为支持 description 参数的工具（如 exec_command / run_subagent）填写简短中文说明；仅在长任务中途同步进度、发本机图片/文件（attachments=[{filePath}]）或跨空间发送时调用 world_send_message（发完最终结论再回 NO_REPLY 防重复）；2) 多文件阅读、代码审计或大规模检索等重上下文任务，优先委托隔离 subagent（如宿主支持）或 world_handover_scope(action='background')，主群会话仅保留精炼结论。";
 
 const HINT_META_KEY = "world_session_extension_hints_v1";
 const MAX_COMPACT_DESC_CHARS = 12;
