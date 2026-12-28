@@ -324,6 +324,10 @@ export interface ActiveSessionTurn {
   hasDraftReply?: boolean;
   /** True once a user-visible reply has been delivered to this turn's scope (via enqueueDelivery or successful same-scope world_send_message). */
   repliedInTurn?: boolean;
+  /** Human-readable intent label extracted from the latest tool call (e.g. `exec_command.description`). */
+  latestToolProgressLabel?: string;
+  /** True when a live_edit progress card is actively projecting step descriptions in-place. */
+  liveEditProgressActive?: boolean;
 }
 
 export interface ObservedNativeUsage {

@@ -12,57 +12,25 @@
  */
 import type { AmspRecord } from "@prismshadow/penguin-core";
 import type {
-  WorldBindingRecord,
-  WorldDeliveryRecord,
-  WorldHistoryMessage,
-  WorldInboundFilterContext,
-  WorldInboundFilterDecision,
-  WorldOutboxReceipt,
-  WorldSenderTrustTier,
+  WorldBindingRecord, WorldDeliveryRecord, WorldHistoryMessage, WorldInboundFilterContext,
+  WorldInboundFilterDecision, WorldOutboxReceipt, WorldSenderTrustTier,
 } from "../shared/vocabulary.js";
+import { evaluateInboundFilterChain, type DeferredScopeBuffer, type DeferredScopeMessageItem } from "./hook-filters.js";
+import { getPlatformInterimReplyBudget, platformSupportsLiveEdit, platformSupportsTurnReactions } from "../capabilities/index.js";
 import {
-  evaluateInboundFilterChain,
-  type DeferredScopeBuffer,
-  type DeferredScopeMessageItem,
-} from "./hook-filters.js";
-import {
-  getPlatformInterimReplyBudget,
-  platformSupportsLiveEdit,
-  platformSupportsTurnReactions,
-} from "../capabilities/index.js";
-import {
-  asNonEmptyString,
-  dispatchRunnerTask,
-  isNoReplyText,
-  PLATFORM_LABELS,
-  prioritizeExactPassThroughBindings,
-  safeActivityPreview,
-  toFallbackMarkdown,
-  WATCHER_SAFETY_TTL_MS,
-  type ActiveSessionTurn,
-  type NormalizedFrame,
-  type WorldChannelEvent,
-  type WorldIngestRequest,
-  type WorldIngestResult,
+  asNonEmptyString, dispatchRunnerTask, isNoReplyText, PLATFORM_LABELS, prioritizeExactPassThroughBindings,
+  safeActivityPreview, toFallbackMarkdown, WATCHER_SAFETY_TTL_MS,
+  type ActiveSessionTurn, type NormalizedFrame, type WorldChannelEvent, type WorldIngestRequest, type WorldIngestResult,
 } from "./runtime-bridge.js";
 import { createTurnFeedbackGuard } from "./turn-ack.js";
 import {
-  createLiveEditPlaceholderController,
-  deduplicateBindingsByScopeSession,
-  fireTurnProgressReaction,
-  recordObservedUsage,
-  type DeferredScopeLatest,
-  type TurnDispatcherPort,
+  createLiveEditPlaceholderController, deduplicateBindingsByScopeSession, extractToolProgressLabel,
+  fireTurnProgressReaction, recordObservedUsage, type DeferredScopeLatest, type TurnDispatcherPort,
 } from "./turn-progress.js";
 import { attachPersistentOutputHook, deliverInboundReply } from "./turn-output.js";
 import {
-  abortScopeTurn,
-  enqueueCoalescedSessionTurn,
-  formatActiveSessionsMessage,
-  formatScopeStatusMessage,
-  listActiveSessionsSummary,
-  runInSessionFifoQueue,
-  trySteerActiveSessionTurn,
+  abortScopeTurn, enqueueCoalescedSessionTurn, formatActiveSessionsMessage, formatScopeStatusMessage,
+  listActiveSessionsSummary, runInSessionFifoQueue, trySteerActiveSessionTurn,
 } from "./turn-queue.js";
 
 export {
@@ -576,9 +544,13 @@ function subscribeTurnChannelEvents(args: {
       else if (ev.type === "usage") recordObservedUsage(port.lastObservedUsageBySession, port.now, runSessionId, ev);
       if (ev.type === "tool_call" || ev.type === "tool_start" || ev.type === "status") {
         const isToolCall = ev.type !== "status";
-        const toolLabel = asNonEmptyString(ev.tool) ?? asNonEmptyString(ev.toolName) ?? asNonEmptyString(ev.name) ?? asNonEmptyString(ev.status);
-        if (isToolCall) flushMilestoneBeforeTool(toolLabel);
-        if (toolLabel) onProgressStep(toolLabel, isToolCall);
+        const rawTool = asNonEmptyString(ev.tool) ?? asNonEmptyString(ev.toolName) ?? asNonEmptyString(ev.name) ?? asNonEmptyString(ev.status);
+        const progressLabel = extractToolProgressLabel(ev, rawTool) ?? rawTool;
+        if (isToolCall) flushMilestoneBeforeTool(rawTool);
+        if (progressLabel) {
+          if (isToolCall) activeTurn.latestToolProgressLabel = progressLabel;
+          onProgressStep(progressLabel, isToolCall);
+        }
         return;
       }
       if (ev.type === "task_state" && typeof ev.state === "string") {
@@ -612,18 +584,35 @@ function subscribeTurnChannelEvents(args: {
         activeTurn.pendingHeartbeatSteer = false;
       } else if (payload.type === "tool_call" || payload.type === "tool_start" || payload.type === "tool_use" || payload.type === "status") {
         const isToolCall = payload.type !== "status";
-        const toolLabel = asNonEmptyString(payload.name) ?? asNonEmptyString(payload.tool) ?? asNonEmptyString(payload.toolName) ?? asNonEmptyString(payload.label);
-        if (isToolCall) flushMilestoneBeforeTool(toolLabel);
-        if (toolLabel) onProgressStep(toolLabel, isToolCall);
+        const rawTool = asNonEmptyString(payload.name) ?? asNonEmptyString(payload.tool) ?? asNonEmptyString(payload.toolName) ?? asNonEmptyString(payload.label);
+        const progressLabel = extractToolProgressLabel(payload, rawTool) ?? rawTool;
+        if (isToolCall) flushMilestoneBeforeTool(rawTool);
+        if (progressLabel) {
+          if (isToolCall) activeTurn.latestToolProgressLabel = progressLabel;
+          onProgressStep(progressLabel, isToolCall);
+        }
       }
       return;
     }
     if (msg.type !== "model_msg" || inCompaction) return;
     if (payload.type === "tool_call" || payload.type === "tool_use") {
       activeTurn.hasDraftReply = false;
-      const toolLabel = asNonEmptyString(payload.name) ?? asNonEmptyString(payload.tool_name) ?? asNonEmptyString(payload.toolName);
-      flushMilestoneBeforeTool(toolLabel);
-      if (toolLabel) onProgressStep(toolLabel, true);
+      const rawTool = asNonEmptyString(payload.name) ?? asNonEmptyString(payload.tool_name) ?? asNonEmptyString(payload.toolName);
+      const progressLabel = extractToolProgressLabel(payload, rawTool) ?? rawTool;
+      flushMilestoneBeforeTool(rawTool);
+      if (progressLabel) {
+        activeTurn.latestToolProgressLabel = progressLabel;
+        onProgressStep(progressLabel, true);
+      }
+      return;
+    }
+    if (
+      (payload.type === "partial_text" || payload.type === "text_delta") &&
+      typeof payload.text === "string" &&
+      payload.text.trim().length > 0 &&
+      !isNoReplyText(payload.text)
+    ) {
+      activeTurn.hasDraftReply = true;
       return;
     }
     if (payload.type === "text" && payload.role === "assistant" && typeof payload.text === "string") {
@@ -763,6 +752,7 @@ export async function executeSerializedSessionTurn(
     activeTurn.aborted = true;
     cleanup("aborted");
   });
+  if (supportsLiveEdit) activeTurn.liveEditProgressActive = true;
 
   const feedbackGuard = createTurnFeedbackGuard({
     port,

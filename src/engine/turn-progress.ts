@@ -365,6 +365,60 @@ function buildLiveEditArgs(
   return { messageId: msgId, text, ...(clearButtons ? { clearButtons: true } : {}) };
 }
 
+const FRIENDLY_TOOL_LABELS: Readonly<Record<string, string>> = {
+  world_read_history: "读取群聊记录",
+  world_list_scopes: "查看已接入群聊",
+  world_inspect_capabilities: "检查平台能力",
+  world_send_message: "发送群消息",
+  world_extension: "执行扩展能力",
+  read_file: "阅读文件",
+  write_file: "写入文件",
+  edit_file: "编辑文件",
+  run_subagent: "委托子任务调研",
+  exec_command: "执行命令",
+};
+
+function parseToolArgsObject(raw: unknown): Record<string, unknown> | null {
+  if (isRecord(raw)) return raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("{")) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      return isRecord(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts a concise, human-readable progress label from a `tool_call` payload
+ * (preferring the model's own `description` argument, e.g. on `exec_command` / `run_subagent`),
+ * falling back to friendly labels so `live_edit` cards project real intent with 0 extra tokens.
+ */
+export function extractToolProgressLabel(
+  payload: Record<string, unknown>,
+  rawToolName?: string,
+): string | undefined {
+  const argsObj = parseToolArgsObject(payload.arguments ?? payload.args ?? payload.input);
+  const rawDesc = typeof argsObj?.description === "string" ? argsObj.description.trim() : "";
+  if (rawDesc) {
+    const clean = rawDesc.replace(/\s+/g, " ").replace(/https?:\/\/[^\s]+/gi, "[URL]").trim();
+    if (clean) return clean.length > 56 ? `${clean.slice(0, 55)}…` : clean;
+  }
+  const tool = rawToolName?.trim();
+  if (!tool) return undefined;
+  if (tool === "world_call_action" && typeof argsObj?.action === "string" && argsObj.action.trim()) {
+    return `调用 ${argsObj.action.trim()}`;
+  }
+  if (tool === "world_extension" && typeof argsObj?.action === "string" && argsObj.action.trim()) {
+    return `扩展 ${argsObj.action.trim()}`;
+  }
+  return FRIENDLY_TOOL_LABELS[tool] ?? tool;
+}
+
 /** Manages a serialized `live_edit` progress message/card lifecycle on Telegram, Discord, and Feishu. */
 export function createLiveEditPlaceholderController(
   port: TurnDispatcherPort,
