@@ -235,6 +235,10 @@ export interface WorldScopeMessagesResponse {
   scopeKey: string;
   retained: boolean;
   count: number;
+  /** Total stored message count in this scope (when known separately from returned page size). */
+  totalCount?: number;
+  /** Exact indicator of whether additional messages exist beyond this page in the queried direction. */
+  hasMore?: boolean;
   /** Highest monotonically increasing local sequence ID for this scope (0 if empty). */
   latestSeq?: number;
   messages: WorldHistoryMessage[];

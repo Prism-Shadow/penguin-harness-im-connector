@@ -258,7 +258,12 @@ export async function getScopeHistory(
           ? attempt.response.messages
           : sanitizePlatformHistoryNoise(attempt.response.messages);
       const enriched = enrichHistoryMessagesSpeakerLabels(port.worldState, trimmedKey, platform, botId, cleaned);
-      return { ...attempt.response, messages: enriched, count: enriched.length };
+      return {
+        ...attempt.response,
+        messages: enriched,
+        count: enriched.length,
+        hasMore: attempt.response.hasMore ?? attempt.response.messages.length >= limit,
+      };
     }
     if (attempt.kind === "failed") {
       remoteFailure = { errorCode: attempt.errorCode, errorMessage: attempt.errorMessage };
@@ -295,6 +300,8 @@ export async function getScopeHistory(
     ...queried,
     messages: finalMessages,
     count: finalMessages.length,
+    totalCount: queried.totalCount ?? queried.count,
+    ...(queried.hasMore !== undefined ? { hasMore: queried.hasMore } : {}),
     source: "local_db",
     sourceLabel: remoteFailure
       ? "远端拉取失败（已回退本机）"

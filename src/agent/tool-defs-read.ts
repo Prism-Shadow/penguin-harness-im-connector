@@ -357,13 +357,23 @@ const COMPACT_INBOUND_BODY_MAX_CHARS = 280;
 const COMPACT_OUTBOUND_BODY_MAX_CHARS = 96;
 const COMPACT_EVENT_ID_MAX_CHARS = 48;
 
+function truncateUtf16Safe(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  return text.slice(0, end).trimEnd();
+}
+
 function formatHistoryMessageBody(body: string, direction: string, detail: boolean): string {
   if (detail || !body) return body;
-  if (direction === "outbound" && body.length > COMPACT_OUTBOUND_BODY_MAX_CHARS + 24) {
-    return `${body.slice(0, COMPACT_OUTBOUND_BODY_MAX_CHARS).trimEnd()}… [self_reply, ${body.length} chars; pass detail=true for full text]`;
+  if (direction === "outbound" && body.length > COMPACT_OUTBOUND_BODY_MAX_CHARS + 64) {
+    return `${truncateUtf16Safe(body, COMPACT_OUTBOUND_BODY_MAX_CHARS)}… [self_reply, ${body.length} chars; pass detail=true for full text]`;
   }
-  if (body.length > COMPACT_INBOUND_BODY_MAX_CHARS) {
-    return `${body.slice(0, COMPACT_INBOUND_BODY_MAX_CHARS).trimEnd()}… [truncated, ${body.length} chars; pass detail=true for full text]`;
+  if (body.length > COMPACT_INBOUND_BODY_MAX_CHARS + 64) {
+    return `${truncateUtf16Safe(body, COMPACT_INBOUND_BODY_MAX_CHARS)}… [truncated, ${body.length} chars; pass detail=true for full text]`;
   }
   return body;
 }
@@ -371,10 +381,16 @@ function formatHistoryMessageBody(body: string, direction: string, detail: boole
 function compactHistoryMessagesForTool(
   messages: WorldScopeMessagesResponse["messages"],
   detail = false,
-): Array<Record<string, unknown>> {
-  return messages.map((m) => {
-    const keepEventId = detail || (typeof m.eventId === "string" && m.eventId.length <= COMPACT_EVENT_ID_MAX_CHARS);
+): { messages: Array<Record<string, unknown>>; omittedFields: string[] } {
+  let omittedEventId = false;
+  let omittedSenderId = false;
+  const compacted = messages.map((m) => {
+    const hasEventId = typeof m.eventId === "string" && m.eventId.length > 0;
+    const keepEventId = detail || (hasEventId && m.eventId.length <= COMPACT_EVENT_ID_MAX_CHARS);
+    if (hasEventId && !keepEventId) omittedEventId = true;
+    const hasSenderId = typeof m.senderId === "string" && m.senderId.length > 0;
     const keepSenderId = detail || !m.senderLabel;
+    if (hasSenderId && !keepSenderId) omittedSenderId = true;
     return {
       id: m.id,
       ...(keepEventId ? { eventId: m.eventId } : {}),
@@ -386,23 +402,51 @@ function compactHistoryMessagesForTool(
       createdAtMs: m.createdAtMs,
     };
   });
+  const omittedFields: string[] = [];
+  if (omittedEventId) omittedFields.push("eventId");
+  if (omittedSenderId) omittedFields.push("senderId");
+  return { messages: compacted, omittedFields };
 }
 
 function buildPaginationHints(
-  messages: WorldScopeMessagesResponse["messages"],
-  totalCount: number,
-  sinceSeq?: number,
+  queried: WorldScopeMessagesResponse,
+  latestSeq: number,
+  opts: { limit: number; sinceSeq?: number },
 ): Record<string, unknown> {
+  const { messages } = queried;
+  if (queried.source === "remote") {
+    const hasMore = queried.hasMore ?? messages.length >= opts.limit;
+    return {
+      hasMore,
+      ...(hasMore
+        ? { nextPageHint: "More remote messages may be available; increase limit (up to 100) to fetch earlier context." }
+        : {}),
+    };
+  }
   const earliestSeq = messages.length > 0 ? messages[0]!.id : undefined;
+  const lastSeq = messages.length > 0 ? messages[messages.length - 1]!.id : undefined;
+  if (opts.sinceSeq !== undefined) {
+    const hasMore =
+      queried.hasMore !== undefined
+        ? queried.hasMore
+        : lastSeq !== undefined && latestSeq > 0 && lastSeq < latestSeq;
+    return {
+      ...(earliestSeq !== undefined ? { earliestSeq } : {}),
+      hasMore,
+      ...(hasMore && lastSeq !== undefined
+        ? { nextPageHint: `Newer messages available; call world_read_history(sinceSeq=${lastSeq}) to continue.` }
+        : {}),
+    };
+  }
+  const totalCount = queried.totalCount ?? queried.count;
   const hasMore =
-    sinceSeq === undefined &&
-    earliestSeq !== undefined &&
-    totalCount > messages.length &&
-    earliestSeq > 1;
+    queried.hasMore !== undefined
+      ? queried.hasMore
+      : earliestSeq !== undefined && totalCount > messages.length && earliestSeq > 1;
   return {
     ...(earliestSeq !== undefined ? { earliestSeq } : {}),
     hasMore,
-    ...(hasMore
+    ...(hasMore && earliestSeq !== undefined
       ? { nextPageHint: `Older messages available; call world_read_history(beforeSeq=${earliestSeq}) to load earlier context.` }
       : {}),
   };
@@ -413,15 +457,16 @@ function formatControllerHistoryPayload(
   chatLabel: string,
   targetPlatform: string,
   queried: WorldScopeMessagesResponse,
-  opts: { detail: boolean; sinceSeq?: number },
+  opts: { detail: boolean; limit: number; sinceSeq?: number },
 ): Record<string, unknown> {
   const latestSeq =
     typeof queried.latestSeq === "number" && Number.isFinite(queried.latestSeq)
       ? queried.latestSeq
       : queried.messages.reduce((max, m) => Math.max(max, m.id), 0);
   const platform = queried.messages[0]?.platform ?? targetPlatform;
-  const compactMessages = compactHistoryMessagesForTool(queried.messages, opts.detail);
-  const pagination = buildPaginationHints(queried.messages, queried.count, opts.sinceSeq);
+  const { messages: compactMessages, omittedFields } = compactHistoryMessagesForTool(queried.messages, opts.detail);
+  const pagination = buildPaginationHints(queried, latestSeq, opts);
+  const omittedExtra = omittedFields.length > 0 ? { compactOmitted: omittedFields } : {};
   if (queried.source === "remote") {
     return {
       ok: true,
@@ -437,6 +482,7 @@ function formatControllerHistoryPayload(
       latestSeq,
       returned: compactMessages.length,
       detail: opts.detail,
+      ...omittedExtra,
       ...pagination,
       messages: compactMessages,
       ...(queried.notice ? { notice: queried.notice } : {}),
@@ -479,10 +525,11 @@ function formatControllerHistoryPayload(
     ...(platform ? { platform } : {}),
     chatLabel,
     retained: true,
-    count: queried.count,
+    count: queried.totalCount ?? queried.count,
     latestSeq,
     returned: compactMessages.length,
     detail: opts.detail,
+    ...omittedExtra,
     ...pagination,
     messages: compactMessages,
     ...(queried.notice ? { notice: queried.notice, note: queried.notice } : {}),
@@ -580,6 +627,7 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
             ctx.sessionId,
             formatControllerHistoryPayload(target.scopeKey, target.chatLabel, target.platform, queried, {
               detail,
+              limit,
               sinceSeq,
             }),
           ),
@@ -607,8 +655,11 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
           note: UNRETAINED_HISTORY_NOTICE,
         });
       }
-      const compactFallbackMessages = compactHistoryMessagesForTool(queried.messages, detail);
-      const pagination = buildPaginationHints(queried.messages, queried.count, sinceSeq);
+      const { messages: compactFallbackMessages, omittedFields } = compactHistoryMessagesForTool(
+        queried.messages,
+        detail,
+      );
+      const pagination = buildPaginationHints(queried, latestSeq, { limit, sinceSeq });
       return yield* emitJsonResult(execCtx, {
         ok: true,
         source: "local_db",
@@ -618,10 +669,11 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
         platform: target.platform,
         chatLabel: target.chatLabel,
         retained: true,
-        count: queried.count,
+        count: queried.totalCount ?? queried.count,
         latestSeq,
         returned: compactFallbackMessages.length,
         detail,
+        ...(omittedFields.length > 0 ? { compactOmitted: omittedFields } : {}),
         ...pagination,
         messages: compactFallbackMessages,
       });

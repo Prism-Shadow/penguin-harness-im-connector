@@ -211,6 +211,7 @@ export class MessagingHistoryRepo implements MessagingHistory {
       this.pruneScope(scopeKey, policy.maxMessages, policy.ttlMs, nowMs);
     }
     const limit = Math.max(1, Math.min(500, Math.floor(options.limit ?? 30)));
+    const fetchLimit = limit + 1;
     let rows: Record<string, unknown>[];
     let alreadyAscending = false;
     if (options.sinceSeq !== undefined && Number.isFinite(options.sinceSeq)) {
@@ -222,7 +223,7 @@ export class MessagingHistoryRepo implements MessagingHistory {
            ORDER BY id ASC
            LIMIT ?`,
         )
-        .all(scopeKey, sinceSeq, limit) as Record<string, unknown>[];
+        .all(scopeKey, sinceSeq, fetchLimit) as Record<string, unknown>[];
       alreadyAscending = true;
     } else if (options.beforeSeq !== undefined && Number.isFinite(options.beforeSeq)) {
       const beforeSeq = Math.max(1, Math.floor(options.beforeSeq));
@@ -233,7 +234,7 @@ export class MessagingHistoryRepo implements MessagingHistory {
            ORDER BY id DESC
            LIMIT ?`,
         )
-        .all(scopeKey, beforeSeq, limit) as Record<string, unknown>[];
+        .all(scopeKey, beforeSeq, fetchLimit) as Record<string, unknown>[];
     } else if (options.sinceMs !== undefined) {
       rows = this.db
         .prepare(
@@ -242,7 +243,7 @@ export class MessagingHistoryRepo implements MessagingHistory {
            ORDER BY created_at_ms DESC, id DESC
            LIMIT ?`,
         )
-        .all(scopeKey, options.sinceMs, limit) as Record<string, unknown>[];
+        .all(scopeKey, options.sinceMs, fetchLimit) as Record<string, unknown>[];
     } else {
       rows = this.db
         .prepare(
@@ -251,9 +252,11 @@ export class MessagingHistoryRepo implements MessagingHistory {
            ORDER BY created_at_ms DESC, id DESC
            LIMIT ?`,
         )
-        .all(scopeKey, limit) as Record<string, unknown>[];
+        .all(scopeKey, fetchLimit) as Record<string, unknown>[];
     }
 
+    const hasMore = rows.length > limit;
+    if (hasMore) rows = rows.slice(0, limit);
     const mapped = rows.map(mapMessageRow);
     const messages = alreadyAscending ? mapped : mapped.reverse();
     const maxRow = this.db
@@ -261,13 +264,16 @@ export class MessagingHistoryRepo implements MessagingHistory {
       .get(scopeKey) as { max_id?: number | null } | undefined;
     const latestSeq =
       typeof maxRow?.max_id === "number" && Number.isFinite(maxRow.max_id) ? maxRow.max_id : 0;
+    const totalCount = this.countScope(scopeKey);
     return {
       source: "local_db",
       coverage: "partial",
       complete: false,
       scopeKey,
       retained: policy.retain,
-      count: this.countScope(scopeKey),
+      count: totalCount,
+      totalCount,
+      hasMore,
       latestSeq,
       messages,
     };
