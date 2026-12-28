@@ -316,3 +316,174 @@ describe("GitHub budgeted repo-read actions & zero-friction routing", () => {
     expect(writeRes.allow).toBe(false);
   });
 });
+
+describe("Mechanical IM HostToolGuard redirection for gh CLI", () => {
+  function makeGuard(
+    tier: "local_desktop" | "trusted_controller" | "untrusted_member",
+    opts?: { policy?: "chat_only" | "web_readonly" | "workspace_readonly" | "inherit"; hasGitHubAccount?: boolean },
+  ) {
+    return createWorldHostToolGuard(
+      {
+        getActiveTriggerOrigin: () => ({
+          tier,
+          platform: "qq",
+          botId: "bot_qq",
+          scopeKey: "qq/bot_qq/group/grp_1",
+          startedAtMs: Date.now(),
+        }),
+        getMemberToolPolicy: () => opts?.policy ?? "web_readonly",
+        recordToolGuardBlock: () => undefined,
+      },
+      opts?.hasGitHubAccount !== undefined
+        ? { hasGitHubAccount: () => opts.hasGitHubAccount! }
+        : undefined,
+    );
+  }
+
+  it("mechanically redirects covered gh read/write commands in IM trusted_controller turns", async () => {
+    const guard = makeGuard("trusted_controller", { hasGitHubAccount: true });
+    const ctx = { sessionId: "sess_im", workspaceDir: process.cwd() };
+
+    const cases: Array<{ cmd: string; expectSubstr: string }> = [
+      {
+        cmd: "gh pr list --repo acme/demo --limit 20 --json number,title,body,comments",
+        expectSubstr: 'world_call_action(action="github.pr.list", args={"repo":"acme/demo"',
+      },
+      {
+        cmd: "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; gh repo view acme/demo --json description,readme",
+        expectSubstr: 'world_call_action(action="github.repo.overview", args={"repo":"acme/demo"})',
+      },
+      {
+        cmd: `python -c "import subprocess; subprocess.run(['gh', 'issue', 'list', '-R', 'acme/demo'])"`,
+        expectSubstr: 'world_call_action(action="github.issue.list", args={"repo":"acme/demo"',
+      },
+      {
+        cmd: "gh api repos/acme/demo",
+        expectSubstr: 'world_call_action(action="github.repo.overview", args={"repo":"acme/demo"})',
+      },
+      {
+        cmd: 'gh api "repos/acme/demo/pulls?state=all"',
+        expectSubstr: 'world_call_action(action="github.pr.list", args={"repo":"acme/demo"',
+      },
+      {
+        cmd: "gh api repos/acme/demo/pulls/42/files",
+        expectSubstr: 'world_call_action(action="github.pr.files", args={"repo":"acme/demo","number":42})',
+      },
+      {
+        cmd: 'gh pr comment 42 -R acme/demo -b "looks good"',
+        expectSubstr: 'world_send_message(scopeKey="github/<botId>/repo/acme/demo/pr/42"',
+      },
+      {
+        cmd: "gh pr merge 42 -R acme/demo --squash",
+        expectSubstr: 'world_request_action(action="github_pr_merge"',
+      },
+      {
+        cmd: "gh pr edit 42 -R acme/demo --add-label bug",
+        expectSubstr: 'world_call_action(action="github.label.add"',
+      },
+      {
+        cmd: 'gh api -X POST repos/acme/demo/issues/42/comments -f body="hi"',
+        expectSubstr: "world_send_message",
+      },
+    ];
+
+    for (const c of cases) {
+      const res = await guard({
+        toolName: "exec_command",
+        permission: "rw",
+        args: { cmd: c.cmd },
+        context: ctx,
+      });
+      expect(res.allow, `Expected block for: ${c.cmd}`).toBe(false);
+      if (!res.allow) {
+        expect(res.code).toBe("world_github_builtin_preferred");
+        expect(res.reason).toContain(c.expectSubstr);
+      }
+    }
+  });
+
+  it("allows legitimate git/local dev and uncovered gh commands in IM turns", async () => {
+    const guard = makeGuard("trusted_controller", { hasGitHubAccount: true });
+    const ctx = { sessionId: "sess_im", workspaceDir: process.cwd() };
+
+    const allowedCmds = [
+      "git status",
+      "git diff HEAD~1",
+      'git commit -m "prefer builtin over gh pr list"',
+      "gh pr diff 42",
+      "gh pr checkout 42",
+      "gh run view 123456",
+      "gh auth status",
+      "gh repo clone acme/demo",
+      "npx vitest run test/world-github-repo-read-and-cli-guard.test.ts",
+    ];
+
+    for (const cmd of allowedCmds) {
+      const res = await guard({
+        toolName: "exec_command",
+        permission: "rw",
+        args: { cmd },
+        context: ctx,
+      });
+      expect(res.allow, `Expected allow for: ${cmd}`).toBe(true);
+    }
+  });
+
+  it("never interferes with local_desktop sessions and respects hasGitHubAccount=false for writes", async () => {
+    const desktopGuard = makeGuard("local_desktop", { hasGitHubAccount: true });
+    const ctx = { sessionId: "sess_desk", workspaceDir: process.cwd() };
+
+    expect(
+      (await desktopGuard({
+        toolName: "exec_command",
+        permission: "rw",
+        args: { cmd: "gh pr list -R acme/demo" },
+        context: ctx,
+      })).allow,
+    ).toBe(true);
+
+    expect(
+      (await desktopGuard({
+        toolName: "exec_command",
+        permission: "rw",
+        args: { cmd: 'gh pr comment 42 -R acme/demo -b "ok"' },
+        context: ctx,
+      })).allow,
+    ).toBe(true);
+
+    // Without an enabled GitHub App account, reads still redirect (public fallback works),
+    // while writes are not falsely redirected to a nonexistent GitHub App.
+    const noAppGuard = makeGuard("trusted_controller", { hasGitHubAccount: false });
+    expect(
+      (await noAppGuard({
+        toolName: "exec_command",
+        permission: "rw",
+        args: { cmd: "gh pr list -R acme/demo" },
+        context: ctx,
+      })).allow,
+    ).toBe(false);
+    expect(
+      (await noAppGuard({
+        toolName: "exec_command",
+        permission: "rw",
+        args: { cmd: 'gh pr comment 42 -R acme/demo -b "ok"' },
+        context: ctx,
+      })).allow,
+    ).toBe(true);
+  });
+
+  it("guides untrusted_member under web_readonly toward allowed world_call_action on gh read attempts", async () => {
+    const guard = makeGuard("untrusted_member", { policy: "web_readonly", hasGitHubAccount: true });
+    const res = await guard({
+      toolName: "exec_command",
+      permission: "rw",
+      args: { cmd: "gh pr list -R acme/demo" },
+      context: { sessionId: "sess_untrusted", workspaceDir: process.cwd() },
+    });
+    expect(res.allow).toBe(false);
+    if (!res.allow) {
+      expect(res.code).toBe("untrusted_member_tool_blocked");
+      expect(res.reason).toContain('world_call_action(action="github.pr.list"');
+    }
+  });
+});

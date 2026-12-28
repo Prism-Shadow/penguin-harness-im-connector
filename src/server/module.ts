@@ -262,7 +262,10 @@ export class WorldPluginModule {
     );
     const unregisterGuard = registerHostToolGuard(
       "world-member-sandbox",
-      createWorldHostToolGuard(controller as unknown as WorldAgentToolsController),
+      createWorldHostToolGuard(controller as unknown as WorldAgentToolsController, {
+        hasGitHubAccount: () =>
+          worldState.listAccounts().some((acc) => acc.platform === "github" && acc.enabled),
+      }),
     );
 
     let dbClosed = false;

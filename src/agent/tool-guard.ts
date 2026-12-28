@@ -31,7 +31,14 @@ import {
   type WorldSessionTriggerOrigin,
 } from "../shared/vocabulary.js";
 import type { WorldAgentToolsController } from "./tool-types.js";
+import { evaluateImGitHubCliGuard } from "./github-cli-guard.js";
 import { isSafeReadOnlyWebExecCall, isSafeReadOnlyWebTool } from "./web-cli-guard.js";
+
+export {
+  evaluateImGitHubCliGuard,
+  type ImGitHubCliGuardDecision,
+  type ImGitHubCliGuardOptions,
+} from "./github-cli-guard.js";
 
 export type {
   WorldAgentAuthStatusResult,
@@ -251,16 +258,36 @@ function evaluateMixedWorldToolGuard(
   return undefined;
 }
 
+export interface WorldHostToolGuardOptions {
+  hasGitHubAccount?: () => boolean;
+}
+
 /**
  * Creates a `HostToolGuard` for `@prismshadow/penguin-core`'s `registerHostToolGuard` seam.
  * Enforces the 3-tier trust boundary across ALL builtin, custom, and MCP tools BEFORE execution
  * so prompt-injected untrusted group members can never touch the host machine under default
- * `chat_only` or `workspace_readonly` policies.
+ * `chat_only` or `workspace_readonly` policies, and redirects covered IM `gh` CLI calls to
+ * World's budgeted builtin GitHub tools.
  */
-export function createWorldHostToolGuard(controller: GuardController): HostToolGuard {
+export function createWorldHostToolGuard(
+  controller: GuardController,
+  opts?: WorldHostToolGuardOptions,
+): HostToolGuard {
   return (input: HostToolGuardInput): HostToolGuardDecision => {
     const trigger = controller.getActiveTriggerOrigin?.(input.context.sessionId);
-    if (!trigger || trigger.tier === "local_desktop" || trigger.tier === "trusted_controller") {
+    if (!trigger || trigger.tier === "local_desktop") {
+      return { allow: true };
+    }
+
+    const hasGitHubAccount = opts?.hasGitHubAccount?.();
+    if (trigger.tier === "trusted_controller") {
+      const ghRedirect = evaluateImGitHubCliGuard(input.toolName, input.args, {
+        triggerTier: trigger.tier,
+        ...(hasGitHubAccount !== undefined ? { hasGitHubAccount } : {}),
+      });
+      if (ghRedirect) {
+        return { allow: false, code: "world_github_builtin_preferred", reason: ghRedirect.reason };
+      }
       return { allow: true };
     }
 
@@ -272,7 +299,16 @@ export function createWorldHostToolGuard(controller: GuardController): HostToolG
 
     const policy =
       controller.getMemberToolPolicy?.(trigger.platform, trigger.botId) ?? "chat_only";
-    if (policy === "inherit") return { allow: true };
+    if (policy === "inherit") {
+      const ghRedirect = evaluateImGitHubCliGuard(input.toolName, input.args, {
+        triggerTier: trigger.tier,
+        ...(hasGitHubAccount !== undefined ? { hasGitHubAccount } : {}),
+      });
+      if (ghRedirect) {
+        return { allow: false, code: "world_github_builtin_preferred", reason: ghRedirect.reason };
+      }
+      return { allow: true };
+    }
 
     const lower = toolName.toLowerCase();
     const isExplicitlyDangerous =
@@ -286,13 +322,18 @@ export function createWorldHostToolGuard(controller: GuardController): HostToolG
       ) {
         return { allow: true };
       }
+      const ghRedirect = evaluateImGitHubCliGuard(input.toolName, input.args, {
+        triggerTier: trigger.tier,
+        ...(hasGitHubAccount !== undefined ? { hasGitHubAccount } : {}),
+      });
+      const extraGhHint = ghRedirect?.kind === "read_redirect" ? ` ${ghRedirect.reason}` : "";
       return blockUntrustedTool(
         controller,
         trigger,
         input.context.sessionId,
         toolName,
         policy,
-        `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「仅联网只读」，禁止读取本机工作区文件或执行任意终端命令（被拦截工具：${toolName}）。如需联网检索或读取公开网页，请仅使用只读联网工具，或单条只读命令 \`penguin tools search '<query>' --json\` / \`penguin tools fetch '<https://...>' --json\`；涉及本机文件或终端操作请提示由可信主人在电脑端处理。`,
+        `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「仅联网只读」，禁止读取本机工作区文件或执行任意终端命令（被拦截工具：${toolName}）。如需联网检索或读取公开网页，请仅使用只读联网工具，或单条只读命令 \`penguin tools search '<query>' --json\` / \`penguin tools fetch '<https://...>' --json\`；查询公开 GitHub 仓库请直接调用 \`world_call_action\`（github.repo.overview / github.pr.list / github.issue.list）。${extraGhHint}`.trim(),
       );
     }
 
