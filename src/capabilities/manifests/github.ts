@@ -146,6 +146,27 @@ export const GITHUB_SETUP_GUIDE: WorldPlatformSetupGuide = {
       unlockSteps: "在「本机记录」打开开关即可记录。",
     },
     {
+      key: "github.repo.overview",
+      label: "读取仓库概览与最新提交（只读 · 带预算）",
+      category: "platform",
+      description: "一次返回仓库星标/语言/协议、最近提交摘要与截断后的 README 摘要（支持任意公开仓库）。",
+      unlockSteps: "开箱即可查询公开仓库，关联 GitHub App 后支持私有仓库。",
+    },
+    {
+      key: "github.pr.list",
+      label: "查询仓库 PR 精简列表（只读 · 带预算）",
+      category: "platform",
+      description: "按状态与更新时间返回仓库 PR 精简目录（不含冗长正文与机器人评论，默认 15 条，支持翻页）。",
+      unlockSteps: "开箱即可查询公开仓库，关联 GitHub App 后支持私有仓库。",
+    },
+    {
+      key: "github.issue.list",
+      label: "查询仓库 Issue 精简列表（只读 · 带预算）",
+      category: "platform",
+      description: "按状态与标签返回仓库非 PR Issue 精简列表（默认 15 条，支持翻页）。",
+      unlockSteps: "开箱即可查询公开仓库，关联 GitHub App 后支持私有仓库。",
+    },
+    {
       key: "github.issue.info",
       label: "查询 Issue / PR 详情与状态（只读）",
       category: "platform",
@@ -303,6 +324,9 @@ export const GITHUB_PLATFORM_MANIFEST: WorldPlatformManifest = {
   requiredActions: ["reply"],
   optionalActions: ["send", "history"],
   platformSpecificActions: [
+    "github.repo.overview",
+    "github.pr.list",
+    "github.issue.list",
     "github.issue.info",
     "github.pr.files",
     "github.pr.checks",

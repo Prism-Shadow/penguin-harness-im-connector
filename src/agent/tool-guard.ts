@@ -31,7 +31,14 @@ import {
   type WorldSessionTriggerOrigin,
 } from "../shared/vocabulary.js";
 import type { WorldAgentToolsController } from "./tool-types.js";
+import { evaluateImGitHubCliGuard } from "./github-cli-guard.js";
 import { isSafeReadOnlyWebExecCall, isSafeReadOnlyWebTool } from "./web-cli-guard.js";
+
+export {
+  evaluateImGitHubCliGuard,
+  type ImGitHubCliGuardDecision,
+  type ImGitHubCliGuardOptions,
+} from "./github-cli-guard.js";
 
 export type {
   WorldAgentAuthStatusResult,
@@ -70,6 +77,9 @@ export const READ_ONLY_WORLD_ACTIONS = new Set([
   "qq.group.info",
   "discord.channel.info",
   "telegram.chat.info",
+  "github.repo.overview",
+  "github.pr.list",
+  "github.issue.list",
   "github.issue.info",
   "github.pr.files",
   "github.pr.checks",
@@ -232,8 +242,21 @@ function evaluateMixedWorldToolGuard(
     );
   }
   if (toolName === "world_call_action") {
-    if (READ_ONLY_WORLD_ACTIONS.has(action)) return { allow: true };
     const isGitHubAction = trigger.platform === "github" || action.startsWith("github.");
+    if (READ_ONLY_WORLD_ACTIONS.has(action)) {
+      // Under strictest `chat_only`, block cross-platform GitHub repo queries from non-GitHub IM chats.
+      if (action.startsWith("github.") && trigger.platform !== "github" && policy === "chat_only") {
+        return blockUntrustedTool(
+          controller,
+          trigger,
+          input.context.sessionId,
+          `${toolName}:${action}`,
+          policy,
+          `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「纯聊天最安全」，禁止在群聊中调用外部 GitHub 查询（${action}）。如需允许群友查询公开 GitHub 仓库，请将群友安全档位调整为「仅联网只读」或以上。`,
+        );
+      }
+      return { allow: true };
+    }
     return blockUntrustedTool(
       controller,
       trigger,
@@ -241,23 +264,43 @@ function evaluateMixedWorldToolGuard(
       `${toolName}:${action || "unknown"}`,
       policy,
       isGitHubAction
-        ? `安全边界拦截：当前消息来自未授权的公开 GitHub 评论者（非可信主人/维护者），无权执行维护者写类操作（${action || "unknown"}）。公开评论者仅允许只读查询（github.issue.info、github.pr.files、github.pr.checks）。`
+        ? `安全边界拦截：当前消息来自未授权的公开 GitHub 评论者（非可信主人/维护者），无权执行维护者写类操作（${action || "unknown"}）。公开评论者仅允许只读查询（github.repo.overview、github.pr.list、github.issue.list、github.issue.info、github.pr.files、github.pr.checks）。`
         : `安全边界拦截：当前消息来自未授权的普通群成员，无权调用写类平台动作（${action || "unknown"}）。请仅正常聊天回答，或由可信主人在电脑端操作。`,
     );
   }
   return undefined;
 }
 
+export interface WorldHostToolGuardOptions {
+  hasGitHubAccount?: () => boolean;
+}
+
 /**
  * Creates a `HostToolGuard` for `@prismshadow/penguin-core`'s `registerHostToolGuard` seam.
  * Enforces the 3-tier trust boundary across ALL builtin, custom, and MCP tools BEFORE execution
  * so prompt-injected untrusted group members can never touch the host machine under default
- * `chat_only` or `workspace_readonly` policies.
+ * `chat_only` or `workspace_readonly` policies, and redirects covered IM `gh` CLI calls to
+ * World's budgeted builtin GitHub tools.
  */
-export function createWorldHostToolGuard(controller: GuardController): HostToolGuard {
+export function createWorldHostToolGuard(
+  controller: GuardController,
+  opts?: WorldHostToolGuardOptions,
+): HostToolGuard {
   return (input: HostToolGuardInput): HostToolGuardDecision => {
     const trigger = controller.getActiveTriggerOrigin?.(input.context.sessionId);
-    if (!trigger || trigger.tier === "local_desktop" || trigger.tier === "trusted_controller") {
+    if (!trigger || trigger.tier === "local_desktop") {
+      return { allow: true };
+    }
+
+    const hasGitHubAccount = opts?.hasGitHubAccount?.();
+    if (trigger.tier === "trusted_controller") {
+      const ghRedirect = evaluateImGitHubCliGuard(input.toolName, input.args, {
+        triggerTier: trigger.tier,
+        ...(hasGitHubAccount !== undefined ? { hasGitHubAccount } : {}),
+      });
+      if (ghRedirect) {
+        return { allow: false, code: "world_github_builtin_preferred", reason: ghRedirect.reason };
+      }
       return { allow: true };
     }
 
@@ -269,7 +312,16 @@ export function createWorldHostToolGuard(controller: GuardController): HostToolG
 
     const policy =
       controller.getMemberToolPolicy?.(trigger.platform, trigger.botId) ?? "chat_only";
-    if (policy === "inherit") return { allow: true };
+    if (policy === "inherit") {
+      const ghRedirect = evaluateImGitHubCliGuard(input.toolName, input.args, {
+        triggerTier: trigger.tier,
+        ...(hasGitHubAccount !== undefined ? { hasGitHubAccount } : {}),
+      });
+      if (ghRedirect?.kind === "read_redirect") {
+        return { allow: false, code: "world_github_builtin_preferred", reason: ghRedirect.reason };
+      }
+      return { allow: true };
+    }
 
     const lower = toolName.toLowerCase();
     const isExplicitlyDangerous =
@@ -283,13 +335,18 @@ export function createWorldHostToolGuard(controller: GuardController): HostToolG
       ) {
         return { allow: true };
       }
+      const ghRedirect = evaluateImGitHubCliGuard(input.toolName, input.args, {
+        triggerTier: trigger.tier,
+        ...(hasGitHubAccount !== undefined ? { hasGitHubAccount } : {}),
+      });
+      const extraGhHint = ghRedirect?.kind === "read_redirect" ? ` ${ghRedirect.reason}` : "";
       return blockUntrustedTool(
         controller,
         trigger,
         input.context.sessionId,
         toolName,
         policy,
-        `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「仅联网只读」，禁止读取本机工作区文件或执行任意终端命令（被拦截工具：${toolName}）。如需联网检索或读取公开网页，请仅使用只读联网工具，或单条只读命令 \`penguin tools search '<query>' --json\` / \`penguin tools fetch '<https://...>' --json\`；涉及本机文件或终端操作请提示由可信主人在电脑端处理。`,
+        `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「仅联网只读」，禁止读取本机工作区文件或执行任意终端命令（被拦截工具：${toolName}）。如需联网检索或读取公开网页，请仅使用只读联网工具，或单条只读命令 \`penguin tools search '<query>' --json\` / \`penguin tools fetch '<https://...>' --json\`；查询公开 GitHub 仓库请直接调用 \`world_call_action\`（github.repo.overview / github.pr.list / github.issue.list）。${extraGhHint}`.trim(),
       );
     }
 
@@ -300,13 +357,18 @@ export function createWorldHostToolGuard(controller: GuardController): HostToolG
       ) {
         return { allow: true };
       }
+      const ghRedirect = evaluateImGitHubCliGuard(input.toolName, input.args, {
+        triggerTier: trigger.tier,
+        ...(hasGitHubAccount !== undefined ? { hasGitHubAccount } : {}),
+      });
+      const extraGhHint = ghRedirect?.kind === "read_redirect" ? ` ${ghRedirect.reason}` : "";
       return blockUntrustedTool(
         controller,
         trigger,
         input.context.sessionId,
         toolName,
         policy,
-        `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「仅允许只读查资料」，已禁止执行写入或任意命令行工具（${toolName}）。如需联网检索或抓取公开网页，请使用 \`penguin tools search '<query>' --json\` / \`penguin tools fetch '<https://...>' --json\`；其余操作请礼貌告知需要获授权的可信主人或在电脑端处理。`,
+        `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「仅允许只读查资料」，已禁止执行写入或任意命令行工具（${toolName}）。如需联网检索或抓取公开网页，请使用 \`penguin tools search '<query>' --json\` / \`penguin tools fetch '<https://...>' --json\`；查询公开 GitHub 仓库请直接调用 \`world_call_action\`。${extraGhHint}`.trim(),
       );
     }
 

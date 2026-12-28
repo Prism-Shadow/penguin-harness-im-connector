@@ -64,7 +64,9 @@ export {
   type GitHubGraphQLResult,
 } from "./github-auth.js";
 export {
+  GITHUB_REPO_READ_ACTIONS,
   executeGitHubRestAction,
+  executePublicGitHubRepoReadAction,
   normalizeGitHubReaction,
   parseGitHubRepoTarget,
   parseGitHubTarget,

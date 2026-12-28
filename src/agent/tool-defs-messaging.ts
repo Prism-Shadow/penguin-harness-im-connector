@@ -13,6 +13,10 @@ import path from "node:path";
 import type { BuiltinTool, HostToolContext } from "@prismshadow/penguin-core";
 import type { WorldQuestionOption, WorldSessionTriggerOrigin } from "../shared/vocabulary.js";
 import {
+  enforceUntrustedGitHubScopeIsolation,
+  resolveImplicitGitHubActionScope,
+} from "./github-scope-routing.js";
+import {
   asNonEmptyString,
   emitJsonResult,
   extractErrorInfo,
@@ -338,22 +342,27 @@ export function buildCallActionTool(
       name: "world_call_action",
       permission: "rw",
       description:
-        "Invoke a manifest-declared platform action (e.g. `github.pr.review`, `github.issue.create`, `github.label.add`, `github.issue.info`, `github.pr.files`, `github.pr.checks`, `qq.group.state`, `reaction.add`, `feishu.card.update`, `telegram.topic.create`) without requiring a passive binding. Checks the live capability matrix before execution and returns a structured rejection with `unlockHint` if locked or unsupported. For public GitHub write actions, always prefer this tool (authorized GitHub App identity) over local `gh` CLI; report HTTP 403 repo-access errors clearly instead of falling back to `gh`.",
+        "Invoke a manifest-declared platform action (e.g. `github.repo.overview`, `github.pr.list`, `github.issue.list`, `github.issue.info`, `github.pr.files`, `github.pr.checks`, `github.pr.review`, `github.issue.create`, `github.label.add`, `qq.group.state`, `reaction.add`, `feishu.card.update`, `telegram.topic.create`) without requiring a passive binding. For GitHub actions from any IM chat, pass `args: { repo: 'owner/repo' }` (plus optional `number` for PR/issue actions) to auto-route without knowing `scopeKey`. Always prefer this tool over local `gh` CLI for GitHub repo/PR/issue reads and public writes (compact budget-capped responses, authorized GitHub App identity); report HTTP 403 repo-access errors clearly instead of falling back to `gh`.",
       parameters: {
         type: "object",
         required: ["action"],
         properties: {
           scopeKey: {
             type: "string",
-            description: "Target scopeKey (optional; auto-resolves from current session if omitted)",
+            description:
+              "Target scopeKey (optional; auto-resolves from current session or from args.repo for github.* actions)",
           },
           chatLabel: { type: "string", description: "Target chat/group name to match (optional)" },
           action: {
             type: "string",
             description:
-              "Manifest-declared action name (e.g. qq.group.state, reaction.add, feishu.card.update, telegram.topic.create)",
+              "Manifest-declared action name (e.g. github.repo.overview, github.pr.list, github.issue.list, github.issue.info, qq.group.state, reaction.add, feishu.card.update, telegram.topic.create)",
           },
-          args: { type: "object", description: "Optional action-specific arguments object" },
+          args: {
+            type: "object",
+            description:
+              "Optional action-specific arguments object (e.g. { repo: 'owner/repo', state: 'open', limit: 15 })",
+          },
           eventId: {
             type: "string",
             description:
@@ -377,7 +386,7 @@ export function buildCallActionTool(
           code: "untrusted_member_denied",
           triggerTier: trigger.tier,
           reason: isGitHubAction
-            ? `权限不足：当前消息来自未授权的公开 GitHub 评论者（非可信主人/维护者），无权执行维护者写类操作（${action}）。仅允许调用安全只读动作（github.issue.info、github.pr.files、github.pr.checks）。`
+            ? `权限不足：当前消息来自未授权的公开 GitHub 评论者（非可信主人/维护者），无权执行维护者写类操作（${action}）。仅允许调用安全只读动作（github.repo.overview、github.pr.list、github.issue.list、github.issue.info、github.pr.files、github.pr.checks）。`
             : `权限不足：当前消息来自未授权的普通群成员，无权调用写类平台动作（${action}）。仅获授权的可信主人或电脑端可调用。`,
         });
       }
@@ -394,23 +403,46 @@ export function buildCallActionTool(
         });
       }
 
-      const resolved = resolveScopeTarget(
-        { scopeKey: asNonEmptyString(args["scopeKey"]), chatLabel: asNonEmptyString(args["chatLabel"]) },
-        worldState,
-        ctx.sessionId,
-      );
-      if (!resolved.ok) return yield* failUnresolvedScope(execCtx, resolved);
-
       const rawActionArgs = args["args"];
       const actionArgs =
         rawActionArgs !== null && typeof rawActionArgs === "object" && !Array.isArray(rawActionArgs)
           ? (rawActionArgs as Record<string, unknown>)
           : undefined;
+      const explicitScopeKey = asNonEmptyString(args["scopeKey"]);
+      const implicitGitHub = resolveImplicitGitHubActionScope(
+        action,
+        explicitScopeKey,
+        actionArgs,
+        trigger,
+        worldState,
+      );
+      const resolved = implicitGitHub
+        ? { ok: true as const, target: implicitGitHub }
+        : resolveScopeTarget(
+            { scopeKey: explicitScopeKey, chatLabel: asNonEmptyString(args["chatLabel"]) },
+            worldState,
+            ctx.sessionId,
+          );
+      if (!resolved.ok) return yield* failUnresolvedScope(execCtx, resolved);
+
+      const isolated = enforceUntrustedGitHubScopeIsolation(action, resolved.target.scopeKey, trigger);
+      if (!isolated.ok) {
+        return yield* emitJsonResult(execCtx, {
+          ok: false,
+          status: "locked",
+          action,
+          scopeKey: resolved.target.scopeKey,
+          code: "untrusted_member_denied",
+          triggerTier: trigger.tier,
+          reason: isolated.reason,
+        });
+      }
+      const effectiveScopeKey = isolated.scopeKey;
       const eventId = asNonEmptyString(args["eventId"]);
 
       try {
         const res = await controller.callScopeAction({
-          scopeKey: resolved.target.scopeKey,
+          scopeKey: effectiveScopeKey,
           action,
           ...(actionArgs ? { args: actionArgs } : {}),
           ...(eventId ? { eventId } : {}),

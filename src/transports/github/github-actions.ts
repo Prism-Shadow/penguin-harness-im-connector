@@ -9,7 +9,7 @@ import {
   parseGitHubScopePath,
   type WorldGitHubResourceKind,
 } from "../../shared/vocabulary.js";
-import { parseIssueNumber, parseRepoSlug } from "./github-auth.js";
+import { isValidGitHubSegment, parseIssueNumber, parseRepoSlug } from "./github-auth.js";
 import {
   executeGitHubIssueAction,
   executeGitHubIssueCreate,
@@ -24,9 +24,16 @@ import {
   type GitHubActionsContext,
   type ParsedGitHubTarget,
 } from "./github-pr-actions.js";
+import {
+  executeGitHubRepoReadAction,
+  executePublicGitHubRepoReadAction,
+  GITHUB_REPO_READ_ACTIONS,
+} from "./github-repo-read.js";
 
 export {
+  executePublicGitHubRepoReadAction,
   fetchGitHubIssuePrHistory,
+  GITHUB_REPO_READ_ACTIONS,
   normalizeGitHubReaction,
   type GitHubActionRequest,
   type GitHubActionResult,
@@ -51,6 +58,14 @@ export function parseGitHubRepoTarget(input: {
 }): { owner: string; repo: string } | null {
   let owner = typeof input.args?.owner === "string" ? input.args.owner.trim() : "";
   let repo = typeof input.args?.repo === "string" ? input.args.repo.trim() : "";
+
+  if (!owner && repo.includes("/")) {
+    const parsed = parseRepoSlug(repo);
+    if (parsed) {
+      owner = parsed.owner;
+      repo = parsed.repo;
+    }
+  }
 
   if ((!owner || !repo) && typeof input.args?.repository === "string") {
     const parsed = parseRepoSlug(input.args.repository);
@@ -91,7 +106,7 @@ export function parseGitHubRepoTarget(input: {
     }
   }
 
-  if (!owner || !repo) return null;
+  if (!isValidGitHubSegment(owner) || !isValidGitHubSegment(repo)) return null;
   return { owner, repo };
 }
 
@@ -174,6 +189,16 @@ export function parseGitHubTarget(input: {
   if (!target.resourceKind && prArgNum) target.resourceKind = "pr";
   if (!target.resourceKind && discArgNum) target.resourceKind = "discussion";
 
+  if (!target.owner && target.repo.includes("/")) {
+    const parsed = parseRepoSlug(target.repo);
+    if (parsed) {
+      target.owner = parsed.owner;
+      target.repo = parsed.repo;
+    } else {
+      target.repo = "";
+    }
+  }
+
   if ((!target.owner || !target.repo) && typeof input.args?.repository === "string") {
     const parsed = parseRepoSlug(input.args.repository);
     if (parsed) {
@@ -185,7 +210,9 @@ export function parseGitHubTarget(input: {
   if (input.scopeKey) applyScopeKeyTarget(target, input.scopeKey);
   if (input.chatId) applyChatIdTarget(target, input.chatId);
 
-  if (!target.owner || !target.repo || !target.issueNumber) return null;
+  if (!isValidGitHubSegment(target.owner) || !isValidGitHubSegment(target.repo) || !target.issueNumber) {
+    return null;
+  }
   const finalKind: WorldGitHubResourceKind = target.resourceKind ?? "issue";
   return {
     owner: target.owner,
@@ -200,6 +227,23 @@ export async function executeGitHubRestAction(
   ctx: GitHubActionsContext,
   req: GitHubActionRequest,
 ): Promise<GitHubActionResult> {
+  if (GITHUB_REPO_READ_ACTIONS.has(req.action)) {
+    const repoTarget = parseGitHubRepoTarget({
+      scopeKey: req.scopeKey,
+      chatId: req.chatId,
+      args: req.args,
+    });
+    if (!repoTarget) {
+      return {
+        ok: false,
+        action: req.action,
+        errorCode: "invalid_github_target",
+        errorMessage: '无法解析 GitHub 目标仓库（请提供 args: { repo: "owner/repo" }）。',
+      };
+    }
+    return executeGitHubRepoReadAction(ctx, repoTarget.owner, repoTarget.repo, req);
+  }
+
   if (req.action === "github.issue.create") {
     const repoTarget = parseGitHubRepoTarget({
       scopeKey: req.scopeKey,
