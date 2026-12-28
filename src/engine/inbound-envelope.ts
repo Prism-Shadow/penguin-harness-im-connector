@@ -110,6 +110,66 @@ function formatQuotedMessagePrefix(q: NonNullable<NormalizedFrame["quotedMessage
   return `[引用回复原消息 #${q.id ?? q.msgIdx ?? "unknown"}（原内容未命中本机索引）]`;
 }
 
+const MAX_AMBIENT_MESSAGES = 4;
+const MAX_AMBIENT_MSG_CHARS = 80;
+const MAX_AMBIENT_TOTAL_CHARS = 420;
+const MAX_AMBIENT_AGE_MS = 15 * 60_000;
+
+/**
+ * Formats up to 4 recent unread inbound group messages since the bot's last outbound reply
+ * into a tiny tail snippet (<= 420 chars) so the Agent can resolve pronouns/context in 1 step
+ * without calling `world_read_history` on every mention. Returns `null` when none qualify.
+ */
+export function formatUnreadAmbientGroupContext(
+  messages: ReadonlyArray<{
+    eventId: string;
+    direction: string;
+    senderId: string;
+    senderLabel?: string;
+    body: string;
+    createdAtMs: number;
+  }>,
+  currentEventId: string,
+  nowMs: number,
+): string | null {
+  if (messages.length === 0) return null;
+  let startIdx = 0;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]!.direction === "outbound") {
+      startIdx = i + 1;
+      break;
+    }
+  }
+  const candidates = messages
+    .slice(startIdx)
+    .filter(
+      (m) =>
+        m.direction === "inbound" &&
+        m.eventId !== currentEventId &&
+        nowMs - m.createdAtMs <= MAX_AMBIENT_AGE_MS &&
+        m.body.trim().length > 0,
+    )
+    .slice(-MAX_AMBIENT_MESSAGES);
+  if (candidates.length === 0) return null;
+
+  const lines: string[] = [];
+  let totalChars = 0;
+  for (const m of candidates) {
+    const sender = (m.senderLabel?.trim() || m.senderId).slice(0, 24);
+    const cleanBody = m.body.replace(/\s+/g, " ").trim();
+    const snippet =
+      cleanBody.length > MAX_AMBIENT_MSG_CHARS
+        ? `${cleanBody.slice(0, MAX_AMBIENT_MSG_CHARS).trimEnd()}…`
+        : cleanBody;
+    const line = `- ${sender}: ${snippet}`;
+    if (totalChars + line.length > MAX_AMBIENT_TOTAL_CHARS && lines.length > 0) break;
+    lines.push(line);
+    totalChars += line.length + 1;
+  }
+  if (lines.length === 0) return null;
+  return `[近期旁听参考（最新 ${lines.length} 条未回复群聊，若仍缺上下文再调 world_read_history）:\n${lines.join("\n")}]`;
+}
+
 /** Builds AMSP inbound records (`userText` JSON envelope + optional vision images & file lines). */
 export async function buildExternalInboundRecords(args: {
   binding: WorldBindingRecord;
@@ -117,6 +177,7 @@ export async function buildExternalInboundRecords(args: {
   isTrustedController: (platform: WorldPlatform, botId: string, senderId?: string) => boolean;
   getExtensionHint?: () => string | null;
   getImGuidance?: () => string | null;
+  getAmbientContext?: () => string | null;
 }): Promise<AmspRecord[] | null> {
   const { binding, frame, isTrustedController } = args;
   const rawText = frame.text.slice(0, 4_000);
@@ -158,7 +219,9 @@ export async function buildExternalInboundRecords(args: {
     senderTrustTier === "trusted_controller" ? "授权主人/维护者" : "普通群友/外部贡献者";
   const extHint = args.getExtensionHint?.()?.trim();
   const imGuidance = args.getImGuidance?.()?.trim();
-  const envelopeText = extHint ? (text ? `${text}\n${extHint}` : extHint) : text;
+  const ambientCtx = args.getAmbientContext?.()?.trim();
+  const tailParts = [text, ambientCtx, extHint].filter((s): s is string => Boolean(s));
+  const envelopeText = tailParts.join("\n");
 
   const envelope: Record<string, unknown> = {
     world: 1,

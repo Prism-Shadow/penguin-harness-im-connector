@@ -47,6 +47,7 @@ import type {
   DeferredScopeBuffer,
 } from "./hook-filters.js";
 import { buildExternalInboundRecords, type ImCommandsPort } from "./im-commands.js";
+import { formatUnreadAmbientGroupContext } from "./inbound-envelope.js";
 import type { ControllerLifecycleHost } from "./lifecycle.js";
 import type { ProactiveOpsPort } from "./proactive-ops.js";
 import type {
@@ -446,6 +447,14 @@ export function buildTurnDispatcherPort(src: ControllerPortsSource): TurnDispatc
             binding.sessionId,
             binding.scopeKey,
           ),
+        getAmbientContext: () => {
+          if (binding.chatKind !== "group" || binding.on !== "mention") return null;
+          if (!binding.retainHistory && !src.deps.messagingHistory.getPolicy(binding.scopeKey).retain) {
+            return null;
+          }
+          const queried = src.deps.messagingHistory.query(binding.scopeKey, { limit: 10 });
+          return formatUnreadAmbientGroupContext(queried.messages, frame.eventId, src.now());
+        },
       }),
     rememberDispatchedEventSession: src.rememberDispatchedEventSession,
     listWorkerRuns: src.listWorkerRuns,
