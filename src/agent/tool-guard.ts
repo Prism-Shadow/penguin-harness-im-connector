@@ -242,8 +242,21 @@ function evaluateMixedWorldToolGuard(
     );
   }
   if (toolName === "world_call_action") {
-    if (READ_ONLY_WORLD_ACTIONS.has(action)) return { allow: true };
     const isGitHubAction = trigger.platform === "github" || action.startsWith("github.");
+    if (READ_ONLY_WORLD_ACTIONS.has(action)) {
+      // Under strictest `chat_only`, block cross-platform GitHub repo queries from non-GitHub IM chats.
+      if (action.startsWith("github.") && trigger.platform !== "github" && policy === "chat_only") {
+        return blockUntrustedTool(
+          controller,
+          trigger,
+          input.context.sessionId,
+          `${toolName}:${action}`,
+          policy,
+          `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「纯聊天最安全」，禁止在群聊中调用外部 GitHub 查询（${action}）。如需允许群友查询公开 GitHub 仓库，请将群友安全档位调整为「仅联网只读」或以上。`,
+        );
+      }
+      return { allow: true };
+    }
     return blockUntrustedTool(
       controller,
       trigger,
@@ -304,7 +317,7 @@ export function createWorldHostToolGuard(
         triggerTier: trigger.tier,
         ...(hasGitHubAccount !== undefined ? { hasGitHubAccount } : {}),
       });
-      if (ghRedirect) {
+      if (ghRedirect?.kind === "read_redirect") {
         return { allow: false, code: "world_github_builtin_preferred", reason: ghRedirect.reason };
       }
       return { allow: true };
@@ -344,13 +357,18 @@ export function createWorldHostToolGuard(
       ) {
         return { allow: true };
       }
+      const ghRedirect = evaluateImGitHubCliGuard(input.toolName, input.args, {
+        triggerTier: trigger.tier,
+        ...(hasGitHubAccount !== undefined ? { hasGitHubAccount } : {}),
+      });
+      const extraGhHint = ghRedirect?.kind === "read_redirect" ? ` ${ghRedirect.reason}` : "";
       return blockUntrustedTool(
         controller,
         trigger,
         input.context.sessionId,
         toolName,
         policy,
-        `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「仅允许只读查资料」，已禁止执行写入或任意命令行工具（${toolName}）。如需联网检索或抓取公开网页，请使用 \`penguin tools search '<query>' --json\` / \`penguin tools fetch '<https://...>' --json\`；其余操作请礼貌告知需要获授权的可信主人或在电脑端处理。`,
+        `安全边界拦截：当前消息来自未授权的普通群成员，当前群友安全档位为「仅允许只读查资料」，已禁止执行写入或任意命令行工具（${toolName}）。如需联网检索或抓取公开网页，请使用 \`penguin tools search '<query>' --json\` / \`penguin tools fetch '<https://...>' --json\`；查询公开 GitHub 仓库请直接调用 \`world_call_action\`。${extraGhHint}`.trim(),
       );
     }
 

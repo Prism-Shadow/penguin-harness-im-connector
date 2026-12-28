@@ -13,6 +13,10 @@ import path from "node:path";
 import type { BuiltinTool, HostToolContext } from "@prismshadow/penguin-core";
 import type { WorldQuestionOption, WorldSessionTriggerOrigin } from "../shared/vocabulary.js";
 import {
+  enforceUntrustedGitHubScopeIsolation,
+  resolveImplicitGitHubActionScope,
+} from "./github-scope-routing.js";
+import {
   asNonEmptyString,
   emitJsonResult,
   extractErrorInfo,
@@ -326,59 +330,6 @@ export function buildSendMessageTool(
   };
 }
 
-function extractGitHubSlugFromArgs(
-  actionArgs: Record<string, unknown> | undefined,
-): { owner: string; repo: string; number?: number } | undefined {
-  if (!actionArgs) return undefined;
-  const rawRepo = asNonEmptyString(actionArgs["repo"]) ?? asNonEmptyString(actionArgs["repository"]);
-  const rawOwner = asNonEmptyString(actionArgs["owner"]);
-  let owner = "";
-  let repo = "";
-  if (rawRepo) {
-    const cleaned = rawRepo
-      .replace(/^https?:\/\/github\.com\//i, "")
-      .replace(/\.git$/i, "")
-      .replace(/^\/+|\/+$/g, "");
-    const parts = cleaned.split("/").filter(Boolean);
-    if (parts.length >= 2) {
-      owner = parts[0]!;
-      repo = parts[1]!;
-    } else if (rawOwner && parts.length === 1) {
-      owner = rawOwner;
-      repo = parts[0]!;
-    }
-  }
-  if (!owner || !repo) return undefined;
-  const rawNum = actionArgs["number"] ?? actionArgs["prNumber"] ?? actionArgs["issueNumber"];
-  const num = typeof rawNum === "number" ? rawNum : typeof rawNum === "string" ? Number(rawNum) : NaN;
-  return {
-    owner,
-    repo,
-    ...(Number.isInteger(num) && num > 0 ? { number: num } : {}),
-  };
-}
-
-function resolveImplicitGitHubActionScope(
-  action: string,
-  explicitScopeKey: string | undefined,
-  actionArgs: Record<string, unknown> | undefined,
-  worldState: WorldAgentToolsDeps["worldState"],
-): { scopeKey: string; chatLabel: string } | undefined {
-  if (!action.startsWith("github.")) return undefined;
-  if (explicitScopeKey?.startsWith("github/")) return undefined;
-  const parsed = extractGitHubSlugFromArgs(actionArgs);
-  if (!parsed) return undefined;
-  const ghAccount = worldState
-    .listAccounts()
-    .find((acc) => acc.platform === "github" && acc.enabled);
-  const botId = ghAccount?.botId ?? "public";
-  const base = `github/${botId}/repo/${parsed.owner}/${parsed.repo}`;
-  const scopeKey = parsed.number
-    ? `${base}/${action.startsWith("github.pr.") ? "pr" : "issue"}/${parsed.number}`
-    : base;
-  return { scopeKey, chatLabel: `${parsed.owner}/${parsed.repo}` };
-}
-
 /** Builds the `world_call_action` manifest-declared platform action tool. */
 export function buildCallActionTool(
   deps: WorldAgentToolsDeps,
@@ -462,6 +413,7 @@ export function buildCallActionTool(
         action,
         explicitScopeKey,
         actionArgs,
+        trigger,
         worldState,
       );
       const resolved = implicitGitHub
@@ -473,11 +425,24 @@ export function buildCallActionTool(
           );
       if (!resolved.ok) return yield* failUnresolvedScope(execCtx, resolved);
 
+      const isolated = enforceUntrustedGitHubScopeIsolation(action, resolved.target.scopeKey, trigger);
+      if (!isolated.ok) {
+        return yield* emitJsonResult(execCtx, {
+          ok: false,
+          status: "locked",
+          action,
+          scopeKey: resolved.target.scopeKey,
+          code: "untrusted_member_denied",
+          triggerTier: trigger.tier,
+          reason: isolated.reason,
+        });
+      }
+      const effectiveScopeKey = isolated.scopeKey;
       const eventId = asNonEmptyString(args["eventId"]);
 
       try {
         const res = await controller.callScopeAction({
-          scopeKey: resolved.target.scopeKey,
+          scopeKey: effectiveScopeKey,
           action,
           ...(actionArgs ? { args: actionArgs } : {}),
           ...(eventId ? { eventId } : {}),

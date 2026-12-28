@@ -53,18 +53,30 @@ export function resolveKeyPath(filePath: string): string {
   return path.resolve(trimmed);
 }
 
+const VALID_GITHUB_SEGMENT_RE = /^[A-Za-z0-9_.-]{1,100}$/;
+
+/** Validates a single GitHub `owner` or `repo` path segment (blocks `.` / `..` traversal & URL injection). */
+export function isValidGitHubSegment(raw: string): boolean {
+  const s = raw.trim();
+  return s.length > 0 && s !== "." && s !== ".." && VALID_GITHUB_SEGMENT_RE.test(s);
+}
+
 export function parseRepoSlug(
   raw: string,
 ): { owner: string; repo: string; fullName: string } | null {
-  const cleaned = raw
-    .trim()
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && !/^https?:\/\/github\.com\//i.test(trimmed)) {
+    return null;
+  }
+  const cleaned = trimmed
     .replace(/^https?:\/\/github\.com\//i, "")
     .replace(/\.git$/i, "")
     .replace(/^\/+|\/+$/g, "");
   const parts = cleaned.split("/").filter(Boolean);
   if (parts.length !== 2) return null;
   const [owner, repo] = parts as [string, string];
-  if (!owner || !repo) return null;
+  if (!isValidGitHubSegment(owner) || !isValidGitHubSegment(repo)) return null;
   return { owner, repo, fullName: `${owner}/${repo}` };
 }
 

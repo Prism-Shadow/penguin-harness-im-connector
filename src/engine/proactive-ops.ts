@@ -845,6 +845,7 @@ export async function callScopeAction(
   }
   if (isPublicGitHubRead) {
     const res = await executePublicGitHubRepoReadAction({ scopeKey, chatId: parsed.chatId, action, ...(args.args ? { args: args.args } : {}) });
+    port.recordActivity({ kind: "action", status: res.ok ? "ok" : "error", platform, scopeKey, chatLabel, summary: res.ok ? `已通过公开 GitHub API 执行动作：${action}` : `公开 GitHub API 动作 ${action} 失败`, ...(res.errorMessage ? { detail: res.errorMessage } : {}) });
     return { ok: res.ok, status: "allowed", action, scopeKey, viaTransport: true, ...(res.result ? { result: res.result } : {}), ...(res.errorCode ? { errorCode: res.errorCode } : {}), reason: res.ok ? `已通过公开 GitHub API 执行动作「${action}」。` : (res.errorMessage ?? `平台动作「${action}」执行失败。`) };
   }
 

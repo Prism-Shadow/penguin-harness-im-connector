@@ -6,6 +6,7 @@ import {
   executeGitHubRestAction,
   executePublicGitHubRepoReadAction,
   GITHUB_REPO_READ_ACTIONS,
+  parseGitHubTarget,
 } from "../src/transports/github/github-transport.js";
 import { MessagingHistoryRepo, openWorldDb, WorldStateRepo } from "../src/storage/index.js";
 import { createWorldAgentTools, createWorldHostToolGuard } from "../src/agent/index.js";
@@ -111,7 +112,8 @@ describe("GitHub budgeted repo-read actions & zero-friction routing", () => {
     });
 
     expect(mockFetch).toHaveBeenCalled();
-    expect(appCalls.length).toBe(3);
+    // Only 1 App call on /repos/acme/demo -> learns authSource=public, skips App for commits/readme!
+    expect(appCalls.length).toBe(1);
     expect(publicCalls.length).toBe(3);
     expect(res.ok).toBe(true);
     expect(res.result?.authSource).toBe("public");
@@ -120,6 +122,53 @@ describe("GitHub budgeted repo-read actions & zero-friction routing", () => {
     expect(readme.length).toBeLessThan(1_350);
     expect(readme).toContain("[truncated, fullLen=");
     expect(JSON.stringify(res.result).length).toBeLessThan(4_096);
+  });
+
+  it("never leaks private repo slug to public API on missing README 404, parses args.repo in parseGitHubTarget, and blocks '..' traversal", async () => {
+    const publicCalls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      publicCalls.push(String(input));
+      return jsonResponse({ message: "Not Found" }, 404);
+    });
+
+    const ctx = {
+      apiBaseUrl: "https://api.github.com",
+      auth: {
+        redact: (s: string) => s,
+        fetchWithAuth: async (url: string) => {
+          if (url.endsWith("/repos/org/private-repo")) {
+            return jsonResponse({ full_name: "org/private-repo", stargazers_count: 1, default_branch: "main" });
+          }
+          if (url.includes("/commits?")) return jsonResponse([]);
+          return jsonResponse({ message: "Not Found" }, 404); // missing README
+        },
+      },
+    };
+    const privRes = await executeGitHubRestAction(ctx as never, {
+      scopeKey: "github/bot_demo/repo/org/private-repo",
+      chatId: "org/private-repo",
+      chatKind: "group",
+      action: "github.repo.overview",
+    });
+    expect(privRes.ok).toBe(true);
+    expect(privRes.result?.authSource).toBe("app");
+    expect(publicCalls).toHaveLength(0);
+
+    // P0 #2: parseGitHubTarget must split args.repo="acme/demo" cleanly
+    const parsedTarget = parseGitHubTarget({
+      scopeKey: "github/bot_demo/repo/acme/demo/issue/42",
+      args: { repo: "acme/demo", number: 42 },
+    });
+    expect(parsedTarget).toMatchObject({ owner: "acme", repo: "demo", issueNumber: 42 });
+
+    // P0 #4: dot-segment traversal and non-github URLs rejected
+    expect(parseGitHubTarget({ args: { repo: "../user", number: 1 } })).toBeNull();
+    const badSlugRes = await executePublicGitHubRepoReadAction({
+      action: "github.repo.overview",
+      args: { repo: "../user" },
+    });
+    expect(badSlugRes.ok).toBe(false);
+    expect(badSlugRes.errorCode).toBe("invalid_github_repo");
   });
 
   it("github.pr.list & github.issue.list omit giant bodies/bot comments and filter PRs from issues", async () => {
@@ -284,8 +333,39 @@ describe("GitHub budgeted repo-read actions & zero-friction routing", () => {
     expect(calls[1]?.scopeKey).toBe("github/gh_app_bot/repo/acme/demo/issue/42");
   });
 
-  it("allows untrusted_member under web_readonly to invoke read-only GitHub repo actions", async () => {
-    const guard = createWorldHostToolGuard({
+  it("blocks untrusted_member GitHub reads under chat_only and forces public-only isolation under web_readonly", async () => {
+    const { worldState, messagingHistory } = makeTempState();
+    worldState.upsertAccount({
+      platform: "github",
+      botId: "gh_owner_app",
+      name: "Owner App",
+      botLabel: "Owner App",
+      agentId: "default",
+      enabled: true,
+    });
+
+    // 1. chat_only MUST block cross-platform GitHub queries from QQ group
+    const chatOnlyGuard = createWorldHostToolGuard({
+      getActiveTriggerOrigin: () => ({
+        tier: "untrusted_member",
+        platform: "qq",
+        botId: "bot_qq",
+        scopeKey: "qq/bot_qq/group/grp_1",
+        startedAtMs: Date.now(),
+      }),
+      getMemberToolPolicy: () => "chat_only",
+      recordToolGuardBlock: () => undefined,
+    });
+    const chatOnlyRes = await chatOnlyGuard({
+      toolName: "world_call_action",
+      permission: "rw",
+      args: { action: "github.repo.overview", args: { repo: "owner/private-repo" } },
+      context: { sessionId: "sess_1", workspaceDir: process.cwd() },
+    });
+    expect(chatOnlyRes.allow).toBe(false);
+
+    // 2. web_readonly allows read-only public GitHub actions, NEVER uses owner App botId!
+    const webGuard = createWorldHostToolGuard({
       getActiveTriggerOrigin: () => ({
         tier: "untrusted_member",
         platform: "qq",
@@ -296,9 +376,8 @@ describe("GitHub budgeted repo-read actions & zero-friction routing", () => {
       getMemberToolPolicy: () => "web_readonly",
       recordToolGuardBlock: () => undefined,
     });
-
     for (const action of ["github.repo.overview", "github.pr.list", "github.issue.list"]) {
-      const res = await guard({
+      const res = await webGuard({
         toolName: "world_call_action",
         permission: "rw",
         args: { action, args: { repo: "acme/demo" } },
@@ -307,7 +386,42 @@ describe("GitHub budgeted repo-read actions & zero-friction routing", () => {
       expect(res.allow).toBe(true);
     }
 
-    const writeRes = await guard({
+    const calledScopes: string[] = [];
+    const controller = {
+      getActiveTriggerOrigin: () => ({
+        tier: "untrusted_member" as const,
+        platform: "qq" as const,
+        botId: "bot_qq",
+        scopeKey: "qq/bot_qq/group/grp_1",
+        startedAtMs: Date.now(),
+      }),
+      callScopeAction: async (req: { scopeKey: string; action: string }) => {
+        calledScopes.push(req.scopeKey);
+        return { ok: true, status: "allowed" as const, action: req.action, scopeKey: req.scopeKey, reason: "ok" };
+      },
+    } as unknown as WorldAgentToolsController;
+    const callAction = createWorldAgentTools(
+      { worldState, messagingHistory, controller },
+      { sessionId: "sess_qq_untrusted", workspaceDir: process.cwd() } as never,
+    ).find((t) => t.name === "world_call_action")!;
+
+    // Even if untrusted_member spoofs explicit owner App scopeKey, it is rewritten to github/public
+    const spoofed = await execSingleTool(callAction as never, {
+      action: "github.repo.overview",
+      scopeKey: "github/gh_owner_app/repo/owner/private-repo",
+    });
+    expect(spoofed.ok).toBe(true);
+    expect(calledScopes[0]).toBe("github/public/repo/owner/private-repo");
+
+    // Non-public cross-repo action (github.pr.files) MUST be denied for untrusted_member
+    const prFilesDenied = await execSingleTool(callAction as never, {
+      action: "github.pr.files",
+      args: { repo: "owner/private-repo", number: 1 },
+    });
+    expect(prFilesDenied.ok).toBe(false);
+    expect(prFilesDenied.code).toBe("untrusted_member_denied");
+
+    const writeRes = await webGuard({
       toolName: "world_call_action",
       permission: "rw",
       args: { action: "github.pr.review", args: { repo: "acme/demo", number: 1 } },
@@ -385,6 +499,31 @@ describe("Mechanical IM HostToolGuard redirection for gh CLI", () => {
         cmd: 'gh api -X POST repos/acme/demo/issues/42/comments -f body="hi"',
         expectSubstr: "world_send_message",
       },
+      // Bypass regressions from blind review:
+      {
+        cmd: "gh auth status && gh pr merge 42 -R acme/demo",
+        expectSubstr: 'world_request_action(action="github_pr_merge"',
+      },
+      {
+        cmd: "gh pr -R acme/demo merge 42",
+        expectSubstr: 'world_request_action(action="github_pr_merge"',
+      },
+      {
+        cmd: '&"C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 42 -R acme/demo',
+        expectSubstr: 'world_request_action(action="github_pr_merge"',
+      },
+      {
+        cmd: 'cmd /c gh pr comment 42 -R acme/demo -b "ok"',
+        expectSubstr: "world_send_message",
+      },
+      {
+        cmd: "gh api -X PUT repos/acme/demo/pulls/42/merge",
+        expectSubstr: 'world_request_action(action="github_pr_merge"',
+      },
+      {
+        cmd: 'gh api graphql -f query="mutation { addComment(input:{}) { clientMutationId } }"',
+        expectSubstr: "GitHub App",
+      },
     ];
 
     for (const c of cases) {
@@ -410,6 +549,10 @@ describe("Mechanical IM HostToolGuard redirection for gh CLI", () => {
       "git status",
       "git diff HEAD~1",
       'git commit -m "prefer builtin over gh pr list"',
+      'git commit -m "fix guard; gh pr list"',
+      'rg "foo|gh issue list" src/',
+      `python -c "print('gh pr list')"`,
+      'gh api -X GET "repos/acme/demo/commits?sha=feature-branch"',
       "gh pr diff 42",
       "gh pr checkout 42",
       "gh run view 123456",
@@ -451,8 +594,9 @@ describe("Mechanical IM HostToolGuard redirection for gh CLI", () => {
       })).allow,
     ).toBe(true);
 
-    // Without an enabled GitHub App account, reads still redirect (public fallback works),
-    // while writes are not falsely redirected to a nonexistent GitHub App.
+    // Without an enabled GitHub App account:
+    // - public-backed reads (pr list / repo view / issue list) still redirect
+    // - App-only reads (pr view / issue view) & writes do NOT deadlock or falsely redirect
     const noAppGuard = makeGuard("trusted_controller", { hasGitHubAccount: false });
     expect(
       (await noAppGuard({
@@ -462,6 +606,14 @@ describe("Mechanical IM HostToolGuard redirection for gh CLI", () => {
         context: ctx,
       })).allow,
     ).toBe(false);
+    expect(
+      (await noAppGuard({
+        toolName: "exec_command",
+        permission: "rw",
+        args: { cmd: "gh pr view 42 -R acme/demo" },
+        context: ctx,
+      })).allow,
+    ).toBe(true);
     expect(
       (await noAppGuard({
         toolName: "exec_command",
