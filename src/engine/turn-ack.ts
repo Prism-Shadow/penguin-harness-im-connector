@@ -76,7 +76,7 @@ async function trySteerInternalReminder(
 }
 
 function buildSilentHeartbeatReminder(elapsedSec: number, latestStep?: string): string {
-  const stepHint = latestStep ? `，当前步骤：${latestStep}` : "";
+  const stepHint = latestStep ? `，最近步骤：${latestStep}` : "";
   return (
     `[World 运行时时钟提醒] 当前 IM 任务已静默执行约 ${elapsedSec} 秒（群里尚未看到进展${stepHint}）。` +
     "若你仍在执行耗时步骤且尚未给出最终结论，请调用 world_send_message(text='...') 用自然口吻向群聊同步 1 句真实进展（超数分钟任务建议委托隔离 subagent（如宿主支持）或调用 world_handover_scope(action='background')）；" +

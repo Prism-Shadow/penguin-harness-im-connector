@@ -12,6 +12,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { AmspRecord } from "@prismshadow/penguin-core";
+import { redactDiagnosticSecrets } from "../capabilities/index.js";
 import type { MessagingHistory, WorldState } from "../storage/index.js";
 import type { WorldTransportSupervisor } from "../transports/index.js";
 import type {
@@ -36,6 +37,7 @@ import type {
 } from "./hook-filters.js";
 import {
   isRecord,
+  isSensitiveOrControlText,
   MAX_OUTBOX_ENTRIES,
   PLATFORM_LABELS,
   safeActivityPreview,
@@ -131,7 +133,7 @@ export interface TurnDispatcherPort {
 }
 
 export interface LiveEditPlaceholderController {
-  sendInitial: () => Promise<void>;
+  sendInitial: () => Promise<boolean | void>;
   updateProgressStep: (stepCount: number, toolName: string, startedAtMs: number) => void;
   /** Updates the `live_edit` card with an Agent-authored natural milestone narration sentence. */
   updateProgressNarrative?: (narrativeText: string) => void;
@@ -393,8 +395,74 @@ function parseToolArgsObject(raw: unknown): Record<string, unknown> | null {
   return null;
 }
 
+const ANY_URI_RE = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`)\]}，。；！？、]+/gi;
+const BEARER_AUTH_RE = /\b(?:Authorization\s*:\s*)?(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
+const CLI_SECRET_FLAG_RE = /--?(?:token|secret|password|passwd|api-?key|auth|cookie)\s*[=\s]\s*\S+/gi;
+const ENV_SECRET_ASSIGN_RE = /\b[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|PASSWD|AUTH|CREDENTIAL|COOKIE)[A-Z0-9_]*=\S+/g;
+const LOCAL_USER_PATH_RE = /(?:[A-Za-z]:\\Users\\|\/Users\/|\/home\/)[^\s/\\]+(?:[\\/][^\s"'<>`)\]}，。；！？、]*)*/g;
+const ONLY_PLACEHOLDERS_RE = /^(?:\[URL\]|\[PATH\]|\[REDACTED\]|\[已脱敏\]|\*+|[\s·.,:;!?/\\()-])+$/i;
+
+function truncateLabelSafe(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let end = maxChars - 1;
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  return `${text.slice(0, end).trimEnd()}…`;
+}
+
+function sanitizeProgressText(raw: string, maxChars: number): string {
+  if (isSensitiveOrControlText(raw)) return "";
+  const cleaned = redactDiagnosticSecrets(
+    raw
+      .replace(/[\u0000-\u001F\u007F]/g, " ")
+      .replace(ANY_URI_RE, "[URL]")
+      .replace(BEARER_AUTH_RE, "[REDACTED]")
+      .replace(CLI_SECRET_FLAG_RE, "[REDACTED]")
+      .replace(ENV_SECRET_ASSIGN_RE, "[REDACTED]")
+      .replace(LOCAL_USER_PATH_RE, "[PATH]")
+      .replace(/\s+/g, " ")
+      .trim(),
+  ).trim();
+  if (!cleaned || ONLY_PLACEHOLDERS_RE.test(cleaned)) return "";
+  return truncateLabelSafe(cleaned, maxChars);
+}
+
 /**
- * Extracts a concise, human-readable progress label from a `tool_call` payload
+ * Extracts a redacted, human-readable progress label and whether it came from an explicit
+ * tool `description` / `action` argument vs a generic fallback label.
+ */
+export function extractToolProgressDetails(
+  payload: Record<string, unknown>,
+  rawToolName?: string,
+): { label?: string; explicit: boolean } {
+  const argsObj = parseToolArgsObject(payload.arguments ?? payload.args ?? payload.input);
+  const rawDesc = typeof argsObj?.description === "string" ? argsObj.description.trim() : "";
+  if (rawDesc) {
+    const clean = sanitizeProgressText(rawDesc, 56);
+    if (clean) return { label: clean, explicit: true };
+  }
+  const tool = rawToolName?.trim();
+  if (!tool) return { explicit: false };
+  if (
+    (tool === "world_call_action" || tool === "world_extension") &&
+    typeof argsObj?.action === "string" &&
+    argsObj.action.trim()
+  ) {
+    const cleanAction = sanitizeProgressText(argsObj.action, 40);
+    if (cleanAction) {
+      return {
+        label: `${tool === "world_call_action" ? "调用" : "扩展"} ${cleanAction}`,
+        explicit: true,
+      };
+    }
+  }
+  return { label: FRIENDLY_TOOL_LABELS[tool] ?? tool, explicit: false };
+}
+
+/**
+ * Extracts a concise, redacted, human-readable progress label from a `tool_call` payload
  * (preferring the model's own `description` argument, e.g. on `exec_command` / `run_subagent`),
  * falling back to friendly labels so `live_edit` cards project real intent with 0 extra tokens.
  */
@@ -402,21 +470,7 @@ export function extractToolProgressLabel(
   payload: Record<string, unknown>,
   rawToolName?: string,
 ): string | undefined {
-  const argsObj = parseToolArgsObject(payload.arguments ?? payload.args ?? payload.input);
-  const rawDesc = typeof argsObj?.description === "string" ? argsObj.description.trim() : "";
-  if (rawDesc) {
-    const clean = rawDesc.replace(/\s+/g, " ").replace(/https?:\/\/[^\s]+/gi, "[URL]").trim();
-    if (clean) return clean.length > 56 ? `${clean.slice(0, 55)}…` : clean;
-  }
-  const tool = rawToolName?.trim();
-  if (!tool) return undefined;
-  if (tool === "world_call_action" && typeof argsObj?.action === "string" && argsObj.action.trim()) {
-    return `调用 ${argsObj.action.trim()}`;
-  }
-  if (tool === "world_extension" && typeof argsObj?.action === "string" && argsObj.action.trim()) {
-    return `扩展 ${argsObj.action.trim()}`;
-  }
-  return FRIENDLY_TOOL_LABELS[tool] ?? tool;
+  return extractToolProgressDetails(payload, rawToolName).label;
 }
 
 /** Manages a serialized `live_edit` progress message/card lifecycle on Telegram, Discord, and Feishu. */
@@ -479,7 +533,7 @@ export function createLiveEditPlaceholderController(
 
   return {
     sendInitial: async () => {
-      if (!enabled) return;
+      if (!enabled) return false;
       try {
         const replyId = binding.back === "reply" ? (frame.replyToMessageId ?? frame.eventId) : undefined;
         const stopBtnData = buildStopCallbackData(port.stopCallbackSessionAliases, runSessionId);
@@ -495,10 +549,14 @@ export function createLiveEditPlaceholderController(
           mode: replyId ? "reply" : "send",
           buttons: stopButtons,
         });
-        if (res.ok && res.remoteMessageId) placeholderMsgId = res.remoteMessageId;
+        if (res.ok && res.remoteMessageId) {
+          placeholderMsgId = res.remoteMessageId;
+          return true;
+        }
       } catch {
         // Best-effort placeholder; never block main turn execution.
       }
+      return false;
     },
 
     updateProgressStep: (stepCount, toolName, startedAtMs) => {

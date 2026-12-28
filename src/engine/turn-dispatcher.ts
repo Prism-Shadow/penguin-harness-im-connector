@@ -24,7 +24,7 @@ import {
 } from "./runtime-bridge.js";
 import { createTurnFeedbackGuard } from "./turn-ack.js";
 import {
-  createLiveEditPlaceholderController, deduplicateBindingsByScopeSession, extractToolProgressLabel,
+  createLiveEditPlaceholderController, deduplicateBindingsByScopeSession, extractToolProgressDetails,
   fireTurnProgressReaction, recordObservedUsage, type DeferredScopeLatest, type TurnDispatcherPort,
 } from "./turn-progress.js";
 import { attachPersistentOutputHook, deliverInboundReply } from "./turn-output.js";
@@ -528,6 +528,30 @@ function subscribeTurnChannelEvents(args: {
     onFlushOpeningReply(candidate);
   };
 
+  let lastRawTool: string | undefined;
+  const handleToolProgress = (
+    evPayload: Record<string, unknown>,
+    rawTool: string | undefined,
+    isToolCall: boolean,
+  ) => {
+    if (isToolCall) {
+      activeTurn.hasDraftReply = false;
+      flushMilestoneBeforeTool(rawTool);
+    }
+    const details = isToolCall
+      ? extractToolProgressDetails(evPayload, rawTool)
+      : { label: rawTool, explicit: false };
+    const progressLabel = details.label ?? rawTool;
+    if (!progressLabel) return;
+    if (isToolCall) {
+      const keepExistingExplicit =
+        !details.explicit && Boolean(activeTurn.latestToolProgressLabel) && rawTool === lastRawTool;
+      if (!keepExistingExplicit) activeTurn.latestToolProgressLabel = progressLabel;
+      lastRawTool = rawTool;
+    }
+    onProgressStep(progressLabel, isToolCall);
+  };
+
   return port.channels.get(runSessionId).subscribe((evt: WorldChannelEvent) => {
     if (isSettled()) return;
     let data: unknown;
@@ -543,14 +567,8 @@ function subscribeTurnChannelEvents(args: {
       if (ev.usage !== undefined) recordObservedUsage(port.lastObservedUsageBySession, port.now, runSessionId, ev.usage);
       else if (ev.type === "usage") recordObservedUsage(port.lastObservedUsageBySession, port.now, runSessionId, ev);
       if (ev.type === "tool_call" || ev.type === "tool_start" || ev.type === "status") {
-        const isToolCall = ev.type !== "status";
         const rawTool = asNonEmptyString(ev.tool) ?? asNonEmptyString(ev.toolName) ?? asNonEmptyString(ev.name) ?? asNonEmptyString(ev.status);
-        const progressLabel = extractToolProgressLabel(ev, rawTool) ?? rawTool;
-        if (isToolCall) flushMilestoneBeforeTool(rawTool);
-        if (progressLabel) {
-          if (isToolCall) activeTurn.latestToolProgressLabel = progressLabel;
-          onProgressStep(progressLabel, isToolCall);
-        }
+        handleToolProgress(ev, rawTool, ev.type !== "status");
         return;
       }
       if (ev.type === "task_state" && typeof ev.state === "string") {
@@ -582,32 +600,22 @@ function subscribeTurnChannelEvents(args: {
         port.onSessionCompacted?.(runSessionId);
       } else if (payload.type === "request_begin" && !inCompaction) {
         activeTurn.pendingHeartbeatSteer = false;
+        if (heldReply === null) activeTurn.hasDraftReply = false;
       } else if (payload.type === "tool_call" || payload.type === "tool_start" || payload.type === "tool_use" || payload.type === "status") {
-        const isToolCall = payload.type !== "status";
         const rawTool = asNonEmptyString(payload.name) ?? asNonEmptyString(payload.tool) ?? asNonEmptyString(payload.toolName) ?? asNonEmptyString(payload.label);
-        const progressLabel = extractToolProgressLabel(payload, rawTool) ?? rawTool;
-        if (isToolCall) flushMilestoneBeforeTool(rawTool);
-        if (progressLabel) {
-          if (isToolCall) activeTurn.latestToolProgressLabel = progressLabel;
-          onProgressStep(progressLabel, isToolCall);
-        }
+        handleToolProgress(payload, rawTool, payload.type !== "status");
       }
       return;
     }
     if (msg.type !== "model_msg" || inCompaction) return;
     if (payload.type === "tool_call" || payload.type === "tool_use") {
-      activeTurn.hasDraftReply = false;
       const rawTool = asNonEmptyString(payload.name) ?? asNonEmptyString(payload.tool_name) ?? asNonEmptyString(payload.toolName);
-      const progressLabel = extractToolProgressLabel(payload, rawTool) ?? rawTool;
-      flushMilestoneBeforeTool(rawTool);
-      if (progressLabel) {
-        activeTurn.latestToolProgressLabel = progressLabel;
-        onProgressStep(progressLabel, true);
-      }
+      handleToolProgress(payload, rawTool, true);
       return;
     }
     if (
       (payload.type === "partial_text" || payload.type === "text_delta") &&
+      (payload.role === undefined || payload.role === "assistant") &&
       typeof payload.text === "string" &&
       payload.text.trim().length > 0 &&
       !isNoReplyText(payload.text)
@@ -626,9 +634,14 @@ function subscribeTurnChannelEvents(args: {
       }
       if (fresh.emit === "final") {
         // NEVER let a trailing NO_REPLY (e.g. from a late internal heartbeat steer) wipe an already-authored reply!
-        if (isNoReplyText(body) && heldReply !== null && !isNoReplyText(heldReply)) return;
+        if (isNoReplyText(body)) {
+          if (heldReply !== null && !isNoReplyText(heldReply)) return;
+          heldReply = body;
+          activeTurn.hasDraftReply = false;
+          return;
+        }
         heldReply = body;
-        if (!isNoReplyText(body)) activeTurn.hasDraftReply = true;
+        activeTurn.hasDraftReply = true;
       } else {
         onEnqueueDelivery(body);
       }
@@ -752,7 +765,6 @@ export async function executeSerializedSessionTurn(
     activeTurn.aborted = true;
     cleanup("aborted");
   });
-  if (supportsLiveEdit) activeTurn.liveEditProgressActive = true;
 
   const feedbackGuard = createTurnFeedbackGuard({
     port,
@@ -801,7 +813,7 @@ export async function executeSerializedSessionTurn(
     }
     activeTurn.lastUserVisibleSendAtMs = port.now();
     activeTurn.pendingHeartbeatSteer = false;
-    activeTurn.repliedInTurn = true;
+    if (!isInterimOpening) activeTurn.repliedInTurn = true;
     const effectiveReplyId = activeTurn.replyToMessageId ?? frame.replyToMessageId ?? frame.eventId;
     const effectiveFrame: NormalizedFrame =
       effectiveReplyId && effectiveReplyId !== frame.replyToMessageId
@@ -867,7 +879,7 @@ export async function executeSerializedSessionTurn(
     if (turnProgressMode === "reaction" && supportsReactions && reactionTargetId) {
       fireTurnProgressReaction(port, binding, frame, reactionTargetId, "👀");
     } else if (supportsLiveEdit) {
-      await placeholder.sendInitial();
+      activeTurn.liveEditProgressActive = (await placeholder.sendInitial()) === true;
     }
     void port.transportSupervisor.sendTyping(binding.platform, binding.botId, {
       scopeKey: binding.scopeKey,

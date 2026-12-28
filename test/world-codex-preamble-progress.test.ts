@@ -4,6 +4,7 @@
  * suppression, and zero-extra-turn preamble guidance.
  */
 import { describe, expect, it } from "vitest";
+import { getPlatformInterimReplyBudget } from "../src/capabilities/index.js";
 import { createTurnFeedbackGuard } from "../src/engine/turn-ack.js";
 import { IM_COLLAB_GUIDANCE } from "../src/engine/extension-runner.js";
 import { extractToolProgressLabel } from "../src/engine/turn-progress.js";
@@ -276,7 +277,211 @@ describe("Codex-style tool description projection & streaming draft awareness", 
     await new Promise((r) => setTimeout(r, 90));
     g2.stop();
     expect(steered).toHaveLength(1);
-    expect(steered[0]).toContain("当前步骤：查询仓库最近 Open PR 列表");
+    expect(steered[0]).toContain("最近步骤：查询仓库最近 Open PR 列表");
     expect(IM_COLLAB_GUIDANCE).toContain("自然开场短句");
+  });
+
+  it("redacts secrets, tokens, non-HTTP URIs, env vars, and local user paths from progress labels", () => {
+    expect(
+      extractToolProgressLabel(
+        { args: { description: "用 sk-proj-abc1234567890123456789012 调试" } },
+        "exec_command",
+      ),
+    ).not.toContain("sk-proj-");
+
+    expect(
+      extractToolProgressLabel(
+        { args: { description: "运行 GITHUB_TOKEN=ghp_1234567890abcdefghij 查询" } },
+        "exec_command",
+      ),
+    ).not.toContain("ghp_");
+
+    expect(
+      extractToolProgressLabel(
+        { args: { description: "连接 postgres://admin:secret@db.internal:5432/app" } },
+        "exec_command",
+      ),
+    ).toBe("连接 [URL]");
+
+    expect(
+      extractToolProgressLabel(
+        { args: { description: "读取 C:\\Users\\Alice\\.ssh\\id_rsa 排查" } },
+        "read_file",
+      ),
+    ).toBe("读取 [PATH] 排查");
+
+    // Pure URL / placeholder description falls back to friendly tool label instead of "[URL]"
+    expect(
+      extractToolProgressLabel(
+        { args: { description: "https://example.com/secret" } },
+        "exec_command",
+      ),
+    ).toBe("执行命令");
+  });
+
+  it("keeps liveEditProgressActive false when sendInitial fails, keeps repliedInTurn false on QQ interim preamble, resets hasDraftReply on split NO_REPLY, and disables GitHub interim spam", async () => {
+    expect(getPlatformInterimReplyBudget("github")).toBe(0);
+
+    // 1. sendInitial fails -> liveEditProgressActive MUST stay false
+    const tgBinding = makeLiveEditBinding();
+    const subs = new Set<(evt: { event: string; data: string }) => void>();
+    const emit = (event: string, data: unknown) => {
+      const payload = JSON.stringify(data);
+      for (const fn of subs) fn({ event, data: payload });
+    };
+    const nowMs = 1_798_300_000_000;
+    const deliveryRecord: WorldDeliveryRecord = {
+      id: "del_fail_1",
+      bindingName: tgBinding.name,
+      scopeKey: tgBinding.scopeKey,
+      platform: "telegram",
+      botId: "tg_demo",
+      chatLabel: tgBinding.chatLabel,
+      sessionId: tgBinding.sessionId,
+      eventId: "tg_ev_fail",
+      accountFingerprint: "fp_tg",
+      state: "waiting",
+      stateLabel: "等待中",
+      reason: "init",
+      createdAt: new Date(nowMs).toISOString(),
+      updatedAt: new Date(nowMs).toISOString(),
+    };
+    const activeTurns = new Map<string, { hasDraftReply?: boolean; liveEditProgressActive?: boolean; repliedInTurn?: boolean; latestToolProgressLabel?: string }>();
+    const makePort = (binding: WorldBindingRecord, sendInitialOk: boolean) => ({
+      worldState: { findBinding: () => binding },
+      messagingHistory: { getPolicy: () => ({ retain: false }) },
+      transportSupervisor: {
+        getTransport: () => ({ platform: binding.platform, botId: binding.botId }),
+        sendTyping: async () => {},
+        sendMessage: async () => (sendInitialOk ? { ok: true, remoteMessageId: "m1" } : { ok: false }),
+        callAction: async () => ({ ok: true }),
+      },
+      runner: {
+        statusOf: () => "idle",
+        keepLoaded: () => {},
+        startTask: async (sid: string) => ({ sessionId: sid, queued: false }),
+      },
+      channels: {
+        get: () => ({
+          subscribe: (fn: (evt: { event: string; data: string }) => void) => {
+            subs.add(fn);
+            return () => subs.delete(fn);
+          },
+        }),
+      },
+      outbox: [],
+      deliveries: [deliveryRecord],
+      activeWatchers: new Set(),
+      activeTurnsBySession: activeTurns,
+      activeTriggerBySession: new Map(),
+      activeInboundSessions: new Map(),
+      stopCallbackSessionAliases: new Map(),
+      lastObservedUsageBySession: new Map(),
+      now: () => nowMs,
+      log: () => {},
+      bumpOutbound: () => {},
+      isTrustedController: () => true,
+      getAccountTurnProgressMode: () => (binding.platform === "telegram" ? ("live_edit" as const) : ("reaction" as const)),
+      computeAccountFingerprint: () => "fp_tg",
+      transitionDelivery: () => {},
+      recordActivity: () => ({}),
+      deliverOutbound: async () => ({
+        id: "out_1",
+        scopeKey: binding.scopeKey,
+        platform: binding.platform,
+        botId: binding.botId,
+        chatId: "c1",
+        sessionId: binding.sessionId,
+        text: "ok",
+        markdown: false,
+        deliveredAt: new Date(nowMs).toISOString(),
+        transportDelivered: true,
+      }),
+      evaluateOutboundFilters: async () => ({ action: "send" as const }),
+    });
+
+    const p1 = executeSerializedSessionTurn(
+      makePort(tgBinding, false) as never,
+      tgBinding,
+      {
+        platform: "telegram",
+        botId: "tg_demo",
+        chatKind: "group",
+        chatId: "-1001",
+        chatLabel: "Dev Group",
+        eventId: "tg_ev_fail",
+        senderId: "u1",
+        mentioned: true,
+        text: "test",
+        attachments: [],
+        historyAttachments: [],
+        timestampMs: nowMs,
+        rawFrame: {},
+      },
+      [],
+      deliveryRecord,
+      { platform: "telegram", botId: "tg_demo", frame: {} },
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    emit("server_event", { type: "task_state", state: "running" });
+    const t1 = activeTurns.get(tgBinding.sessionId);
+    expect(t1?.liveEditProgressActive).toBe(false);
+
+    // Arg-less tool_start for same tool must NOT clobber richer description from model_msg(tool_call)
+    emit("message", {
+      type: "model_msg",
+      payload: { type: "tool_call", name: "exec_command", arguments: JSON.stringify({ description: "跑全量单测" }) },
+    });
+    emit("server_event", { type: "tool_start", tool: "exec_command" });
+    expect(t1?.latestToolProgressLabel).toBe("跑全量单测");
+
+    // Token-split NO_REPLY ("NO" partial_text -> "NO_REPLY" final text) resets hasDraftReply to false
+    emit("message", { type: "model_msg", payload: { type: "partial_text", role: "assistant", text: "NO" } });
+    expect(t1?.hasDraftReply).toBe(true);
+    emit("message", { type: "model_msg", payload: { type: "text", role: "assistant", text: "NO_REPLY" } });
+    expect(t1?.hasDraftReply).toBe(false);
+    emit("server_event", { type: "task_state", state: "idle" });
+    await p1;
+
+    // 2. QQ interim opening preamble must NOT set repliedInTurn=true (preserves heartbeat & 5m TTL steer)
+    const qqBinding: WorldBindingRecord = {
+      ...tgBinding,
+      name: "qq-interim",
+      scopeKey: "qq/bot_qq/group/g1",
+      sessionId: "sess_qq_interim",
+      botId: "bot_qq",
+      platform: "qq",
+    };
+    const p2 = executeSerializedSessionTurn(
+      makePort(qqBinding, true) as never,
+      qqBinding,
+      {
+        platform: "qq",
+        botId: "bot_qq",
+        chatKind: "group",
+        chatId: "g1",
+        chatLabel: "QQ Group",
+        eventId: "qq_ev_1",
+        senderId: "u1",
+        mentioned: true,
+        text: "查一下仓库",
+        attachments: [],
+        historyAttachments: [],
+        timestampMs: nowMs,
+        rawFrame: {},
+      },
+      [],
+      { ...deliveryRecord, scopeKey: qqBinding.scopeKey, platform: "qq", botId: "bot_qq", sessionId: qqBinding.sessionId },
+      { platform: "qq", botId: "bot_qq", frame: {} },
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    emit("server_event", { type: "task_state", state: "running" });
+    emit("message", { type: "model_msg", payload: { type: "text", role: "assistant", text: "好的，我先帮你查下仓库。" } });
+    emit("message", { type: "model_msg", payload: { type: "tool_call", name: "exec_command", arguments: JSON.stringify({ description: "查仓库" }) } });
+    await new Promise((r) => setTimeout(r, 15));
+    const t2 = activeTurns.get(qqBinding.sessionId);
+    expect(t2?.repliedInTurn).not.toBe(true);
+    emit("server_event", { type: "task_state", state: "idle" });
+    await p2;
   });
 });
