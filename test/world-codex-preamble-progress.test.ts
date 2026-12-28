@@ -4,6 +4,8 @@
  * suppression, and zero-extra-turn preamble guidance.
  */
 import { describe, expect, it } from "vitest";
+import { createTurnFeedbackGuard } from "../src/engine/turn-ack.js";
+import { IM_COLLAB_GUIDANCE } from "../src/engine/extension-runner.js";
 import { extractToolProgressLabel } from "../src/engine/turn-progress.js";
 import { executeSerializedSessionTurn } from "../src/engine/turn-dispatcher.js";
 import type { WorldBindingRecord, WorldDeliveryRecord } from "../src/shared/vocabulary.js";
@@ -198,5 +200,83 @@ describe("Codex-style tool description projection & streaming draft awareness", 
     emit("server_event", { type: "task_state", state: "idle" });
     await turnPromise;
     expect(editedTexts.at(-1)).toContain("共 3 个 PR");
+  });
+
+  it("suppresses silent heartbeat steers when liveEditProgressActive is true and embeds latestToolProgressLabel on non-live_edit platforms", async () => {
+    const binding = makeLiveEditBinding();
+    let fakeNow = Date.now();
+    const steered: string[] = [];
+    const makePort = () => ({
+      now: () => fakeNow,
+      transportSupervisor: { getTransport: () => ({}) },
+      runner: {
+        statusOf: () => "running",
+        keepLoaded: () => {},
+        startTask: async (sid: string, input: Array<{ payload?: { text?: string } }>) => {
+          steered.push(String(input[0]?.payload?.text ?? ""));
+          return { sessionId: sid, queued: false, steered: true };
+        },
+      },
+    });
+    const baseFrame = {
+      platform: "telegram" as const,
+      botId: "tg_demo",
+      chatKind: "group" as const,
+      chatId: "-1001",
+      chatLabel: "Dev Group",
+      eventId: "tg_e1",
+      senderId: "u1",
+      mentioned: true,
+      text: "查一下",
+      attachments: [],
+      historyAttachments: [],
+      timestampMs: fakeNow,
+      rawFrame: {},
+    };
+
+    // 1. liveEditProgressActive === true -> zero heartbeat steers!
+    const liveTurn = {
+      scopeKey: binding.scopeKey,
+      sessionId: binding.sessionId,
+      eventId: "tg_e1",
+      aborted: false,
+      forceFinish: () => {},
+      startedAtMs: fakeNow,
+      lastUserVisibleSendAtMs: fakeNow,
+      stepCount: 2,
+      liveEditProgressActive: true,
+      latestToolProgressLabel: "查询仓库最近 Open PR 列表",
+    };
+    const g1 = createTurnFeedbackGuard({
+      port: makePort() as never,
+      binding,
+      frame: baseFrame,
+      activeTurn: liveTurn,
+      isSettled: () => false,
+      timings: { initialSilentHeartbeatMs: 40, silentHeartbeatIntervalMs: 40, forceEnable: true },
+    });
+    g1.start();
+    fakeNow += 120;
+    await new Promise((r) => setTimeout(r, 90));
+    g1.stop();
+    expect(steered).toHaveLength(0);
+
+    // 2. Non-live_edit platform -> includes latestToolProgressLabel in heartbeat reminder
+    const qqTurn = { ...liveTurn, liveEditProgressActive: false };
+    const g2 = createTurnFeedbackGuard({
+      port: makePort() as never,
+      binding: { ...binding, platform: "qq" },
+      frame: { ...baseFrame, platform: "qq" },
+      activeTurn: qqTurn,
+      isSettled: () => false,
+      timings: { initialSilentHeartbeatMs: 40, silentHeartbeatIntervalMs: 40, passiveWindowSafetyDelayMs: 60_000, forceEnable: true },
+    });
+    g2.start();
+    fakeNow += 120;
+    await new Promise((r) => setTimeout(r, 90));
+    g2.stop();
+    expect(steered).toHaveLength(1);
+    expect(steered[0]).toContain("当前步骤：查询仓库最近 Open PR 列表");
+    expect(IM_COLLAB_GUIDANCE).toContain("自然开场短句");
   });
 });
