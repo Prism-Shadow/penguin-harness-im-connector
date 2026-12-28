@@ -70,6 +70,9 @@ export const READ_ONLY_WORLD_ACTIONS = new Set([
   "qq.group.info",
   "discord.channel.info",
   "telegram.chat.info",
+  "github.repo.overview",
+  "github.pr.list",
+  "github.issue.list",
   "github.issue.info",
   "github.pr.files",
   "github.pr.checks",
@@ -241,7 +244,7 @@ function evaluateMixedWorldToolGuard(
       `${toolName}:${action || "unknown"}`,
       policy,
       isGitHubAction
-        ? `安全边界拦截：当前消息来自未授权的公开 GitHub 评论者（非可信主人/维护者），无权执行维护者写类操作（${action || "unknown"}）。公开评论者仅允许只读查询（github.issue.info、github.pr.files、github.pr.checks）。`
+        ? `安全边界拦截：当前消息来自未授权的公开 GitHub 评论者（非可信主人/维护者），无权执行维护者写类操作（${action || "unknown"}）。公开评论者仅允许只读查询（github.repo.overview、github.pr.list、github.issue.list、github.issue.info、github.pr.files、github.pr.checks）。`
         : `安全边界拦截：当前消息来自未授权的普通群成员，无权调用写类平台动作（${action || "unknown"}）。请仅正常聊天回答，或由可信主人在电脑端操作。`,
     );
   }

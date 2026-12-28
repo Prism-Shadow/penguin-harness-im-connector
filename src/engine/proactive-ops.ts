@@ -15,7 +15,11 @@ import type {
   BindingCompatibilityInput,
   BuildScopeCapabilityMatrixInput,
 } from "../capabilities/index.js";
-import type { WorldTransportSupervisor } from "../transports/index.js";
+import {
+  GITHUB_REPO_READ_ACTIONS,
+  executePublicGitHubRepoReadAction,
+  type WorldTransportSupervisor,
+} from "../transports/index.js";
 import type {
   WorldActivityEntry,
   WorldApprovalRecord,
@@ -823,6 +827,7 @@ export async function callScopeAction(
     ...(platform === "github" ? EXTRA_GITHUB_ACTIONS : []),
   ]);
 
+  const isPublicGitHubRead = platform === "github" && GITHUB_REPO_READ_ACTIONS.has(action);
   const rejected = checkScopeActionEligibility({
     action,
     scopeKey,
@@ -831,12 +836,16 @@ export async function callScopeAction(
     matrix,
     declared,
     isBound,
-    canBypassUnboundViaTransport: !isBound && Boolean(activeTransport),
+    canBypassUnboundViaTransport: !isBound && (Boolean(activeTransport) || isPublicGitHubRead),
   });
   if (rejected) return rejected;
 
   if (activeTransport) {
     return executeLiveScopeAction({ port, req: args, platform, botId, chatKind, chatLabel, parsed, primaryBinding });
+  }
+  if (isPublicGitHubRead) {
+    const res = await executePublicGitHubRepoReadAction({ scopeKey, chatId: parsed.chatId, action, ...(args.args ? { args: args.args } : {}) });
+    return { ok: res.ok, status: "allowed", action, scopeKey, viaTransport: true, ...(res.result ? { result: res.result } : {}), ...(res.errorCode ? { errorCode: res.errorCode } : {}), reason: res.ok ? `已通过公开 GitHub API 执行动作「${action}」。` : (res.errorMessage ?? `平台动作「${action}」执行失败。`) };
   }
 
   const result: Record<string, unknown> =
