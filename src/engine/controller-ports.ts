@@ -46,9 +46,17 @@ import type {
   CompiledPersistedInboundRule,
   DeferredScopeBuffer,
 } from "./hook-filters.js";
-import { buildExternalInboundRecords, type ImCommandsPort } from "./im-commands.js";
+import type { ImCommandsPort } from "./im-commands.js";
+import {
+  buildExternalInboundRecords,
+  formatUnreadAmbientGroupContext,
+} from "./inbound-envelope.js";
 import type { ControllerLifecycleHost } from "./lifecycle.js";
-import type { ProactiveOpsPort } from "./proactive-ops.js";
+import {
+  isPlatformSystemNoiseMessage,
+  type ProactiveOpsPort,
+} from "./proactive-ops.js";
+import { enrichHistoryMessagesSpeakerLabels } from "./speaker-labels.js";
 import type {
   QuestionsPort,
   WorldAnswerQuestionArgs,
@@ -446,6 +454,35 @@ export function buildTurnDispatcherPort(src: ControllerPortsSource): TurnDispatc
             binding.sessionId,
             binding.scopeKey,
           ),
+        getAmbientContext: () => {
+          if (binding.chatKind !== "group" || binding.on !== "mention") return null;
+          if (frame.metadata?.isOfflineDigest === true) return null;
+          if (!src.deps.messagingHistory.getPolicy(binding.scopeKey).retain) return null;
+          const nowMs = src.now();
+          const queried = src.deps.messagingHistory.query(binding.scopeKey, { limit: 12, nowMs });
+          if (!queried.retained) return null;
+          const enriched = enrichHistoryMessagesSpeakerLabels(
+            src.deps.worldState,
+            binding.scopeKey,
+            binding.platform,
+            binding.botId,
+            queried.messages,
+            { normalizeStaleLabels: true },
+          );
+          const rawCoalesced = frame.metadata?.coalescedEventIds;
+          const excludeEventIds = Array.isArray(rawCoalesced)
+            ? new Set(rawCoalesced.filter((v): v is string => typeof v === "string"))
+            : undefined;
+          return formatUnreadAmbientGroupContext(enriched, frame.eventId, nowMs, {
+            ...(excludeEventIds ? { excludeEventIds } : {}),
+            ...(typeof frame.timestampMs === "number" ? { maxTimestampMs: frame.timestampMs } : {}),
+            isNoiseBody: isPlatformSystemNoiseMessage,
+            resolveTrustTier: (senderId) =>
+              src.isTrustedController(binding.platform, binding.botId, senderId)
+                ? "trusted_controller"
+                : "untrusted_member",
+          });
+        },
       }),
     rememberDispatchedEventSession: src.rememberDispatchedEventSession,
     listWorkerRuns: src.listWorkerRuns,

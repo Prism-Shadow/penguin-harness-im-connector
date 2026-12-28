@@ -313,7 +313,14 @@ export function enqueueCoalescedSessionTurn(
         `[排队期间合并收到的 ${entry.items.length} 条连续消息，请一并回应]`,
         ...entry.items.map((it) => `- ${it.senderLabel}: ${it.text}`),
       ].join("\n");
-      effectiveFrame = { ...entry.latestFrame, text: mergedText };
+      effectiveFrame = {
+        ...entry.latestFrame,
+        text: mergedText,
+        metadata: {
+          ...(entry.latestFrame.metadata ?? {}),
+          coalescedEventIds: entry.items.map((it) => it.eventId),
+        },
+      };
       const rebuilt = await port.buildExternalInboundRecords(entry.binding, effectiveFrame);
       if (rebuilt && rebuilt.length > 0) effectiveRecords = rebuilt;
     } else if (entry.mutated) {
