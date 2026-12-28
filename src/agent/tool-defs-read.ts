@@ -352,19 +352,60 @@ export function buildInspectCapabilitiesTool(
   };
 }
 
+const DEFAULT_HISTORY_TOOL_LIMIT = 8;
+const COMPACT_INBOUND_BODY_MAX_CHARS = 280;
+const COMPACT_OUTBOUND_BODY_MAX_CHARS = 96;
+const COMPACT_EVENT_ID_MAX_CHARS = 48;
+
+function formatHistoryMessageBody(body: string, direction: string, detail: boolean): string {
+  if (detail || !body) return body;
+  if (direction === "outbound" && body.length > COMPACT_OUTBOUND_BODY_MAX_CHARS + 24) {
+    return `${body.slice(0, COMPACT_OUTBOUND_BODY_MAX_CHARS).trimEnd()}… [self_reply, ${body.length} chars; pass detail=true for full text]`;
+  }
+  if (body.length > COMPACT_INBOUND_BODY_MAX_CHARS) {
+    return `${body.slice(0, COMPACT_INBOUND_BODY_MAX_CHARS).trimEnd()}… [truncated, ${body.length} chars; pass detail=true for full text]`;
+  }
+  return body;
+}
+
 function compactHistoryMessagesForTool(
   messages: WorldScopeMessagesResponse["messages"],
+  detail = false,
 ): Array<Record<string, unknown>> {
-  return messages.map((m) => ({
-    id: m.id,
-    eventId: m.eventId,
-    senderId: m.senderId,
-    ...(m.senderLabel ? { senderLabel: m.senderLabel } : {}),
-    direction: m.direction,
-    body: m.body,
-    ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
-    createdAtMs: m.createdAtMs,
-  }));
+  return messages.map((m) => {
+    const keepEventId = detail || (typeof m.eventId === "string" && m.eventId.length <= COMPACT_EVENT_ID_MAX_CHARS);
+    const keepSenderId = detail || !m.senderLabel;
+    return {
+      id: m.id,
+      ...(keepEventId ? { eventId: m.eventId } : {}),
+      ...(keepSenderId ? { senderId: m.senderId } : {}),
+      ...(m.senderLabel ? { senderLabel: m.senderLabel } : {}),
+      direction: m.direction,
+      body: formatHistoryMessageBody(m.body, m.direction, detail),
+      ...(m.attachments && m.attachments.length > 0 ? { attachments: m.attachments } : {}),
+      createdAtMs: m.createdAtMs,
+    };
+  });
+}
+
+function buildPaginationHints(
+  messages: WorldScopeMessagesResponse["messages"],
+  totalCount: number,
+  sinceSeq?: number,
+): Record<string, unknown> {
+  const earliestSeq = messages.length > 0 ? messages[0]!.id : undefined;
+  const hasMore =
+    sinceSeq === undefined &&
+    earliestSeq !== undefined &&
+    totalCount > messages.length &&
+    earliestSeq > 1;
+  return {
+    ...(earliestSeq !== undefined ? { earliestSeq } : {}),
+    hasMore,
+    ...(hasMore
+      ? { nextPageHint: `Older messages available; call world_read_history(beforeSeq=${earliestSeq}) to load earlier context.` }
+      : {}),
+  };
 }
 
 function formatControllerHistoryPayload(
@@ -372,13 +413,15 @@ function formatControllerHistoryPayload(
   chatLabel: string,
   targetPlatform: string,
   queried: WorldScopeMessagesResponse,
+  opts: { detail: boolean; sinceSeq?: number },
 ): Record<string, unknown> {
   const latestSeq =
     typeof queried.latestSeq === "number" && Number.isFinite(queried.latestSeq)
       ? queried.latestSeq
       : queried.messages.reduce((max, m) => Math.max(max, m.id), 0);
   const platform = queried.messages[0]?.platform ?? targetPlatform;
-  const compactMessages = compactHistoryMessagesForTool(queried.messages);
+  const compactMessages = compactHistoryMessagesForTool(queried.messages, opts.detail);
+  const pagination = buildPaginationHints(queried.messages, queried.count, opts.sinceSeq);
   if (queried.source === "remote") {
     return {
       ok: true,
@@ -393,6 +436,8 @@ function formatControllerHistoryPayload(
       count: queried.count,
       latestSeq,
       returned: compactMessages.length,
+      detail: opts.detail,
+      ...pagination,
       messages: compactMessages,
       ...(queried.notice ? { notice: queried.notice } : {}),
     };
@@ -437,6 +482,8 @@ function formatControllerHistoryPayload(
     count: queried.count,
     latestSeq,
     returned: compactMessages.length,
+    detail: opts.detail,
+    ...pagination,
     messages: compactMessages,
     ...(queried.notice ? { notice: queried.notice, note: queried.notice } : {}),
     ...remoteErrExtra,
@@ -452,7 +499,7 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
       name: "world_read_history",
       permission: "r",
       description:
-        "Active Pull (decoupled from Session Binding and unaffected by passive inbound filters): read authorized local or remote message history for any target scope (default limit 20, max 100) with monotonic sequence cursor pagination (`sinceSeq` / `beforeSeq`) and `latestSeq`. Never fabricate unavailable history when `retained: false`. If `remoteFetchFailed` is true, report `remoteErrorCode` / `remoteErrorMessage` verbatim instead of claiming remote history is unsupported.",
+        "Active Pull (decoupled from Session Binding and unaffected by passive inbound filters): read authorized local or remote message history for any target scope (progressive disclosure: default limit 8, compact bodies with long self-replies folded; pass `beforeSeq` to page older messages or `detail: true` for untruncated bodies and raw IDs). Never fabricate unavailable history when `retained: false`. If `remoteFetchFailed` is true, report `remoteErrorCode` / `remoteErrorMessage` verbatim instead of claiming remote history is unsupported.",
       parameters: {
         type: "object",
         properties: {
@@ -468,7 +515,7 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
             type: "integer",
             minimum: 1,
             maximum: 100,
-            description: "Maximum number of recent messages to return (default 20, max 100)",
+            description: "Maximum number of recent messages to return (default 8, max 100)",
           },
           sinceSeq: {
             type: "integer",
@@ -481,6 +528,11 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
             minimum: 1,
             description:
               "Optional exclusive upper-bound local message sequence ID (returns messages with id < beforeSeq)",
+          },
+          detail: {
+            type: "boolean",
+            description:
+              "When true, returns full untruncated message bodies, raw senderId, and long platform eventId tokens (default false for compact progressive disclosure)",
           },
         },
         additionalProperties: false,
@@ -498,7 +550,8 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
       const limit =
         typeof rawLimit === "number" && Number.isFinite(rawLimit)
           ? Math.max(1, Math.min(100, Math.floor(rawLimit)))
-          : 20;
+          : DEFAULT_HISTORY_TOOL_LIMIT;
+      const detail = args["detail"] === true;
       const rawSinceSeq = args["sinceSeq"];
       const sinceSeq =
         typeof rawSinceSeq === "number" && Number.isFinite(rawSinceSeq)
@@ -525,7 +578,10 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
           withSilentProgressNudge(
             controller,
             ctx.sessionId,
-            formatControllerHistoryPayload(target.scopeKey, target.chatLabel, target.platform, queried),
+            formatControllerHistoryPayload(target.scopeKey, target.chatLabel, target.platform, queried, {
+              detail,
+              sinceSeq,
+            }),
           ),
         );
       }
@@ -551,7 +607,8 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
           note: UNRETAINED_HISTORY_NOTICE,
         });
       }
-      const compactFallbackMessages = compactHistoryMessagesForTool(queried.messages);
+      const compactFallbackMessages = compactHistoryMessagesForTool(queried.messages, detail);
+      const pagination = buildPaginationHints(queried.messages, queried.count, sinceSeq);
       return yield* emitJsonResult(execCtx, {
         ok: true,
         source: "local_db",
@@ -564,6 +621,8 @@ export function buildReadHistoryTool(deps: WorldAgentToolsDeps, ctx: HostToolCon
         count: queried.count,
         latestSeq,
         returned: compactFallbackMessages.length,
+        detail,
+        ...pagination,
         messages: compactFallbackMessages,
       });
     },
