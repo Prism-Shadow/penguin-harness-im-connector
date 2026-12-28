@@ -11,30 +11,12 @@
  */
 import { randomUUID } from "node:crypto";
 import type { MessagingHistory, WorldState } from "../storage/index.js";
+import type { BindingCompatibilityInput, BuildScopeCapabilityMatrixInput } from "../capabilities/index.js";
+import { GITHUB_REPO_READ_ACTIONS, executePublicGitHubRepoReadAction, type WorldTransportSupervisor } from "../transports/index.js";
 import type {
-  BindingCompatibilityInput,
-  BuildScopeCapabilityMatrixInput,
-} from "../capabilities/index.js";
-import {
-  GITHUB_REPO_READ_ACTIONS,
-  executePublicGitHubRepoReadAction,
-  type WorldTransportSupervisor,
-} from "../transports/index.js";
-import type {
-  WorldActivityEntry,
-  WorldApprovalRecord,
-  WorldBindingRecord,
-  WorldChatKind,
-  WorldCompatibilityResult,
-  WorldDeliveryRecord,
-  WorldDeliveryState,
-  WorldHistoryMessage,
-  WorldOutboxReceipt,
-  WorldPlatform,
-  WorldPlatformManifest,
-  WorldScopeCapabilityItem,
-  WorldScopeMessagesResponse,
-  WorldSessionTriggerOrigin,
+  WorldActivityEntry, WorldApprovalRecord, WorldBindingRecord, WorldChatKind, WorldCompatibilityResult,
+  WorldDeliveryRecord, WorldDeliveryState, WorldHistoryMessage, WorldOutboxReceipt, WorldPlatform,
+  WorldPlatformManifest, WorldScopeCapabilityItem, WorldScopeMessagesResponse, WorldSessionTriggerOrigin,
 } from "../shared/vocabulary.js";
 import {
   asNonEmptyString,
