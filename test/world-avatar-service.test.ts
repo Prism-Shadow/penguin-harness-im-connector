@@ -13,6 +13,7 @@ import {
 import { resolveDiscordAvatar } from "../src/transports/discord/discord-avatar.js";
 import { resolveFeishuAvatar } from "../src/transports/feishu/feishu-enrichment.js";
 import { resolveQQAvatar } from "../src/transports/qq/qq-avatar.js";
+import { GitHubWorldTransport } from "../src/transports/github/github-transport.js";
 import { TelegramWorldTransport } from "../src/transports/telegram/telegram-transport.js";
 import { registerOverviewRoutes } from "../src/server/routes/overview-routes.js";
 import { createRouteFallbackState } from "../src/server/routes/shared.js";
@@ -237,5 +238,26 @@ describe("World reusable avatar resolver & cache", () => {
 
     const miss = await app.request("/avatar?platform=qq&botId=123&kind=chat&targetId=miss");
     assert.equal(miss.status, 404);
+  });
+
+  it("resolves GitHub numeric user/bot IDs via avatars.githubusercontent.com/u/:id", async () => {
+    await withMockFetch(
+      (url) => {
+        if (url === "https://avatars.githubusercontent.com/u/177809507?s=96") {
+          return new Response(SAMPLE_JPEG, { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      },
+      async () => {
+        const gh = new GitHubWorldTransport({
+          botId: "6296498",
+          credentials: { token: "ghp_test_token_12345" },
+          callbacks: { onInbound: () => {} },
+        });
+        const img = await gh.resolveAvatar({ kind: "user", targetId: "177809507" });
+        assert.equal(img?.mimeType, "image/jpeg");
+        assert.equal(img?.source, "github.user");
+      },
+    );
   });
 });

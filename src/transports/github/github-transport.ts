@@ -689,6 +689,13 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
   ): Promise<WorldAvatarPayload | null> {
     const cleaned = login.trim();
     if (!cleaned || cleaned.length > 100 || /[/?#\\]/.test(cleaned)) return null;
+    if (/^\d+$/.test(cleaned)) {
+      const byId = await fetchSafeAvatarImage(
+        `https://avatars.githubusercontent.com/u/${cleaned}?s=96`,
+        { source },
+      );
+      if (byId) return byId;
+    }
     if (/^[A-Za-z0-9-]+$/.test(cleaned)) {
       const fast = await fetchSafeAvatarImage(
         `https://avatars.githubusercontent.com/${encodeURIComponent(cleaned)}?s=96`,
