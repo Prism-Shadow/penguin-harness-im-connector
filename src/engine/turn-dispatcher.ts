@@ -19,13 +19,14 @@ import { evaluateInboundFilterChain, type DeferredScopeBuffer, type DeferredScop
 import { getPlatformInterimReplyBudget, platformSupportsLiveEdit, platformSupportsTurnReactions } from "../capabilities/index.js";
 import {
   asNonEmptyString, dispatchRunnerTask, isNoReplyText, PLATFORM_LABELS, prioritizeExactPassThroughBindings,
-  safeActivityPreview, toFallbackMarkdown, WATCHER_SAFETY_TTL_MS,
+  safeActivityPreview, toFallbackMarkdown,
   type ActiveSessionTurn, type NormalizedFrame, type WorldChannelEvent, type WorldIngestRequest, type WorldIngestResult,
 } from "./runtime-bridge.js";
 import { createTurnFeedbackGuard } from "./turn-ack.js";
 import {
-  createLiveEditPlaceholderController, deduplicateBindingsByScopeSession, extractToolProgressDetails,
-  fireTurnProgressReaction, recordObservedUsage, type DeferredScopeLatest, type TurnDispatcherPort,
+  createLiveEditPlaceholderController, createSlidingWatcherWatchdog, deduplicateBindingsByScopeSession,
+  extractToolProgressDetails, fireTurnProgressReaction, recordObservedUsage,
+  type DeferredScopeLatest, type TurnDispatcherPort,
 } from "./turn-progress.js";
 import { attachPersistentOutputHook, deliverInboundReply } from "./turn-output.js";
 import {
@@ -473,22 +474,12 @@ function subscribeTurnChannelEvents(args: {
   onProgressNarrative: (body: string) => void;
   onFlushOpeningReply: (body: string) => void;
   onEnqueueDelivery: (body: string) => void;
+  onActivity?: () => void;
   onIdle: () => void;
 }): () => void {
   const {
-    port,
-    binding,
-    deliveryRecord,
-    runSessionId,
-    activeTurn,
-    delivered,
-    supportsLiveEdit,
-    isSettled,
-    onProgressStep,
-    onProgressNarrative,
-    onFlushOpeningReply,
-    onEnqueueDelivery,
-    onIdle,
+    port, binding, deliveryRecord, runSessionId, activeTurn, delivered, supportsLiveEdit,
+    isSettled, onProgressStep, onProgressNarrative, onFlushOpeningReply, onEnqueueDelivery, onActivity, onIdle,
   } = args;
   let inCompaction = false;
   let sawRunning = false;
@@ -561,6 +552,7 @@ function subscribeTurnChannelEvents(args: {
     } catch {
       return;
     }
+    onActivity?.();
 
     if (evt.event === "server_event") {
       const ev = data as Record<string, unknown>;
@@ -757,7 +749,8 @@ export async function executeSerializedSessionTurn(
   let settled = false;
   let sendChain: Promise<void> = Promise.resolve();
   let unsubscribe: (() => void) | null = null;
-  let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+  let stopWatchdog = () => {};
+  let touchWatchdog = () => {};
   const deliveryState = { finalDelivered: false };
   let releaseTracking = () => {};
 
@@ -777,10 +770,7 @@ export async function executeSerializedSessionTurn(
   const cleanup = (finishMode: "completed" | "aborted" | "error" | "timeout" = "completed") => {
     releaseTracking();
     feedbackGuard.stop();
-    if (safetyTimer) {
-      clearTimeout(safetyTimer);
-      safetyTimer = null;
-    }
+    stopWatchdog();
     if (unsubscribe) {
       const unsub = unsubscribe;
       unsubscribe = null;
@@ -813,6 +803,7 @@ export async function executeSerializedSessionTurn(
     }
     activeTurn.lastUserVisibleSendAtMs = port.now();
     activeTurn.pendingHeartbeatSteer = false;
+    touchWatchdog();
     if (!isInterimOpening) activeTurn.repliedInTurn = true;
     const effectiveReplyId = activeTurn.replyToMessageId ?? frame.replyToMessageId ?? frame.eventId;
     const effectiveFrame: NormalizedFrame =
@@ -865,13 +856,22 @@ export async function executeSerializedSessionTurn(
     },
     onFlushOpeningReply: (opening) => enqueueDelivery(opening, true),
     onEnqueueDelivery: (body) => enqueueDelivery(body, false),
+    onActivity: () => touchWatchdog(),
     onIdle: () => {
       void sendChain.finally(() => cleanup(activeTurn.aborted ? "aborted" : "completed"));
     },
   });
 
   port.activeWatchers.add(cleanupWatcher);
-  safetyTimer = setTimeout(() => cleanup("timeout"), WATCHER_SAFETY_TTL_MS);
+  const watchdog = createSlidingWatcherWatchdog({
+    port,
+    runSessionId,
+    activeTurn,
+    isSettled: () => settled,
+    onTimeout: () => cleanup("timeout"),
+  });
+  stopWatchdog = watchdog.stop;
+  touchWatchdog = watchdog.touch;
   releaseTracking = registerActiveInboundTracking(port, binding, frame, activeTurn);
   feedbackGuard.start();
 
