@@ -180,13 +180,13 @@ Combine a lightweight `per_account` Router with isolated Worktree Workers for co
 
 ## 7. Authoring World Extensions (`world_extension`)
 
-Use `world_extension` to inspect capabilities, install bundled curated packs, or build, test, hot-reload, configure, and manage **zero-dependency ESM extensions** running inside World's persistent isolated ExtensionHost worker.
+Use `world_extension` to inspect capabilities, import external/personal repository bundles, or build, test, hot-reload, configure, and manage **zero-dependency ESM extensions** running inside World's persistent isolated ExtensionHost worker.
 
 ### Step 0 Cold-Start Rule (ALWAYS First!)
 
-1. **Always call `world_extension(action="capabilities")` FIRST** (1 step, `< 5ms`): inspect all 6 lifecycle hooks, flat `ctx` primitives, online platform real action matrix (including `nativeButtons`), reserved commands, currently installed extensions, and bundled curated packs (`group-digest`, `feed-catcher`, `room-sense`, `point-checkin`).
-2. **Prefer `install_pack` over reinventing the wheel**: if a curated pack fits (or fits after `set_config` / `set_scope_policy` tuning), run `world_extension(action="install_pack", packId=...)` (or CLI `penguin world ext install <packId> [--scope <key>] [--overwrite]`).
-3. **Only write custom code for tailored workflows**: create a Level 2 package via `save_package` (or small Level 1 file via `save`), verify multi-step state via `dry_run` (`steps` + `mockSessionText` + `mockAttachment` + `buttonId`), manage per-scope allow/deny lists via `set_scope_policy` without editing code, and inspect persistent SQLite logs + `stats` (`totalRuns`, `totalSessionRuns`, `errorRuns`, `avgDurationMs`) via `action="logs"`.
+1. **Always call `world_extension(action="capabilities")` FIRST** (1 step, `< 5ms`): inspect all 6 lifecycle hooks, flat `ctx` primitives, online platform real action matrix (including `nativeButtons`), reserved commands, and currently installed extensions.
+2. **Import external/personal repository extensions safely**: for a GitHub directory URL (`https://github.com/<owner>/<repo>/tree/<ref>/<path>`), `.wext.json`, or `.zip`, run `inspect_import` first (zero-execution static security scan) and then `import_bundle` (restricted soft-landing).
+3. **Author custom code on demand**: create a Level 2 package via `save_package` (or small Level 1 file via `save`), verify multi-step state via `dry_run` (`steps` + `mockSessionText` + `mockAttachment` + `buttonId`), manage per-scope allow/deny lists via `set_scope_policy` without editing code, and inspect persistent SQLite logs + `stats` (`totalRuns`, `totalSessionRuns`, `errorRuns`, `avgDurationMs`) via `action="logs"`.
 
 ### Natural-Language Extension Triggering (`world_extension` `action="run"`)
 
@@ -303,7 +303,7 @@ When summarizing group discussions, output: 1) Key topics (up to 3); 2) Explicit
    - `local_desktop`: `install_pack` / `import_bundle` / `save` / `save_package` / `write_file` / `scaffold` / `set_scope_policy` syntax-checks, hot-reloads, and auto-dry-runs immediately.
    - External IM (`trusted_controller`): may run `install_pack`, `set_config`, and `set_scope_policy` without code-write approval; custom code writes, `import_bundle`, & `delete` inspect/dry-run in isolation and create a local `extension_write` approval (`status: "approval_required"`) for owner confirmation in the Pending Center—unless the owner explicitly enabled global `trustedAutoApprove` on desktop (`Settings › Plugins › World` or the Pending Center), in which case trusted-controller actions execute immediately while preserving snapshots and approval history (`untrusted_member` remains strictly blocked).
    - `untrusted_member`: strictly limited to read-only actions (`capabilities`, `packs`, `logs`, `list`, `templates`, `read`, `list_files`, `read_file`, `get_config`, `data_files`, `commands`, `kv`, `dry_run`, `export_bundle`, `inspect_import`) plus `run` strictly for `anyone`-permission commands inside their own triggering `scopeKey` (zero privilege escalation, zero cross-scope execution).
-7. **Curated Packs, Templates & CLI Parity**:
-   - Curated packs (`action="packs"` / `install_pack`): `group-digest`, `feed-catcher`, `room-sense`, `point-checkin`.
-   - Built-in templates (`action="templates"`): `point-checkin`, `keyword-reply`, `member-welcome`, `scheduled-digest`.
-   - CLI: `penguin world ext capabilities|packs|install|logs|ls|templates|create|read|save|test|reload|revisions|rollback|toggle|mode|scope-policy|delete|commands|kv|files|config|data|export|import`.
+7. **Templates, Remote Import & CLI Parity**:
+   - External/personal repo import: `inspect_import(url="https://github.com/<owner>/<repo>/tree/<ref>/<path>")` -> `import_bundle(...)`.
+   - Built-in minimal templates (`action="templates"`): `point-checkin`, `keyword-reply`, `member-welcome`, `scheduled-digest`.
+   - CLI: `penguin world ext capabilities|logs|ls|templates|create|read|save|test|reload|revisions|rollback|toggle|mode|scope-policy|delete|commands|kv|files|config|data|export|import`.

@@ -50,80 +50,15 @@ const CAPABILITY_PLATFORMS_ORDER: readonly WorldPlatform[] = [
 ];
 
 export const EXTENSION_COLD_START_RECOMMENDATION =
-  '优先查看 curatedPacks，若内置包配合 set_config 与 scopePolicy 即可满足需求则直接 install_pack；定制需求再通过 save_package 创建分层包（静态模板统一使用 ctx.template 避免 node:fs），并用 steps + mockSessionText + mockAttachment 完成多步试跑。受限模式运行在 Node --permission 底层硬隔离 Worker 中，跨机分享优先使用隐私剥离的 export_bundle / inspect_import / import_bundle 闭环。用户用自然语言请求已安装扩展能力时，直接调用 world_extension(action="run", commandText="/...", deliver=true) 按真实身份代执行。';
+  '优先调用 capabilities 了解当前运行时钩子与平台动作；外部或个人仓库扩展请通过 inspect_import + import_bundle（支持 GitHub 目录链接、.wext.json 与 .zip）以受限模式安全导入；定制需求通过 save_package 创建零依赖分层包（静态模板统一使用 ctx.template 避免 node:fs），并用 steps + mockSessionText + mockAttachment 完成多步试跑。受限模式运行在 Node --permission 底层硬隔离 Worker 中，跨机分享使用隐私剥离的 export_bundle。用户用自然语言请求已安装扩展能力时，直接调用 world_extension(action="run", commandText="/...", deliver=true) 按真实身份代执行。';
 
-/** First-party bundled curated packs shipped under `examples/extensions/`. */
-export const CURATED_EXTENSION_PACKS: readonly CuratedExtensionPackDef[] = [
-  {
-    id: "group-digest",
-    name: "group-digest",
-    title: "群聊梳理与分析",
-    description:
-      "群聊梳理与分析 — 0 Token 统计 + 隔离提炼 + JSON/MD/HTML 解耦视图 + 交互按钮",
-    packageKind: "directory",
-    category: "productivity",
-    tags: ["digest", "summary", "html", "buttons", "schedule"],
-    commands: ["/群梳理", "/digest", "/summary"],
-    hooks: ["onCommand", "onEvent", "onSchedule"],
-    highlights: [
-      "0 Token 纯 JS 统计与最少消息阈值门控",
-      "隔离 Agent 提炼核心议题、结论与待办事项",
-      "JSON/MD 数据与多主题 HTML 视图解耦沉淀",
-      "支持原生交互按钮切换视图与每日定时梳理",
-    ],
-  },
-  {
-    id: "feed-catcher",
-    name: "feed-catcher",
-    title: "多源链接与资讯捕手",
-    description:
-      "多源链接与资讯捕手 — 免 @ 识别 URL + RSS 订阅 + 跨群 0 Token 去重缓存 + 知识库沉淀",
-    packageKind: "directory",
-    category: "curation",
-    tags: ["rss", "url", "digest", "cache", "knowledge"],
-    commands: ["/订阅", "/feed", "/rss"],
-    hooks: ["onEvent", "onCommand", "onSchedule"],
-    highlights: [
-      "免 @ 自动捕获群内链接并生成省流摘要卡片",
-      "支持 RSS/Atom 订阅源增删查与定时拉取",
-      "跨群 0 Token URL 去重缓存避免重复消耗",
-      "自动沉淀结构化群知识库数据文件",
-    ],
-  },
-  {
-    id: "room-sense",
-    name: "room-sense",
-    title: "AI 读空气",
-    description:
-      "AI 读空气氛围感知 — 静默时段与冷却 0 Token 门控 + NO_REPLY/贴表情/简短干货三路响应",
-    packageKind: "directory",
-    category: "engagement",
-    tags: ["ambient", "reaction", "quiet-hours", "cooldown"],
-    commands: ["/读空气", "/sense"],
-    hooks: ["onEvent", "onCommand"],
-    highlights: [
-      "夜间免打扰时段与同群冷却 0 Token 确定性门控",
-      "支持 /读空气 status | mute | resume 即时控制",
-      "隔离 Agent 三路响应：NO_REPLY / 贴表情 / 简短干货",
-    ],
-  },
-  {
-    id: "point-checkin",
-    name: "point-checkin",
-    title: "每日群签到与积分榜",
-    description: "每日群签到与积分榜 — /签到 /积分 /排行 + 隔离 KV 0 Token 秒回",
-    packageKind: "single_file",
-    category: "engagement",
-    tags: ["checkin", "points", "leaderboard", "zero-token"],
-    commands: ["/签到", "/积分", "/排行"],
-    hooks: ["onCommand"],
-    highlights: [
-      "单文件 0 Token 秒回 /签到、/积分、/排行 指令",
-      "同一自然日防重复签到并累计连续签到天数",
-      "按群空间隔离存储于 SQLite KV 持久化积分榜",
-    ],
-  },
-];
+/**
+ * First-party bundled packs shipped inside the core plugin package.
+ * Intentionally empty so `@penguinharness/world` stays a pure extension runtime core;
+ * install extensions on demand from external/personal repositories via `import_bundle`
+ * or author custom packages via `save_package`.
+ */
+export const CURATED_EXTENSION_PACKS: readonly CuratedExtensionPackDef[] = [];
 
 const RUNTIME_HOOKS_CATALOG: WorldExtensionCapabilitiesReport["hooks"] = [
   {
@@ -363,7 +298,9 @@ export async function installCuratedPack(
     throw new WorldControllerError(
       404,
       "curated_pack_not_found",
-      `未找到内置精选包「${needle}」（可选：${known}）。`,
+      known
+        ? `未找到内置精选包「${needle}」（可选：${known}）。`
+        : `当前 World 扩展运行时底座未预置内置扩展包（未找到「${needle}」）；请通过 import_bundle 从外部/个人 GitHub 仓库导入，或使用 save_package 创建自定义扩展。`,
     );
   }
 

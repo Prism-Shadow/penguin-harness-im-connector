@@ -24,7 +24,6 @@ import {
   decodeZipEntries,
   exportExtensionBundle,
   inspectExtensionBundle,
-  installCuratedPack,
   WorldLiveController,
 } from "../src/engine/index.js";
 import {
@@ -41,8 +40,39 @@ import type {
   WorldSessionTriggerOrigin,
 } from "../src/shared/vocabulary.js";
 
-const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
-const GROUP_DIGEST_ENTRY = path.resolve(THIS_DIR, "..", "examples", "extensions", "group-digest", "index.mjs");
+async function seedZeroFsTemplatePackage(
+  extMgr: ReturnType<WorldLiveController["getExtensionManager"]>,
+  name = "group-digest",
+) {
+  await extMgr.saveDirectoryPackage({
+    name,
+    manifest: {
+      name,
+      title: "群聊梳理与分析",
+      version: "1.0.0",
+      description: "零 node:fs 模板包测试夹具",
+      hooks: ["onCommand"],
+      commands: [{ name: "群梳理", aliases: ["digest"], description: "梳理群聊", permission: "anyone" }],
+    },
+    entrySource: `export default {
+  async onCommand(cmd, ctx) {
+    const theme = String((cmd.args && cmd.args[1]) || "clean");
+    const raw = await ctx.files.read("digests/latest.json");
+    const saved = raw ? JSON.parse(raw) : { dateStr: "2026-12-22", analysis: { oneLineSummary: "OK" } };
+    const tpl = (await ctx.template("digest.html")) || '<html data-theme="{{THEME}}"><body>{{SUMMARY}}</body></html>';
+    const html = tpl.replace(/\\{\\{THEME\\}\\}/g, theme).replace(/\\{\\{SUMMARY\\}\\}/g, saved.analysis?.oneLineSummary || "");
+    const rel = "digests/" + (saved.dateStr || "2026-12-22") + ".html";
+    await ctx.files.write(rel, html);
+    return ctx.reply("暗色终端 (" + theme + ") · " + rel);
+  }
+};`,
+    files: {
+      "templates/digest.html":
+        '<!doctype html><html data-theme="{{THEME}}"><head><style>:root[data-theme="dark"]{--bg: #0b1120;}</style></head><body>{{SUMMARY}}</body></html>',
+    },
+    scopeKey: "*",
+  });
+}
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -252,20 +282,13 @@ describe("C25 Capabilities & group-digest Zero-fs Upgrade", () => {
     expect(report.coldStartRecommendation).toContain("import_bundle");
   });
 
-  it("exports group-digest with 0 blocks, 0 warnings (usesFs=false) and renders /群梳理 视图 via ctx.template", async () => {
+  it("exports zero-fs directory package with 0 blocks, 0 warnings (usesFs=false) and renders via ctx.template", async () => {
     const srcFx = await createR34Fixture("gd-src");
     const dstFx = await createR34Fixture("gd-dst");
 
-    // Verify source file itself imports zero node:fs
-    const entrySource = fs.readFileSync(GROUP_DIGEST_ENTRY, "utf8");
-    expect(entrySource).not.toContain("node:fs");
-    expect(entrySource).not.toContain("loadDigestTemplate");
-    expect(entrySource).toContain('ctx.template("digest.html")');
-
-    // Install curated group-digest pack, export, and inspect on clean target
-    await installCuratedPack(srcFx.extMgr, "group-digest");
+    await seedZeroFsTemplatePackage(srcFx.extMgr, "group-digest");
     const exported = exportExtensionBundle(srcFx.extMgr, "group-digest");
-    expect(exported.files["templates/digest.html"]).toContain("data-theme=\"{{THEME}}\"");
+    expect(exported.files["templates/digest.html"]).toContain('data-theme="{{THEME}}"');
 
     const inspection = inspectExtensionBundle(dstFx.extMgr, exported);
     expect(inspection.ok).toBe(true);
@@ -499,7 +522,7 @@ describe("C25 L6 HTTP REST Bundle Routes", () => {
   it("handles GET export (json/zip), POST import/inspect, and POST import/confirm with zero route collision", async () => {
     const srcFx = await createR34Fixture("l6-src");
     const dstFx = await createR34Fixture("l6-dst");
-    await installCuratedPack(srcFx.extMgr, "group-digest");
+    await seedZeroFsTemplatePackage(srcFx.extMgr, "group-digest");
 
     // GET /extensions/:name/export (default json)
     const jsonRes = await srcFx.app.request("/api/world/extensions/group-digest/export");
@@ -580,7 +603,7 @@ describe("C25 L7 CLI (`penguin world ext export` & `ext import`)", () => {
   it("exports .wext.json / .zip, runs --inspect-only without installing, blocks malicious bundles, and performs live import", async () => {
     const srcFx = await createR34Fixture("l7-src");
     const dstFx = await createR34Fixture("l7-dst");
-    await installCuratedPack(srcFx.extMgr, "group-digest");
+    await seedZeroFsTemplatePackage(srcFx.extMgr, "group-digest");
 
     const outJsonPath = path.join(srcFx.dataRoot, "out", "group-digest.wext.json");
     const outZipPath = path.join(srcFx.dataRoot, "out", "group-digest.zip");

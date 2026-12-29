@@ -355,6 +355,7 @@ export function ExtensionCreateDrawer({
         <ExtensionImportSection
           scopes={scopes}
           disabled={controlsDisabled}
+          defaultOpen={true}
           onImported={onCreated}
           onRefresh={onRefresh}
         />

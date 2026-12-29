@@ -20,7 +20,6 @@ import { errorBody, isHttpError, type AppEnv } from "@prismshadow/penguin-server
 import { MessagingHistoryRepo, WorldStateRepo, openWorldDb } from "../src/storage/index.js";
 import {
   buildExtensionCapabilitiesReport,
-  installCuratedPack,
   WorldLiveController,
 } from "../src/engine/index.js";
 import {
@@ -40,8 +39,9 @@ import type {
   WorldSessionTriggerOrigin,
 } from "../src/shared/vocabulary.js";
 
-const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
-const GROUP_DIGEST_ENTRY = path.resolve(THIS_DIR, "..", "examples", "extensions", "group-digest", "index.mjs");
+async function seedCheckinExt(extMgr: ReturnType<WorldLiveController["getExtensionManager"]>) {
+  await extMgr.scaffoldExtension({ templateId: "point-checkin", name: "point-checkin", scopeKey: "*" });
+}
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -180,10 +180,10 @@ async function createR33Fixture() {
   };
 }
 
-describe("C20 (R33) — Capabilities, L5/L6/L7 Contracts & group-digest Upgrade", () => {
+describe("C20 (R33) — Capabilities & L5/L6/L7 Extension Runtime Contracts", () => {
   it("reports downloadAttachment, updateOrigin, json, and scopePolicy in buildExtensionCapabilitiesReport", async () => {
     const { extMgr } = await createR33Fixture();
-    await installCuratedPack(extMgr, "point-checkin");
+    await seedCheckinExt(extMgr);
     extMgr.setExtensionScopePolicy("point-checkin", {
       mode: "only",
       scopes: ["telegram/tg1/group/-1001"],
@@ -201,7 +201,7 @@ describe("C20 (R33) — Capabilities, L5/L6/L7 Contracts & group-digest Upgrade"
     expect(sessionPrim?.signature).toContain("json?");
     expect(sessionPrim?.description).toContain("json: true");
     expect(sessionPrim?.description).toContain("/stop");
-    expect(report.coldStartRecommendation).toContain("scopePolicy");
+    expect(report.coldStartRecommendation).toContain("import_bundle");
 
     const installed = report.installedExtensions.find((e) => e.name === "point-checkin");
     expect(installed?.scopePolicy).toEqual({
@@ -212,7 +212,7 @@ describe("C20 (R33) — Capabilities, L5/L6/L7 Contracts & group-digest Upgrade"
 
   it("supports L5 set_scope_policy (with 3-tier guard), logs + stats, and dry_run mockAttachment forwarding", async () => {
     const { env, extMgr, worldState, setTrigger } = await createR33Fixture();
-    await installCuratedPack(extMgr, "point-checkin");
+    await seedCheckinExt(extMgr);
 
     // local_desktop sets whitelist policy
     const setOnly = await runTool(env, "world_extension", {
@@ -365,7 +365,7 @@ describe("C20 (R33) — Capabilities, L5/L6/L7 Contracts & group-digest Upgrade"
 
   it("supports L6 PATCH scopePolicy, GET logs with stats, POST dry-run mockAttachment, and L7 CLI parity", async () => {
     const { app, extMgr, worldState, fetchImpl } = await createR33Fixture();
-    await installCuratedPack(extMgr, "point-checkin");
+    await seedCheckinExt(extMgr);
 
     // L6: PATCH /extensions/:name with scopePolicy
     const patchOnly = await app.request("/api/world/extensions/point-checkin", {
@@ -516,126 +516,5 @@ describe("C20 (R33) — Capabilities, L5/L6/L7 Contracts & group-digest Upgrade"
     };
     expect(parsedLogsJson.ok).toBe(true);
     expect(parsedLogsJson.stats.totalSessionRuns).toBe(3);
-  });
-
-  it("upgrades group-digest to pass json: true (preferring ai.data with text fallback) and return updateOrigin: true on button click", async () => {
-    const mod = (await import(pathToFileURL(GROUP_DIGEST_ENTRY).href)) as {
-      default: {
-        onCommand: (cmd: unknown, ctx: unknown) => Promise<unknown>;
-        onEvent: (event: unknown, ctx: unknown) => Promise<unknown>;
-      };
-    };
-    const ext = mod.default;
-
-    const storedFiles = new Map<string, string>();
-    const sessionCalls: Array<Record<string, unknown>> = [];
-    const replyCalls: Array<{ text: string; opts: Record<string, unknown> }> = [];
-
-    let mockSessionResponse: Record<string, unknown> = {
-      ok: true,
-      text: "raw fallback text that should be ignored when data is present",
-      data: {
-        oneLineSummary: "结构化 JSON 数据优先命中测试通过。",
-        topics: [{ title: "R33 升级", summary: "支持 json:true 与 updateOrigin。", participants: ["Alice"] }],
-        decisions: ["优先使用 ai.data"],
-        actionItems: ["验证按钮原地刷新"],
-        highlights: ["兼容旧版纯文本回退"],
-      },
-    };
-
-    const makeCtx = () => ({
-      scopeKey: "feishu/fs1/group/oc_r33",
-      config: { get: async () => ({ defaultHours: 24, minMessages: 2, theme: "clean" }) },
-      history: async () => ({
-        messages: [
-          { senderId: "u1", senderLabel: "Alice", direction: "inbound", body: "推进 R33 协议升级", createdAtMs: Date.now() - 120_000 },
-          { senderId: "u2", senderLabel: "Bob", direction: "inbound", body: "确认按钮卡片原地刷新", createdAtMs: Date.now() - 60_000 },
-        ],
-      }),
-      session: {
-        run: async (opts: Record<string, unknown>) => {
-          sessionCalls.push(opts);
-          return mockSessionResponse;
-        },
-      },
-      files: {
-        read: async (rel: string) => storedFiles.get(rel) ?? null,
-        write: async (rel: string, data: string) => {
-          storedFiles.set(rel, data);
-          return { relPath: rel };
-        },
-        url: (rel: string) => `/api/world/extensions/group-digest/files/${rel}`,
-      },
-      reply: (text: string, opts: Record<string, unknown> = {}) => {
-        replyCalls.push({ text, opts });
-        return { action: "reply", text, ...opts };
-      },
-    });
-
-    // 1. /群梳理 passes json: true and prefers ai.data
-    const cmdRes = (await ext.onCommand(
-      {
-        name: "群梳理",
-        args: [],
-        scopeKey: "feishu/fs1/group/oc_r33",
-        platform: "feishu",
-        event: { chatLabel: "R33 研发群", timestamp: "2026-12-22T10:00:00.000Z" },
-      },
-      makeCtx(),
-    )) as { action: string; text: string; buttons?: Array<{ id: string; label: string }> };
-
-    expect(sessionCalls).toHaveLength(1);
-    expect(sessionCalls[0]!.json).toBe(true);
-    expect(sessionCalls[0]!.isolate).toBe(true);
-    expect(cmdRes.text).toContain("结构化 JSON 数据优先命中测试通过。");
-    expect(cmdRes.buttons).toEqual([{ id: "render_html", label: "🌐 生成网页看板" }]);
-    expect(storedFiles.has("digests/latest.json")).toBe(true);
-
-    // 2. Fallback to ai.text when ai.data is undefined (e.g. dry-run mockSessionText)
-    mockSessionResponse = {
-      ok: true,
-      text: JSON.stringify({
-        oneLineSummary: "文本回退解析同样正常。",
-        topics: [{ title: "回退解析", summary: "当 ai.data 不存在时解析 ai.text。", participants: ["Bob"] }],
-        decisions: [],
-        actionItems: [],
-        highlights: [],
-      }),
-    };
-    const fallbackRes = (await ext.onCommand(
-      {
-        name: "群梳理",
-        args: [],
-        scopeKey: "feishu/fs1/group/oc_r33",
-        platform: "feishu",
-        event: { chatLabel: "R33 研发群", timestamp: "2026-12-22T10:00:00.000Z" },
-      },
-      makeCtx(),
-    )) as { text: string };
-    expect(fallbackRes.text).toContain("文本回退解析同样正常。");
-
-    // 3. Button click render_html returns updateOrigin: true + files + refresh button
-    const btnRes = (await ext.onEvent(
-      {
-        kind: "interaction",
-        subType: "button",
-        rawMeta: { buttonId: "render_html" },
-      },
-      makeCtx(),
-    )) as {
-      action: string;
-      text: string;
-      updateOrigin?: boolean;
-      files?: Array<{ dataFile?: string; mimeType?: string }>;
-      buttons?: Array<{ id: string; label: string }>;
-    };
-
-    expect(btnRes.action).toBe("reply");
-    expect(btnRes.updateOrigin).toBe(true);
-    expect(btnRes.text).toContain("✅ 网页看板已生成");
-    expect(btnRes.text).toContain("已零 Token 重新渲染 HTML 视图");
-    expect(btnRes.files).toHaveLength(1);
-    expect(btnRes.files![0]!.mimeType).toBe("text/html");
-    expect(btnRes.buttons).toEqual([{ id: "render_html", label: "🔄 刷新网页看板" }]);
   });
 });

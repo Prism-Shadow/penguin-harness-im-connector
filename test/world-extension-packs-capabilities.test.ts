@@ -205,70 +205,14 @@ async function createLiveFixture() {
   };
 }
 
-describe("C15 — Bundled Curated Packs & 1-Step Capabilities Introspection", () => {
-  it("resolves curated packs dir, lists all 4 packs, installs directory & single-file packs idempotently, and supports overwrite", async () => {
+describe("C15 — Clean Core Extension Runtime & 1-Step Capabilities Introspection", () => {
+  it("ships zero bundled curated packs in the core runtime and returns 404 curated_pack_not_found on install", async () => {
     const { extMgr } = await createLiveFixture();
 
-    const packsDir = resolveCuratedPacksDir();
-    expect(packsDir).toBeTruthy();
-    expect(fs.existsSync(path.join(packsDir!, "group-digest", "manifest.json"))).toBe(true);
-    expect(fs.existsSync(path.join(packsDir!, "point-checkin.mjs"))).toBe(true);
-
     const initialPacks = listCuratedPacks(extMgr);
-    expect(initialPacks.map((p) => p.id)).toEqual([
-      "group-digest",
-      "feed-catcher",
-      "room-sense",
-      "point-checkin",
-    ]);
-    expect(initialPacks.every((p) => p.installed === false)).toBe(true);
+    expect(initialPacks).toEqual([]);
 
-    // Install Level 2 directory pack: group-digest
-    const digestRes = await installCuratedPack(extMgr, "group-digest", { scopeKey: "*" });
-    expect(digestRes.ok).toBe(true);
-    expect(digestRes.alreadyInstalled).toBe(false);
-    expect(digestRes.extension.name).toBe("group-digest");
-    expect(digestRes.extension.packageKind).toBe("directory");
-    expect(digestRes.pack.installed).toBe(true);
-    expect(digestRes.pack.enabled).toBe(true);
-
-    const pkgFiles = extMgr.listPackageFiles("group-digest").map((f) => f.relPath);
-    expect(pkgFiles).toContain("manifest.json");
-    expect(pkgFiles).toContain("index.mjs");
-    expect(pkgFiles).toContain("SKILL.md");
-    expect(pkgFiles).toContain("lib/stats.mjs");
-    expect(pkgFiles).toContain("templates/digest.html");
-
-    // Idempotent second install returns alreadyInstalled: true without bumping revision
-    const revBefore = digestRes.extension.activeRevision;
-    const secondRes = await installCuratedPack(extMgr, "group-digest");
-    expect(secondRes.alreadyInstalled).toBe(true);
-    expect(secondRes.extension.activeRevision).toBe(revBefore);
-
-    // Mutate a package file, then overwrite: true restores bundled files and updates scopeKey
-    await extMgr.writePackageFile("group-digest", "SKILL.md", "# modified locally\n");
-    expect(extMgr.readPackageFile("group-digest", "SKILL.md").content).toBe("# modified locally\n");
-    const overwriteRes = await installCuratedPack(extMgr, "group-digest", {
-      scopeKey: "feishu/bot1/group/oc_1",
-      overwrite: true,
-    });
-    expect(overwriteRes.alreadyInstalled).toBe(false);
-    expect(overwriteRes.extension.scopeKey).toBe("feishu/bot1/group/oc_1");
-    expect(extMgr.readPackageFile("group-digest", "SKILL.md").content).not.toBe("# modified locally\n");
-
-    // Install Level 1 single-file pack: point-checkin
-    const checkinRes = await installCuratedPack(extMgr, "point-checkin");
-    expect(checkinRes.ok).toBe(true);
-    expect(checkinRes.alreadyInstalled).toBe(false);
-    expect(checkinRes.extension.packageKind).toBe("single_file");
-
-    const updatedPacks = listCuratedPacks(extMgr);
-    expect(updatedPacks.find((p) => p.id === "group-digest")?.installed).toBe(true);
-    expect(updatedPacks.find((p) => p.id === "point-checkin")?.installed).toBe(true);
-    expect(updatedPacks.find((p) => p.id === "feed-catcher")?.installed).toBe(false);
-
-    // Unknown packId throws 404 WorldControllerError
-    await expect(installCuratedPack(extMgr, "does-not-exist")).rejects.toMatchObject({
+    await expect(installCuratedPack(extMgr, "group-digest")).rejects.toMatchObject({
       statusCode: 404,
       code: "curated_pack_not_found",
     } satisfies Partial<WorldControllerError>);
@@ -276,7 +220,7 @@ describe("C15 — Bundled Curated Packs & 1-Step Capabilities Introspection", ()
 
   it("builds 1-step capabilities report accurately across hooks, ctx primitives, platforms, and installed extensions", async () => {
     const { extMgr } = await createLiveFixture();
-    await installCuratedPack(extMgr, "point-checkin");
+    await extMgr.scaffoldExtension({ templateId: "point-checkin", name: "point-checkin", scopeKey: "*" });
 
     const t0 = Date.now();
     const report = buildExtensionCapabilitiesReport({
@@ -375,14 +319,13 @@ describe("C15 — Bundled Curated Packs & 1-Step Capabilities Introspection", ()
     expect(platformSupportsCommandMenuSync("wechat")).toBe(false);
     expect(platformSupportsCommandMenuSync("github")).toBe(false);
 
-    expect(report.curatedPacks).toHaveLength(4);
-    expect(report.curatedPacks.find((p) => p.id === "point-checkin")?.installed).toBe(true);
+    expect(report.curatedPacks).toHaveLength(0);
     expect(report.installedExtensions).toHaveLength(1);
     expect(report.installedExtensions[0]!.name).toBe("point-checkin");
     expect(report.installedExtensions[0]!.priority).toBe(100);
     expect(report.installedExtensions[0]!.observe).toBe(false);
-    expect(report.coldStartRecommendation).toContain("curatedPacks");
-    expect(report.coldStartRecommendation).toContain("install_pack");
+    expect(report.coldStartRecommendation).toContain("import_bundle");
+    expect(report.coldStartRecommendation).toContain("save_package");
   });
 
   it("matches extensions topic in world_guide recipes and L5 world_guide tool", async () => {
@@ -410,13 +353,14 @@ describe("C15 — Bundled Curated Packs & 1-Step Capabilities Introspection", ()
     expect(capRes.parsed.ok).toBe(true);
     const cap = capRes.parsed.capabilities as WorldExtensionCapabilitiesReport;
     expect(cap.runtimeVersion).toBe("world-ext-v2");
-    expect(cap.curatedPacks).toHaveLength(4);
+    expect(cap.curatedPacks).toHaveLength(0);
 
     const packsRes = await runTool(env, "world_extension", { action: "packs" });
     expect(packsRes.parsed.ok).toBe(true);
-    expect(packsRes.parsed.count).toBe(4);
+    expect(packsRes.parsed.count).toBe(0);
 
-    // 2. install_pack on trusted_controller succeeds (first-party curated pack)
+    // 2. Scaffold template extension on local_desktop for multi-step stateful dry_run
+    await extMgr.scaffoldExtension({ templateId: "point-checkin", name: "point-checkin", scopeKey: "*" });
     setTrigger({
       tier: "trusted_controller",
       platform: "telegram",
@@ -425,12 +369,6 @@ describe("C15 — Bundled Curated Packs & 1-Step Capabilities Introspection", ()
       senderId: "owner1",
       startedAtMs: Date.now(),
     });
-    const installRes = await runTool(env, "world_extension", {
-      action: "install_pack",
-      packId: "point-checkin",
-    });
-    expect(installRes.parsed.ok).toBe(true);
-    expect(installRes.parsed.alreadyInstalled).toBe(false);
 
     // 3. Multi-step stateful dry_run on point-checkin via L5 tool
     const dryRes = await runTool(env, "world_extension", {
@@ -442,16 +380,14 @@ describe("C15 — Bundled Curated Packs & 1-Step Capabilities Introspection", ()
       steps: [
         { text: "/签到" },
         { text: "/签到" },
-        { text: "/排行" },
       ],
     });
     expect(dryRes.parsed.ok).toBe(true);
     const dryRun = dryRes.parsed.dryRun as WorldExtensionDryRunResult;
     expect(dryRun.sideEffects).toBe(false);
-    expect(dryRun.steps).toHaveLength(3);
+    expect(dryRun.steps).toHaveLength(2);
     expect(dryRun.steps![0]!.repliedText).toContain("签到成功");
     expect(dryRun.steps![1]!.repliedText).toContain("今天已经签到过啦");
-    expect(dryRun.steps![2]!.repliedText).toContain("Alice");
 
     // 4. Trigger real event to generate runtime logs, then inspect via action="logs"
     const liveEvent: WorldEvent = {
@@ -537,7 +473,8 @@ describe("C15 — Bundled Curated Packs & 1-Step Capabilities Introspection", ()
   });
 
   it("exposes L6 REST endpoints without :name route shadowing and L7 CLI parity", async () => {
-    const { app, fetchImpl } = await createLiveFixture();
+    const { app, extMgr, fetchImpl } = await createLiveFixture();
+    await extMgr.scaffoldExtension({ templateId: "point-checkin", name: "point-checkin", scopeKey: "*" });
 
     // L6: GET /extensions/capabilities
     const capResp = await app.request("/api/world/extensions/capabilities");
@@ -548,32 +485,16 @@ describe("C15 — Bundled Curated Packs & 1-Step Capabilities Introspection", ()
     };
     expect(capBody.ok).toBe(true);
     expect(capBody.capabilities.runtimeVersion).toBe("world-ext-v2");
-    expect(capBody.capabilities.curatedPacks).toHaveLength(4);
+    expect(capBody.capabilities.curatedPacks).toHaveLength(0);
 
     // L6: GET /extensions/packs
     const packsResp = await app.request("/api/world/extensions/packs");
     expect(packsResp.status).toBe(200);
     const packsBody = (await packsResp.json()) as { ok: boolean; packs: WorldExtensionPackInfo[] };
     expect(packsBody.ok).toBe(true);
-    expect(packsBody.packs).toHaveLength(4);
+    expect(packsBody.packs).toHaveLength(0);
 
-    // L6: POST /extensions/packs/:packId/install (fresh + idempotent + 404)
-    const inst1 = await app.request("/api/world/extensions/packs/point-checkin/install", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ scopeKey: "*" }),
-    });
-    expect(inst1.status).toBe(200);
-    const inst1Body = (await inst1.json()) as { ok: boolean; alreadyInstalled: boolean };
-    expect(inst1Body.ok).toBe(true);
-    expect(inst1Body.alreadyInstalled).toBe(false);
-
-    const inst2 = await app.request("/api/world/extensions/packs/point-checkin/install", {
-      method: "POST",
-    });
-    expect(inst2.status).toBe(200);
-    expect(((await inst2.json()) as { alreadyInstalled: boolean }).alreadyInstalled).toBe(true);
-
+    // L6: POST /extensions/packs/:packId/install returns 404 when core has no bundled packs
     const inst404 = await app.request("/api/world/extensions/packs/nope/install", { method: "POST" });
     expect(inst404.status).toBe(404);
 
@@ -584,7 +505,7 @@ describe("C15 — Bundled Curated Packs & 1-Step Capabilities Introspection", ()
       body: JSON.stringify({
         senderId: "u_http",
         senderLabel: "HttpUser",
-        steps: [{ text: "/签到" }, { text: "/积分" }],
+        steps: [{ text: "/签到" }, { text: "/签到" }],
       }),
     });
     expect(dryResp.status).toBe(200);
@@ -605,7 +526,7 @@ describe("C15 — Bundled Curated Packs & 1-Step Capabilities Introspection", ()
     expect(logsBody.name).toBe("point-checkin");
     expect(Array.isArray(logsBody.logs)).toBe(true);
 
-    // L7 CLI parity: capabilities, packs, install, logs
+    // L7 CLI parity: capabilities, packs, logs
     const runCli = async (args: string[]) => {
       const out: string[] = [];
       const err: string[] = [];
@@ -628,15 +549,7 @@ describe("C15 — Bundled Curated Packs & 1-Step Capabilities Introspection", ()
 
     const cliPacks = await runCli(["ext", "packs", "--json"]);
     expect(cliPacks.code).toBe(0);
-    expect(JSON.parse(cliPacks.out).count).toBe(4);
-
-    const cliInstall = await runCli(["ext", "install", "room-sense", "--scope", "*", "--json"]);
-    expect(cliInstall.code).toBe(0);
-    expect(JSON.parse(cliInstall.out).alreadyInstalled).toBe(false);
-
-    const cliInstallAgain = await runCli(["ext", "install", "room-sense"]);
-    expect(cliInstallAgain.code).toBe(0);
-    expect(cliInstallAgain.out).toContain("已安装");
+    expect(JSON.parse(cliPacks.out).count).toBe(0);
 
     const cliLogs = await runCli(["ext", "logs", "point-checkin", "--limit", "5", "--json"]);
     expect(cliLogs.code).toBe(0);
