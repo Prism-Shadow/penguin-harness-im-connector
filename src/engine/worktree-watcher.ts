@@ -10,13 +10,20 @@ import {
   buildGitHubScopeKey,
   type WorldActivityEntry,
   type WorldBindingRecord,
+  type WorldPlatform,
   type WorldWorkerRunRecord,
   type WorldWorkerRunStatus,
 } from "../shared/vocabulary.js";
 import {
+  formatSingleWorkerNotification,
+  type QueuedWorkerNotification,
+} from "./notification-coalescer.js";
+import type { WatchWorkerPrCiInput } from "./pr-ci-watcher.js";
+import {
   asNonEmptyString,
   dispatchRunnerTask,
   isNoReplyText,
+  isWorldPlatform,
   sanitizeSlug,
   toFallbackMarkdown,
   WATCHER_SAFETY_TTL_MS,
@@ -49,8 +56,11 @@ export interface WorktreeWorkersHost {
   maxConcurrentWorkers: number;
   getMaxConcurrentWorkers?: () => number;
   sync: () => void;
+  now?: () => number;
   recordActivity: (input: ActivityRecordInput) => WorldActivityEntry;
   sendProactiveMessage: (args: WorldProactiveSendArgs) => Promise<WorldProactiveSendResult>;
+  enqueueWorkerNotification?: (item: QueuedWorkerNotification) => Promise<unknown>;
+  watchPrCi?: (input: WatchWorkerPrCiInput) => () => void;
 }
 
 export function enrichWorkerRun(
@@ -208,25 +218,60 @@ async function finalizeWorkerRun(args: {
     detail: summary.slice(0, 240),
   });
 
+  const rawNotifyPf = notifyScopeKey?.split("/")[0]?.trim();
+  const notifyPlatform: WorldPlatform | undefined =
+    rawNotifyPf && isWorldPlatform(rawNotifyPf) ? rawNotifyPf : undefined;
+
+  if (pr && !failed && host.watchPrCi) {
+    try {
+      host.watchPrCi({
+        sessionId,
+        scopeKey,
+        ...(notifyScopeKey ? { notifyScopeKey } : {}),
+        ...(notifyPlatform ? { notifyPlatform } : {}),
+        ...(replyToMessageId ? { replyToMessageId } : {}),
+        ...(isBackgroundTask ? { isBackgroundTask: true } : {}),
+        ...(branch ? { branch } : {}),
+        owner: pr.owner,
+        repo: pr.repo,
+        prNumber: pr.prNumber,
+        prUrl: pr.url,
+        initialSummary: summary,
+      });
+    } catch {
+      // Best-effort PR CI watcher attachment
+    }
+  }
+
   if (!notifyScopeKey) return;
   if (isBackgroundTask && !failed && lastAssistantText && isNoReplyText(lastAssistantText)) {
     return;
   }
-  const textToSend = isBackgroundTask
-    ? failed
-      ? `❌ 后台任务执行失败：${summary.slice(0, 500)}`
-      : (lastAssistantText?.trim() || "✅ 后台任务已完成。")
-    : [
-        status === "failed"
-          ? "❌ Worker 任务执行失败"
-          : status === "awaiting_human"
-            ? "⚠️ Worker 任务等待人工确认"
-            : "✅ Worker 任务已完成",
-        `会话：${sessionId}`,
-        ...(branch ? [`分支：${branch}`] : []),
-        ...(prUrl ? [`PR：${prUrl}${prBound ? "（已自动直通绑定 PR 评论）" : ""}`] : []),
-        `摘要：${summary.slice(0, 400)}`,
-      ].join("\n");
+
+  const notification: QueuedWorkerNotification = {
+    scopeKey: notifyScopeKey,
+    ...(notifyPlatform ? { platform: notifyPlatform } : {}),
+    sessionId,
+    outcome: status === "failed" ? "failed" : status === "awaiting_human" ? "awaiting_human" : "completed",
+    summary: isBackgroundTask && !failed ? (lastAssistantText?.trim() || summary) : summary,
+    ...(branch ? { branch } : {}),
+    ...(prUrl ? { prUrl } : {}),
+    ...(prBound ? { prBound: true } : {}),
+    ...(replyToMessageId ? { replyToMessageId } : {}),
+    ...(isBackgroundTask ? { isBackgroundTask: true } : {}),
+    createdAtMs: host.now ? host.now() : Date.now(),
+  };
+
+  if (host.enqueueWorkerNotification) {
+    try {
+      await host.enqueueWorkerNotification(notification);
+      return;
+    } catch {
+      // Fall back to direct send below
+    }
+  }
+
+  const textToSend = formatSingleWorkerNotification(notification);
   try {
     await host.sendProactiveMessage({
       scopeKey: notifyScopeKey,

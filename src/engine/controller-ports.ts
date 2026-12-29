@@ -42,6 +42,8 @@ import {
 import type { AuthVaultHost } from "./auth-flows.js";
 import type { WorldExtensionManager } from "./extension-manager.js";
 import type { ExtensionRunnerHost, SessionExtensionHintTracker } from "./extension-runner.js";
+import { WorkerNotificationCoalescer } from "./notification-coalescer.js";
+import { startWorkerPrCiWatcher, type PrChecksSnapshot } from "./pr-ci-watcher.js";
 import type {
   CompiledPersistedInboundRule,
   DeferredScopeBuffer,
@@ -266,7 +268,45 @@ export function buildAuthVaultHost(src: ControllerPortsSource): AuthVaultHost {
   };
 }
 
+const COALESCERS_BY_WATCHER_SET = new WeakMap<Set<() => void>, WorkerNotificationCoalescer>();
+
+function getOrCreateNotificationCoalescer(src: ControllerPortsSource): WorkerNotificationCoalescer {
+  const existing = COALESCERS_BY_WATCHER_SET.get(src.activeWatchers);
+  if (existing) return existing;
+  const coalescer = new WorkerNotificationCoalescer({
+    now: src.now,
+    getLastHumanActivityMs: (scopeKey) => {
+      try {
+        const recent = src.deps.messagingHistory.query(scopeKey, { limit: 10 }).messages;
+        for (let i = recent.length - 1; i >= 0; i -= 1) {
+          if (recent[i]?.direction === "inbound" && typeof recent[i]?.createdAtMs === "number") {
+            return recent[i]!.createdAtMs;
+          }
+        }
+      } catch {
+        // ignore lookup errors
+      }
+      return null;
+    },
+    deliver: async ({ scopeKey, text, replyToMessageId }) => {
+      await src.sendProactiveMessage({
+        scopeKey,
+        text,
+        allowUnbound: true,
+        ...(replyToMessageId ? { replyToMessageId } : {}),
+      });
+    },
+  });
+  COALESCERS_BY_WATCHER_SET.set(src.activeWatchers, coalescer);
+  src.activeWatchers.add(() => {
+    coalescer.dispose();
+    COALESCERS_BY_WATCHER_SET.delete(src.activeWatchers);
+  });
+  return coalescer;
+}
+
 export function buildWorkersHost(src: ControllerPortsSource): WorktreeWorkersHost {
+  const coalescer = getOrCreateNotificationCoalescer(src);
   return {
     worldState: src.deps.worldState,
     messagingHistory: src.deps.messagingHistory,
@@ -279,8 +319,46 @@ export function buildWorkersHost(src: ControllerPortsSource): WorktreeWorkersHos
     maxConcurrentWorkers: src.getMaxConcurrentWorkers(),
     getMaxConcurrentWorkers: src.getMaxConcurrentWorkers,
     sync: src.sync,
+    now: src.now,
     recordActivity: src.recordActivity,
     sendProactiveMessage: src.sendProactiveMessage,
+    enqueueWorkerNotification: (item) => coalescer.enqueue(item),
+    watchPrCi: (input) =>
+      startWorkerPrCiWatcher(
+        {
+          activeWatchers: src.activeWatchers,
+          runner: src.deps.runner,
+          findGitHubBotId: () =>
+            src.deps.worldState.listAccounts().find((a) => a.enabled && a.platform === "github")?.botId ?? null,
+          fetchPrChecks: async ({ botId, scopeKey, owner, repo, prNumber }) => {
+            const res = await src.transportSupervisor.callAction("github", botId, {
+              scopeKey,
+              chatId: `${owner}/${repo}`,
+              chatKind: "group",
+              threadId: String(prNumber),
+              action: "github.pr.checks",
+            });
+            if (!res.ok || !res.result) return null;
+            const r = res.result as Record<string, unknown>;
+            return {
+              ok: true,
+              passed: Number(r.passed ?? 0),
+              failed: Number(r.failed ?? 0),
+              pending: Number(r.pending ?? 0),
+              checkRuns: Array.isArray(r.checkRuns) ? (r.checkRuns as PrChecksSnapshot["checkRuns"]) : [],
+              statuses: Array.isArray(r.statuses) ? (r.statuses as PrChecksSnapshot["statuses"]) : [],
+            };
+          },
+          updateWorkerStatus: (patch) => {
+            src.deps.worldState.upsertWorkerRun(patch);
+          },
+          notifyOutcome: async (item) => {
+            await coalescer.enqueue({ ...item, createdAtMs: src.now() });
+          },
+          recordActivity: src.recordActivity,
+        },
+        input,
+      ),
   };
 }
 
@@ -534,6 +612,8 @@ export function buildLifecycleHost(src: ControllerPortsSource): ControllerLifecy
     isDuplicateEvent: src.isDuplicateEvent,
     rememberEvent: src.rememberEvent,
     bumpInbound: src.bumpInbound,
+    recordHumanActivity: (scopeKey: string, atMs: number) =>
+      getOrCreateNotificationCoalescer(src).recordUserActivity(scopeKey, atMs),
     sync: src.sync,
     recordActivity: src.recordActivity,
     recordFeishuWatermark: src.recordFeishuWatermark,

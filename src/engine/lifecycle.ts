@@ -89,6 +89,7 @@ export interface ControllerLifecycleHost {
   isDuplicateEvent: (scopeKey: string, eventId: string) => boolean;
   rememberEvent: (scopeKey: string, eventId: string) => void;
   bumpInbound: (nowMs: number) => void;
+  recordHumanActivity?: (scopeKey: string, atMs: number) => void;
   sync: () => void;
   recordActivity: (input: ActivityRecordInput) => WorldActivityEntry;
   recordFeishuWatermark?: (botId: string, scopeKey: string, messageId: string) => void;
@@ -739,6 +740,7 @@ export async function runInboundIngest(
     recordInboundHistory(host.messagingHistory, scopeKey, effectiveFrame, initialBindings[0]!, isSensitiveOrControlText);
     inboundHistoryRecorded = true;
   }
+  host.recordHumanActivity?.(scopeKey, nowMs);
   let extensionHandoff = false;
   if (host.extensionManager) {
     const preGate = await runExtensionPreGate(host, {
