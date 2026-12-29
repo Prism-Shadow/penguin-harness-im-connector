@@ -505,6 +505,10 @@ export function createSlidingWatcherWatchdog(opts: {
     inactivityTtlMs,
     port.watcherHardMaxTtlMs ?? WATCHER_HARD_MAX_TTL_MS,
   );
+  const hardDeadlineMs = activeTurn.startedAtMs + hardMaxTtlMs;
+  const wallStartMs = Date.now();
+  let lastActivityAtMs = port.now();
+  let lastActivityWallMs = wallStartMs;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
 
@@ -514,31 +518,46 @@ export function createSlidingWatcherWatchdog(opts: {
     timer = setTimeout(() => {
       timer = null;
       if (stopped || isSettled()) return;
-      const elapsedMs = Math.max(0, port.now() - activeTurn.startedAtMs);
+      const now = port.now();
+      const wallNow = Date.now();
+      const elapsedMs = Math.max(now - activeTurn.startedAtMs, wallNow - wallStartMs);
+      if (now >= hardDeadlineMs || elapsedMs >= hardMaxTtlMs) {
+        port.log(
+          `[world] watcher hard ceiling reached for session=${runSessionId} (elapsed=${Math.round(elapsedMs / 1000)}s)`,
+        );
+        onTimeout();
+        return;
+      }
+      const remainHardMs = Math.max(10, Math.min(hardDeadlineMs - now, hardMaxTtlMs - elapsedMs));
+      const sinceActivityMs = Math.max(0, now - lastActivityAtMs, wallNow - lastActivityWallMs);
+      if (sinceActivityMs < inactivityTtlMs) {
+        arm(Math.max(10, Math.min(inactivityTtlMs - sinceActivityMs, remainHardMs)));
+        return;
+      }
+      const runnerStatus = port.runner.statusOf(runSessionId);
       const stillAlive =
-        activeTurn.inCompaction === true || port.runner.statusOf(runSessionId) === "running";
-      if (stillAlive && elapsedMs < hardMaxTtlMs) {
-        const remainHardMs = Math.max(10, hardMaxTtlMs - elapsedMs);
+        runnerStatus === "running" ||
+        (activeTurn.inCompaction === true && runnerStatus !== "idle");
+      if (stillAlive) {
         port.log(
           `[world] extending watcher watchdog for session=${runSessionId} (elapsed=${Math.round(elapsedMs / 1000)}s, inCompaction=${activeTurn.inCompaction === true})`,
         );
-        arm(Math.min(inactivityTtlMs, remainHardMs));
+        arm(Math.max(10, Math.min(inactivityTtlMs, remainHardMs)));
         return;
       }
       port.log(
-        `[world] watcher safety timeout for session=${runSessionId} (elapsed=${Math.round(elapsedMs / 1000)}s, stillAlive=${stillAlive})`,
+        `[world] watcher safety timeout for session=${runSessionId} (elapsed=${Math.round(elapsedMs / 1000)}s, status=${runnerStatus})`,
       );
       onTimeout();
     }, delayMs);
   };
 
-  arm(inactivityTtlMs);
+  arm(Math.min(inactivityTtlMs, hardMaxTtlMs));
   return {
     touch: () => {
       if (stopped || isSettled()) return;
-      const elapsedMs = Math.max(0, port.now() - activeTurn.startedAtMs);
-      const remainHardMs = Math.max(10, hardMaxTtlMs - elapsedMs);
-      arm(Math.min(inactivityTtlMs, remainHardMs));
+      lastActivityAtMs = port.now();
+      lastActivityWallMs = Date.now();
     },
     stop: () => {
       stopped = true;

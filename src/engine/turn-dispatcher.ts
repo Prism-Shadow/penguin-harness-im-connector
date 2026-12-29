@@ -552,10 +552,10 @@ function subscribeTurnChannelEvents(args: {
     } catch {
       return;
     }
-    onActivity?.();
 
     if (evt.event === "server_event") {
       const ev = data as Record<string, unknown>;
+      if (!(ev.type === "task_state" && ev.state === "idle")) onActivity?.();
       if (ev.usage !== undefined) recordObservedUsage(port.lastObservedUsageBySession, port.now, runSessionId, ev.usage);
       else if (ev.type === "usage") recordObservedUsage(port.lastObservedUsageBySession, port.now, runSessionId, ev);
       if (ev.type === "tool_call" || ev.type === "tool_start" || ev.type === "status") {
@@ -566,11 +566,15 @@ function subscribeTurnChannelEvents(args: {
       if (ev.type === "task_state" && typeof ev.state === "string") {
         if (ev.state === "running") {
           sawRunning = true;
-        } else if (ev.state === "idle" && (sawRunning || heldReply !== null || delivered.length > 0)) {
-          const finalText = heldReply;
-          heldReply = null;
-          if (finalText !== null && !activeTurn.aborted) onEnqueueDelivery(finalText);
-          onIdle();
+        } else if (ev.state === "idle" || ev.state === "error" || ev.state === "failed") {
+          inCompaction = false;
+          activeTurn.inCompaction = false;
+          if (ev.state === "idle" && (sawRunning || heldReply !== null || delivered.length > 0)) {
+            const finalText = heldReply;
+            heldReply = null;
+            if (finalText !== null && !activeTurn.aborted) onEnqueueDelivery(finalText);
+            onIdle();
+          }
         }
       }
       return;
@@ -578,6 +582,7 @@ function subscribeTurnChannelEvents(args: {
 
     const msg = data as AmspRecord;
     if (msg.origin !== undefined && msg.origin.length > 0) return;
+    onActivity?.();
     const payload = (msg.payload as unknown as Record<string, unknown> | undefined) ?? {};
     if (payload.usage !== undefined) recordObservedUsage(port.lastObservedUsageBySession, port.now, runSessionId, payload.usage);
     else if (payload.type === "usage") recordObservedUsage(port.lastObservedUsageBySession, port.now, runSessionId, payload);
@@ -833,42 +838,26 @@ export async function executeSerializedSessionTurn(
   };
 
   unsubscribe = subscribeTurnChannelEvents({
-    port,
-    binding,
-    deliveryRecord,
-    runSessionId,
-    activeTurn,
-    delivered,
-    supportsLiveEdit,
+    port, binding, deliveryRecord, runSessionId, activeTurn, delivered, supportsLiveEdit,
     isSettled: () => settled,
     onProgressStep: (toolName, isToolCall) => {
       if (isToolCall) activeTurn.hasDraftReply = false;
       activeTurn.stepCount += 1;
       activeTurn.lastTool = toolName;
-      if (!activeTurn.aborted) {
-        placeholder.updateProgressStep(activeTurn.stepCount, toolName, activeTurn.startedAtMs);
-      }
+      if (!activeTurn.aborted) placeholder.updateProgressStep(activeTurn.stepCount, toolName, activeTurn.startedAtMs);
     },
     onProgressNarrative: (body) => {
-      if (!activeTurn.aborted) {
-        placeholder.updateProgressNarrative?.(body);
-      }
+      if (!activeTurn.aborted) placeholder.updateProgressNarrative?.(body);
     },
     onFlushOpeningReply: (opening) => enqueueDelivery(opening, true),
     onEnqueueDelivery: (body) => enqueueDelivery(body, false),
     onActivity: () => touchWatchdog(),
-    onIdle: () => {
-      void sendChain.finally(() => cleanup(activeTurn.aborted ? "aborted" : "completed"));
-    },
+    onIdle: () => { void sendChain.finally(() => cleanup(activeTurn.aborted ? "aborted" : "completed")); },
   });
 
   port.activeWatchers.add(cleanupWatcher);
   const watchdog = createSlidingWatcherWatchdog({
-    port,
-    runSessionId,
-    activeTurn,
-    isSettled: () => settled,
-    onTimeout: () => cleanup("timeout"),
+    port, runSessionId, activeTurn, isSettled: () => settled, onTimeout: () => cleanup("timeout"),
   });
   stopWatchdog = watchdog.stop;
   touchWatchdog = watchdog.touch;

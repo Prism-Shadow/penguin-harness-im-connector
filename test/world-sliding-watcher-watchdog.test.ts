@@ -212,4 +212,39 @@ describe("Sliding watcher inactivity watchdog across long compaction turns", () 
     expect(h.activeTriggerBySession.has(h.binding.sessionId)).toBe(false);
     expect(h.logs.some((l) => l.includes("watcher safety timeout"))).toBe(true);
   });
+
+  it("enforces hardMaxTtlMs even under continuous streaming events and times out stuck inCompaction when runner is idle", async () => {
+    // 1. Continuous streaming events cannot starve hardMaxTtlMs
+    const hHard = createHarness({
+      inactivityMs: 40,
+      hardMaxMs: 90,
+      getRunnerStatus: () => "running",
+    });
+    const doneHard = hHard.start();
+    const spammer = setInterval(() => {
+      hHard.advanceNow(10);
+      hHard.emit("message", {
+        type: "model_msg",
+        payload: { type: "partial_text", role: "assistant", text: "." },
+      });
+    }, 8);
+    await doneHard;
+    clearInterval(spammer);
+    expect(hHard.logs.some((l) => l.includes("hard ceiling reached"))).toBe(true);
+    expect(hHard.activeTriggerBySession.has(hHard.binding.sessionId)).toBe(false);
+
+    // 2. Stuck inCompaction with idle runner times out at inactivityMs (not held until hardMaxMs)
+    const hStuck = createHarness({
+      inactivityMs: 40,
+      hardMaxMs: 5_000,
+      getRunnerStatus: () => "idle",
+    });
+    const doneStuck = hStuck.start();
+    await new Promise((r) => setTimeout(r, 10));
+    hStuck.emit("message", { type: "event_msg", payload: { type: "compaction_begin" } });
+    hStuck.advanceNow(80);
+    await doneStuck;
+    expect(hStuck.logs.some((l) => l.includes("watcher safety timeout"))).toBe(true);
+    expect(hStuck.activeTriggerBySession.has(hStuck.binding.sessionId)).toBe(false);
+  });
 });
