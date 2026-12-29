@@ -954,12 +954,24 @@ describe("Round 14: GitHub Repository Maintainer Transport & Capabilities", () =
 
     const t = createTransport();
 
-    // A) github.pr.files with truncation
+    // A) github.pr.files compact by default, full diff patches when includePatch=true
+    const compactFilesRes = await t.callAction({
+      scopeKey: prScope,
+      chatId: `${owner}/${repo}`,
+      chatKind: "group",
+      action: "github.pr.files",
+    });
+    expect(compactFilesRes.ok).toBe(true);
+    expect(compactFilesRes.result?.patchesOmitted).toBe(true);
+    const compactFiles = compactFilesRes.result?.files as Array<{ filename: string; patch?: string }>;
+    expect(compactFiles[0]!.patch).toBeUndefined();
+
     const filesRes = await t.callAction({
       scopeKey: prScope,
       chatId: `${owner}/${repo}`,
       chatKind: "group",
       action: "github.pr.files",
+      args: { includePatch: true },
     });
     expect(filesRes.ok).toBe(true);
     expect(filesRes.result?.number).toBe(88);
@@ -1584,6 +1596,7 @@ describe("Round 14: GitHub Repository Maintainer Transport & Capabilities", () =
       chatId: `${owner}/${repo}`,
       chatKind: "group",
       action: "github.pr.files",
+      args: { includePatch: true },
     });
     expect(res.ok).toBe(true);
     expect(res.result?.totalFiles).toBe(55);
