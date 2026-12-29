@@ -110,5 +110,57 @@ describe("Budgeted github.issue.info excerpt & compact github.pr.files", () => {
     expect(JSON.stringify(compact.result).length).toBeLessThan(
       JSON.stringify(detailed.result).length * 0.15,
     );
+
+    // Explicit includePatch: false MUST win even if maxPatchCharsPerFile is also supplied
+    const explicitOff = await executeGitHubRestAction(ctx as never, {
+      scopeKey: "github/gh_demo/repo/acme/demo/pr/365",
+      chatId: "acme/demo",
+      chatKind: "group",
+      action: "github.pr.files",
+      args: { repo: "acme/demo", number: 365, includePatch: false, maxPatchCharsPerFile: 500 },
+    });
+    expect(explicitOff.result?.patchesOmitted).toBe(true);
+  });
+
+  it("handles repeated unclosed HTML comments in linear time and redacts secrets before truncation", async () => {
+    const redactions: string[] = [];
+    const ctx = {
+      botId: "gh_demo",
+      apiBaseUrl: "https://api.github.com",
+      issueMetaCache: new Map(),
+      auth: {
+        redact: (s: string) => {
+          redactions.push(s);
+          return s.replace(/ghp_[A-Za-z0-9]+/g, "[REDACTED]");
+        },
+        fetchWithAuth: async () =>
+          jsonResp({
+            number: 99,
+            title: "adversarial body",
+            state: "open",
+            user: { login: "alice" },
+            labels: [],
+            assignees: [],
+            comments: 0,
+            html_url: "https://github.com/acme/demo/issues/99",
+            body: `Token ghp_secret1234567890 ${"<!--".repeat(4_000)}`,
+          }),
+      },
+    };
+
+    const t0 = Date.now();
+    const res = await executeGitHubRestAction(ctx as never, {
+      scopeKey: "github/gh_demo/repo/acme/demo/issue/99",
+      chatId: "acme/demo",
+      chatKind: "group",
+      action: "github.issue.info",
+      args: { repo: "acme/demo", number: 99, bodyChars: "200" },
+    });
+    const elapsed = Date.now() - t0;
+    expect(elapsed).toBeLessThan(200);
+    expect(res.ok).toBe(true);
+    expect(String(res.result?.bodyExcerpt)).not.toContain("ghp_secret");
+    expect(String(res.result?.bodyExcerpt)).toContain("[REDACTED]");
+    expect(redactions.length).toBeGreaterThan(0);
   });
 });

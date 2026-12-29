@@ -109,10 +109,11 @@ async function handleGitHubPrFiles(
 ): Promise<GitHubActionResult> {
   const { owner, repo, issueNumber } = target;
   const maxFiles = clampInt(req.args?.maxFiles, DEFAULT_PR_MAX_FILES, 1, 100);
+  const rawIncludePatch = req.args?.includePatch;
   const includePatch =
-    req.args?.includePatch === true ||
-    req.args?.maxPatchCharsPerFile !== undefined ||
-    req.args?.maxTotalPatchChars !== undefined;
+    rawIncludePatch !== undefined
+      ? rawIncludePatch === true || rawIncludePatch === "true"
+      : req.args?.maxPatchCharsPerFile != null || req.args?.maxTotalPatchChars != null;
   const maxPatchCharsPerFile = clampInt(
     req.args?.maxPatchCharsPerFile,
     DEFAULT_PR_FILE_PATCH_CHARS,
