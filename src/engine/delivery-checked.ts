@@ -845,7 +845,9 @@ export function recordInboundHistory(
   const policy = messagingHistory.getPolicy(scopeKey);
   if (!policy.retain) return;
   const body =
-    frame.text || frame.historyAttachments.map((a) => `[${a.label}]`).join(" ") || "";
+    frame.text.trim() ||
+    frame.historyAttachments.map((a) => `[${a.label}]`).join(" ") ||
+    (frame.mentioned ? "[@提及]" : "");
   if (!body && frame.historyAttachments.length === 0) return;
   messagingHistory.append(
     {
