@@ -136,8 +136,8 @@ describe("Issue #6: Heartbeat anti-premature-steer", () => {
     await new Promise((r) => setTimeout(r, 90));
     guard2.stop();
     expect(steered).toHaveLength(1);
-    expect(steered[0]).toContain("切勿调用 world_read_history 复查或重复发送");
-    expect(steered[0]).toContain("如宿主支持");
+    expect(steered[0]).toContain("无需调 world_send_message");
+    expect(steered[0]).toContain("直接回复 NO_REPLY");
   });
 
   it("prevents duplicate delivery when a long final reply is followed by world_read_history and repeated on idle", async () => {
