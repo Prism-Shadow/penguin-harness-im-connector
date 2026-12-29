@@ -221,6 +221,8 @@ export function formatUnreadAmbientGroupContext(
   };
 }
 
+export const BARE_MENTION_ENVELOPE_TEXT = "[仅 @ 提及了你，未附带具体文字]";
+
 /** Builds AMSP inbound records (`userText` JSON envelope + optional vision images & file lines). */
 export async function buildExternalInboundRecords(args: {
   binding: WorldBindingRecord;
@@ -233,7 +235,7 @@ export async function buildExternalInboundRecords(args: {
   const { binding, frame, isTrustedController } = args;
   const rawText = frame.text.slice(0, 4_000);
   const quotePrefix = frame.quotedMessage ? formatQuotedMessagePrefix(frame.quotedMessage) : "";
-  const text = quotePrefix
+  let text = quotePrefix
     ? (rawText ? `${quotePrefix}\n${rawText}` : quotePrefix).slice(0, 4_000)
     : rawText;
   const envelopeAttachments: EnvelopeAttachment[] = frame.attachments.slice(0, 4).map((a) => ({ ...a }));
@@ -251,12 +253,13 @@ export async function buildExternalInboundRecords(args: {
   }
 
   if (
-    text === "" &&
+    text.trim() === "" &&
     envelopeAttachments.length === 0 &&
     imageRecords.length === 0 &&
     fileLines.length === 0
   ) {
-    return null;
+    if (!frame.mentioned) return null;
+    text = BARE_MENTION_ENVELOPE_TEXT;
   }
 
   const senderTrustTier: WorldSenderTrustTier = isTrustedController(
