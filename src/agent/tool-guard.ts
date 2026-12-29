@@ -282,10 +282,56 @@ export interface WorldHostToolGuardOptions {
  * `chat_only` or `workspace_readonly` policies, and redirects covered IM `gh` CLI calls to
  * World's budgeted builtin GitHub tools.
  */
+const MAX_NUDGED_GH_KEYS = 500;
+
 export function createWorldHostToolGuard(
   controller: GuardController,
   opts?: WorldHostToolGuardOptions,
 ): HostToolGuard {
+  const nudgedGhTurnKeys = new Set<string>();
+
+  const rememberGhNudge = (key: string) => {
+    nudgedGhTurnKeys.add(key);
+    if (nudgedGhTurnKeys.size > MAX_NUDGED_GH_KEYS) {
+      const oldest = nudgedGhTurnKeys.values().next().value;
+      if (oldest !== undefined) nudgedGhTurnKeys.delete(oldest);
+    }
+  };
+
+  const evaluateTwoStepGhDecision = (
+    trigger: WorldSessionTriggerOrigin,
+    sessionId: string | undefined,
+    decision: ReturnType<typeof evaluateImGitHubCliGuard>,
+  ): HostToolGuardDecision | null => {
+    if (!decision) return null;
+    if (decision.hardBlock) {
+      return { allow: false, code: "world_github_builtin_preferred", reason: decision.reason };
+    }
+    if (decision.kind === "write_redirect" && trigger.tier !== "trusted_controller") {
+      return { allow: false, code: "world_github_builtin_preferred", reason: decision.reason };
+    }
+    if (
+      decision.kind === "write_redirect" &&
+      decision.allowPersonalOverride &&
+      trigger.tier === "trusted_controller"
+    ) {
+      return null;
+    }
+    const hasValidTurnIdentity =
+      Boolean(sessionId?.trim()) &&
+      (Boolean(trigger.eventId?.trim()) ||
+        (Number.isFinite(trigger.startedAtMs) && trigger.startedAtMs > 0));
+    if (!hasValidTurnIdentity) {
+      return { allow: false, code: "world_github_builtin_preferred", reason: decision.reason };
+    }
+    const key = `${sessionId}:${trigger.eventId ?? ""}:${trigger.startedAtMs}:${decision.escalationKey ?? decision.kind}`;
+    if (nudgedGhTurnKeys.has(key)) {
+      return null;
+    }
+    rememberGhNudge(key);
+    return { allow: false, code: "world_github_builtin_preferred", reason: decision.reason };
+  };
+
   return (input: HostToolGuardInput): HostToolGuardDecision => {
     const trigger = controller.getActiveTriggerOrigin?.(input.context.sessionId);
     if (!trigger || trigger.tier === "local_desktop") {
@@ -298,9 +344,8 @@ export function createWorldHostToolGuard(
         triggerTier: trigger.tier,
         ...(hasGitHubAccount !== undefined ? { hasGitHubAccount } : {}),
       });
-      if (ghRedirect) {
-        return { allow: false, code: "world_github_builtin_preferred", reason: ghRedirect.reason };
-      }
+      const blocked = evaluateTwoStepGhDecision(trigger, input.context.sessionId, ghRedirect);
+      if (blocked) return blocked;
       return { allow: true };
     }
 
@@ -317,8 +362,9 @@ export function createWorldHostToolGuard(
         triggerTier: trigger.tier,
         ...(hasGitHubAccount !== undefined ? { hasGitHubAccount } : {}),
       });
-      if (ghRedirect?.kind === "read_redirect") {
-        return { allow: false, code: "world_github_builtin_preferred", reason: ghRedirect.reason };
+      if (ghRedirect) {
+        const blocked = evaluateTwoStepGhDecision(trigger, input.context.sessionId, ghRedirect);
+        if (blocked) return blocked;
       }
       return { allow: true };
     }

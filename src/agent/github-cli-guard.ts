@@ -62,11 +62,50 @@ const WRITE_HTTP_METHOD_RE = /(?:-X|--method)(?:=|\s+)["']?(POST|PATCH|PUT|DELET
 const WRITE_API_FIELD_RE = /(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?:=|\s)/;
 const PYTHON_EXEC_RE = /\b(?:subprocess\.(?:run|Popen|check_output|call|check_call)|os\.(?:system|popen))\b/;
 
+const READ_ESCALATION_SUFFIX =
+  "（两步提示：若确需自定义字段/筛选、查询 GitHub App 未授权的私仓或内置工具未覆盖的内容，直接重试本命令即可放行。）";
+const WRITE_ESCALATION_SUFFIX =
+  "（两步提示：若目标仓库未安装 GitHub App 且授权主人已在当前对话明确要求以个人账号执行，确认意图后直接重试本命令或在末尾附 `# allow-personal-gh` 即可放行。）";
+
+/** Returns true ONLY when `# allow-personal-gh` appears as an unquoted shell comment at end of a line. */
+function hasUnquotedPersonalGhMarker(rawCmd: string): boolean {
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < rawCmd.length; i += 1) {
+    const ch = rawCmd[i]!;
+    if (quote) {
+      if (ch === "\\" && quote === '"' && (rawCmd[i + 1] === '"' || rawCmd[i + 1] === "\\")) {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#" && (i === 0 || /\s/.test(rawCmd[i - 1]!))) {
+      const nl = rawCmd.indexOf("\n", i);
+      const commentText = (nl === -1 ? rawCmd.slice(i + 1) : rawCmd.slice(i + 1, nl)).trim();
+      if (/^allow-personal-gh$/i.test(commentText)) return true;
+      if (nl === -1) break;
+      i = nl;
+    }
+  }
+  return false;
+}
+
 export interface ImGitHubCliGuardDecision {
   kind: "read_redirect" | "write_redirect";
   suggestedTool: "world_call_action" | "world_send_message" | "world_request_action";
   suggestedAction?: string;
   repo?: string;
+  /** True for irreversible actions like PR merge that MUST NEVER bypass approval via two-step retry. */
+  hardBlock?: boolean;
+  /** Stable per-turn key used by HostToolGuard for Step-1 nudge -> Step-2 allow tracking. */
+  escalationKey?: string;
+  /** True when the caller explicitly included `# allow-personal-gh` (honored only for trusted_controller non-merge writes). */
+  allowPersonalOverride?: boolean;
   reason: string;
 }
 
@@ -333,6 +372,7 @@ function evaluateGhPrCommand(
       kind: "write_redirect",
       suggestedTool: "world_request_action",
       suggestedAction: "github_pr_merge",
+      hardBlock: true,
       ...(repo ? { repo } : {}),
       reason: `合并 PR 属于高危不可逆操作，禁止在 IM 会话中直接执行 \`gh pr merge\`。请改用 world_request_action(action="github_pr_merge", ...) 提交本机审批。`,
     };
@@ -448,9 +488,19 @@ function evaluateGhApiCommand(
 ): ImGitHubCliGuardDecision | null {
   if (/\bgraphql\b/i.test(ghArgs) && /\bmutation\b/i.test(ghArgs)) {
     if (!hasGitHubAccount) return null;
+    if (/\b(?:mergePullRequest|enablePullRequestAutoMerge)\b/i.test(ghArgs)) {
+      return {
+        kind: "write_redirect",
+        suggestedTool: "world_request_action",
+        suggestedAction: "github_pr_merge",
+        hardBlock: true,
+        reason: "合并 PR 属于高危不可逆操作，禁止通过 `gh api graphql` 合并。请改用 world_request_action(action=\"github_pr_merge\", ...) 提交本机审批。",
+      };
+    }
     return {
       kind: "write_redirect",
       suggestedTool: "world_call_action",
+      suggestedAction: "graphql_mutation",
       reason: "禁止在 IM 会话中通过 `gh api graphql` 发起 GitHub 写变更（会冒充主人个人账号）。请改用已授权的 GitHub App 通道（world_send_message / world_call_action / world_request_action）。",
     };
   }
@@ -468,13 +518,18 @@ function evaluateGhApiCommand(
         kind: "write_redirect",
         suggestedTool: "world_request_action",
         suggestedAction: "github_pr_merge",
+        hardBlock: true,
         repo,
         reason: "合并 PR 属于高危不可逆操作，禁止通过 `gh api` 直接合并。请改用 world_request_action(action=\"github_pr_merge\", ...) 提交本机审批。",
       };
     }
+    const methodMatch = ghArgs.match(WRITE_HTTP_METHOD_RE);
+    const httpVerb = (methodMatch?.[1] ?? "POST").toUpperCase();
+    const endpointGroup = tail.split("/")[0] || "root";
     return {
       kind: "write_redirect",
       suggestedTool: "world_call_action",
+      suggestedAction: `api_${httpVerb}_${endpointGroup}`,
       repo,
       reason: `禁止在 IM 会话中直接用 \`gh api\` 发起 GitHub 写操作（会冒充主人个人账号）。请改用 world_send_message（评论）或 world_call_action（review / issue / label / assignees，传 args: { repo: "${repo}" }）。`,
     };
@@ -563,9 +618,34 @@ function evaluateSingleGhInvocation(
   return null;
 }
 
+function decisionKeyPart(decision: ImGitHubCliGuardDecision): string {
+  return `${decision.kind}:${decision.suggestedAction ?? decision.suggestedTool}:${(decision.repo ?? "").toLowerCase()}`;
+}
+
+function finalizeDecision(
+  chosen: ImGitHubCliGuardDecision,
+  allDecisions: ImGitHubCliGuardDecision[],
+  rawCmd: string,
+): ImGitHubCliGuardDecision {
+  const uniqueParts = Array.from(new Set(allDecisions.map(decisionKeyPart))).sort();
+  const escalationKey = uniqueParts.join("+");
+  const allowPersonalOverride = !chosen.hardBlock && hasUnquotedPersonalGhMarker(rawCmd);
+  const suffix = chosen.hardBlock
+    ? ""
+    : chosen.kind === "read_redirect"
+      ? READ_ESCALATION_SUFFIX
+      : WRITE_ESCALATION_SUFFIX;
+  return {
+    ...chosen,
+    escalationKey,
+    allowPersonalOverride,
+    reason: suffix ? `${chosen.reason}${suffix}` : chosen.reason,
+  };
+}
+
 /**
  * Evaluates whether an exec/shell tool call inside an IM turn should be
- * mechanically redirected to World's builtin GitHub actions.
+ * nudged/redirected to World's builtin GitHub actions.
  * Returns `null` when the call should be allowed through untouched.
  */
 export function evaluateImGitHubCliGuard(
@@ -582,12 +662,17 @@ export function evaluateImGitHubCliGuard(
   if (ghInvocations.length === 0) return null;
 
   const hasGitHubAccount = opts.hasGitHubAccount === true;
+  const matched: ImGitHubCliGuardDecision[] = [];
   let firstReadDecision: ImGitHubCliGuardDecision | null = null;
+  let firstWriteDecision: ImGitHubCliGuardDecision | null = null;
   for (const ghArgs of ghInvocations) {
     const decision = evaluateSingleGhInvocation(ghArgs, hasGitHubAccount);
     if (!decision) continue;
-    if (decision.kind === "write_redirect") return decision;
-    if (!firstReadDecision) firstReadDecision = decision;
+    matched.push(decision);
+    if (decision.hardBlock) return finalizeDecision(decision, matched, rawCmd);
+    if (decision.kind === "write_redirect" && !firstWriteDecision) firstWriteDecision = decision;
+    if (decision.kind === "read_redirect" && !firstReadDecision) firstReadDecision = decision;
   }
-  return firstReadDecision;
+  const chosen = firstWriteDecision ?? firstReadDecision;
+  return chosen ? finalizeDecision(chosen, matched, rawCmd) : null;
 }

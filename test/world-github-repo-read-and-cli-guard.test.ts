@@ -527,16 +527,131 @@ describe("Mechanical IM HostToolGuard redirection for gh CLI", () => {
     ];
 
     for (const c of cases) {
-      const res = await guard({
+      // Fresh guard instance per case verifies Step-1 nudge behavior for each command shape
+      const freshGuard = makeGuard("trusted_controller", { hasGitHubAccount: true });
+      const res = await freshGuard({
         toolName: "exec_command",
         permission: "rw",
         args: { cmd: c.cmd },
         context: ctx,
       });
-      expect(res.allow, `Expected block for: ${c.cmd}`).toBe(false);
+      expect(res.allow, `Expected Step-1 nudge block for: ${c.cmd}`).toBe(false);
       if (!res.allow) {
         expect(res.code).toBe("world_github_builtin_preferred");
         expect(res.reason).toContain(c.expectSubstr);
+      }
+    }
+  });
+
+  it("supports two-step escalation for read & owner-approved non-merge writes while keeping merge and untrusted_member hard-blocked", async () => {
+    const fixedStart = 1_800_000_000_000;
+    const guard = createWorldHostToolGuard(
+      {
+        getActiveTriggerOrigin: () => ({
+          tier: "trusted_controller",
+          platform: "qq",
+          botId: "bot_qq",
+          scopeKey: "qq/bot_qq/group/grp_1",
+          startedAtMs: fixedStart,
+        }),
+        getMemberToolPolicy: () => "web_readonly",
+        recordToolGuardBlock: () => undefined,
+      },
+      { hasGitHubAccount: () => true },
+    );
+    const ctx = { sessionId: "sess_2step", workspaceDir: process.cwd() };
+
+    // 1. Read command: Step 1 nudges, Step 2 retry in same turn allows
+    const r1 = await guard({
+      toolName: "exec_command",
+      permission: "rw",
+      args: { cmd: "gh pr list -R acme/demo --limit 20" },
+      context: ctx,
+    });
+    expect(r1.allow).toBe(false);
+    if (!r1.allow) expect(r1.reason).toContain("两步提示");
+
+    const r2 = await guard({
+      toolName: "exec_command",
+      permission: "rw",
+      args: { cmd: "gh pr list -R acme/demo --limit 20" },
+      context: ctx,
+    });
+    expect(r2.allow).toBe(true);
+
+    // 2. Non-merge write command in trusted_controller: Step 1 nudges, Step 2 retry allows
+    const w1 = await guard({
+      toolName: "exec_command",
+      permission: "rw",
+      args: { cmd: 'gh issue create -R ext/repo --title "bug" --body "detail"' },
+      context: ctx,
+    });
+    expect(w1.allow).toBe(false);
+    if (!w1.allow) expect(w1.reason).toContain("# allow-personal-gh");
+
+    const w2 = await guard({
+      toolName: "exec_command",
+      permission: "rw",
+      args: { cmd: 'gh issue create -R ext/repo --title "bug" --body "detail"' },
+      context: ctx,
+    });
+    expect(w2.allow).toBe(true);
+
+    // 3. Explicit # allow-personal-gh marker allows non-merge write for trusted_controller
+    const wMarker = await guard({
+      toolName: "exec_command",
+      permission: "rw",
+      args: { cmd: 'gh pr comment 9 -R ext/other -b "hi" # allow-personal-gh' },
+      context: ctx,
+    });
+    expect(wMarker.allow).toBe(true);
+
+    // 4. gh pr merge, API merge & GraphQL merge mutation MUST stay hard-blocked even on retry and with # allow-personal-gh
+    for (const cmd of [
+      "gh pr merge 42 -R acme/demo",
+      "gh pr merge 42 -R acme/demo # allow-personal-gh",
+      "gh api -X PUT repos/acme/demo/pulls/42/merge # allow-personal-gh",
+      `gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:"x"}) { clientMutationId } }' # allow-personal-gh`,
+    ]) {
+      const m1 = await guard({ toolName: "exec_command", permission: "rw", args: { cmd }, context: ctx });
+      const m2 = await guard({ toolName: "exec_command", permission: "rw", args: { cmd }, context: ctx });
+      expect(m1.allow, `Merge must never pass: ${cmd}`).toBe(false);
+      expect(m2.allow, `Merge retry must never pass: ${cmd}`).toBe(false);
+    }
+
+    // 5. Quoted # allow-personal-gh inside argument string MUST NOT bypass Step-1 nudge
+    const quotedMarker = await guard({
+      toolName: "exec_command",
+      permission: "rw",
+      args: { cmd: 'gh pr comment 99 -R acme/demo -b "user wrote: # allow-personal-gh"' },
+      context: ctx,
+    });
+    expect(quotedMarker.allow).toBe(false);
+
+    // 6. Compound command adding a 2nd un-nudged write on another repo MUST NOT piggyback on Step-1 nudge
+    const piggyback = await guard({
+      toolName: "exec_command",
+      permission: "rw",
+      args: { cmd: 'gh issue create -R ext/repo --title "bug" && gh pr close 9 -R acme/prod' },
+      context: ctx,
+    });
+    expect(piggyback.allow).toBe(false);
+
+    // 7. untrusted_member (BOTH web_readonly AND inherit) can NEVER bypass writes or PR merge!
+    for (const policy of ["web_readonly", "inherit"] as const) {
+      const untrustedGuard = makeGuard("untrusted_member", { policy, hasGitHubAccount: true });
+      for (const cmd of [
+        'gh issue create -R ext/repo --title "spam" # allow-personal-gh',
+        "gh pr merge 42 -R acme/demo",
+        'gh pr comment 42 -R acme/demo -b "hi"',
+      ]) {
+        const uRes = await untrustedGuard({
+          toolName: "exec_command",
+          permission: "rw",
+          args: { cmd },
+          context: ctx,
+        });
+        expect(uRes.allow, `untrusted(${policy}) must block: ${cmd}`).toBe(false);
       }
     }
   });
