@@ -240,11 +240,22 @@ describe("World reusable avatar resolver & cache", () => {
     assert.equal(miss.status, 404);
   });
 
-  it("resolves GitHub numeric user/bot IDs via avatars.githubusercontent.com/u/:id", async () => {
+  it("resolves GitHub numeric user/bot IDs via /user/:id canonical avatar_url (App /in/:appId)", async () => {
     await withMockFetch(
       (url) => {
-        if (url === "https://avatars.githubusercontent.com/u/177809507?s=96") {
-          return new Response(SAMPLE_JPEG, { status: 200 });
+        if (url === "https://api.github.com/user/58596630") {
+          return new Response(
+            JSON.stringify({
+              id: 58596630,
+              login: "sourcery-ai[bot]",
+              type: "Bot",
+              avatar_url: "https://avatars.githubusercontent.com/in/48477?v=4",
+            }),
+            { status: 200 },
+          );
+        }
+        if (url === "https://avatars.githubusercontent.com/in/48477?v=4") {
+          return new Response(SAMPLE_PNG, { status: 200 });
         }
         return new Response("not found", { status: 404 });
       },
@@ -254,8 +265,8 @@ describe("World reusable avatar resolver & cache", () => {
           credentials: { token: "ghp_test_token_12345" },
           callbacks: { onInbound: () => {} },
         });
-        const img = await gh.resolveAvatar({ kind: "user", targetId: "177809507" });
-        assert.equal(img?.mimeType, "image/jpeg");
+        const img = await gh.resolveAvatar({ kind: "user", targetId: "58596630" });
+        assert.equal(img?.mimeType, "image/png");
         assert.equal(img?.source, "github.user");
       },
     );
