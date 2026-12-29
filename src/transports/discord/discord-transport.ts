@@ -19,8 +19,10 @@ import {
   redactSecrets,
   sanitizeErrorText,
   sanitizeFileName,
+  type WorldAvatarPayload,
   type WorldPlatformTransport,
   type WorldTransportActionResult,
+  type WorldTransportAvatarRequest,
   type WorldTransportCatchUpInput,
   type WorldTransportHistoryResult,
   type WorldTransportInboundPayload,
@@ -40,6 +42,7 @@ import {
   splitDiscordMessage,
   type DiscordActionsHost,
 } from "./discord-actions.js";
+import { resolveDiscordAvatar } from "./discord-avatar.js";
 import {
   DiscordGatewayClient,
   parsePermissionBits,
@@ -616,5 +619,16 @@ export class DiscordWorldTransport implements WorldPlatformTransport {
     eventId?: string;
   }): Promise<WorldTransportActionResult> {
     return callDiscordAction(this.actionsHost, req);
+  }
+
+  resolveAvatar(req: WorldTransportAvatarRequest): Promise<WorldAvatarPayload | null> {
+    return resolveDiscordAvatar(
+      {
+        apiBaseUrl: this.apiBaseUrl,
+        authHeaders: (extra) => this.authHeaders(extra),
+        fetchChannelMeta: (channelId) => this.gateway.fetchChannelMeta(channelId),
+      },
+      req,
+    );
   }
 }

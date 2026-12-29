@@ -10,7 +10,12 @@ import { randomBytes } from "node:crypto";
 import type { Hono } from "hono";
 import { HttpError, type AppEnv } from "@prismshadow/penguin-server/plugin";
 import { hasWebhookSecret, saveWebhookSecret } from "../../storage/index.js";
-import type { WorldMemberToolPolicy, WorldOfflineCatchUpMode } from "../../shared/vocabulary.js";
+import type {
+  WorldAvatarTargetKind,
+  WorldMemberToolPolicy,
+  WorldOfflineCatchUpMode,
+  WorldPlatform,
+} from "../../shared/vocabulary.js";
 import { registerAccountEndpoints } from "./account-routes.js";
 import { buildOverview } from "./fallbacks.js";
 import {
@@ -144,12 +149,75 @@ function parseSettingsPatchBody(body: Record<string, unknown>) {
   };
 }
 
+const VALID_AVATAR_PLATFORMS: ReadonlySet<string> = new Set([
+  "qq",
+  "feishu",
+  "telegram",
+  "discord",
+  "wechat",
+  "github",
+]);
+
 function registerStatusOverviewEndpoints(
   app: Hono<AppEnv>,
   deps: WorldRouteDeps,
   fallbackState: RouteFallbackState,
 ): void {
   app.get("/overview", (c) => c.json(buildOverview(deps, fallbackState)));
+
+  app.get("/avatar", async (c) => {
+    const platform = (c.req.query("platform") ?? "").trim();
+    const botId = (c.req.query("botId") ?? "").trim();
+    const kind = (c.req.query("kind") ?? "").trim();
+    const targetId = (c.req.query("targetId") ?? "").trim();
+    const scopeKey = (c.req.query("scopeKey") ?? "").trim();
+    const refreshRaw = (c.req.query("refresh") ?? "").trim().toLowerCase();
+
+    if (!VALID_AVATAR_PLATFORMS.has(platform)) {
+      throw badRequest("无效的 platform 参数。");
+    }
+    if (!botId || botId.length > 160) {
+      throw badRequest("缺少有效的 botId 参数。");
+    }
+    if (kind !== "user" && kind !== "bot" && kind !== "chat") {
+      throw badRequest('kind 必须为 "user"、"bot" 或 "chat"。');
+    }
+    const resolvedTarget = kind === "bot" ? targetId || botId : targetId;
+    if (!resolvedTarget || resolvedTarget.length > 200) {
+      throw badRequest("缺少有效的 targetId 参数。");
+    }
+    if (scopeKey.length > 260) {
+      throw badRequest("scopeKey 过长。");
+    }
+
+    const payload = await deps.controller?.resolveAvatar(
+      {
+        platform: platform as WorldPlatform,
+        botId,
+        kind: kind as WorldAvatarTargetKind,
+        targetId: resolvedTarget,
+        ...(scopeKey ? { scopeKey } : {}),
+      },
+      { refresh: refreshRaw === "1" || refreshRaw === "true" },
+    );
+
+    if (!payload) {
+      return c.body(null, 404, { "cache-control": "private, max-age=300" });
+    }
+    const etag = `"${payload.etag}"`;
+    if (c.req.header("if-none-match") === etag) {
+      return c.body(null, 304, { etag, "cache-control": "private, max-age=3600" });
+    }
+    return new Response(new Uint8Array(payload.data), {
+      status: 200,
+      headers: {
+        "content-type": payload.mimeType,
+        etag,
+        "cache-control": "private, max-age=3600",
+        "x-content-type-options": "nosniff",
+      },
+    });
+  });
 }
 
 function registerSettingsEndpoints(app: Hono<AppEnv>, deps: WorldRouteDeps): void {

@@ -13,7 +13,7 @@ import type {
   WorldScopeNode,
 } from "../../shared/vocabulary.js";
 import { getTransportBadgeMeta } from "../api-meta";
-import { WorldPlatformIcon } from "./WorldPlatformIcon";
+import { WorldAvatar } from "./WorldPlatformIcon";
 import { ScopeTreeRow } from "./ScopeTreeRow";
 import {
   formatGitHubScopeDisplay,
@@ -195,7 +195,14 @@ function BotTreeNode({
               size="xs"
               pulse={bot.transportState === "reconnecting" || bot.transportState === "connecting"}
             />
-            <WorldPlatformIcon platform={bot.platform} size={15} />
+            <WorldAvatar
+              platform={bot.platform}
+              botId={bot.botId}
+              kind="bot"
+              label={bot.label}
+              size={18}
+              showPlatformBadge
+            />
             <span className="truncate text-xs font-semibold text-fg">{bot.label}</span>
           </span>
           <Count n={scopeCount} />

@@ -20,12 +20,14 @@ import path from "node:path";
 import type {
   WorldAccountRecord,
   WorldAccountTestRequest,
+  WorldAvatarRequest,
   WorldChatKind,
   WorldHistoryAttachment,
   WorldPlatform,
   WorldTransportStatusInfo,
   WorldTransportWatermarkRecord,
 } from "../shared/vocabulary.js";
+import { WorldAvatarCache } from "./avatar-cache.js";
 import { DiscordWorldTransport } from "./discord/discord-transport.js";
 import { FeishuWorldTransport } from "./feishu/feishu-transport.js";
 import { GitHubWorldTransport } from "./github/github-transport.js";
@@ -37,6 +39,7 @@ import {
   isRecord,
   redactSecrets,
   sanitizeFileName,
+  type WorldAvatarPayload,
   type WorldPlatformTransport,
   type WorldTransportActionResult,
   type WorldTransportCredentials,
@@ -200,6 +203,7 @@ export class WorldTransportSupervisor {
   private readonly transportFingerprints = new Map<string, string>();
   private readonly statuses = new Map<string, WorldTransportStatusInfo>();
   private readonly ephemeralMediaByScope = new Map<string, Set<string>>();
+  private readonly avatarCache: WorldAvatarCache;
 
   private readonly mediaStager: WorldTransportMediaStager;
 
@@ -208,6 +212,9 @@ export class WorldTransportSupervisor {
     this.mediaStagingDir =
       opts.mediaStagingDir?.trim() ||
       path.join(os.tmpdir(), "penguin-world-media-staging");
+    this.avatarCache = new WorldAvatarCache({
+      cacheDir: path.join(this.mediaStagingDir, "avatars"),
+    });
 
     this.loadCredentialVault();
 
@@ -758,5 +765,29 @@ export class WorldTransportSupervisor {
     if (!transport?.invalidateAuthCache) return false;
     transport.invalidateAuthCache();
     return true;
+  }
+
+  /**
+   * Resolves a verified raster avatar through the active platform transport with
+   * single-flight deduplication and two-tier (memory LRU + disk) caching.
+   */
+  async resolveAvatar(
+    req: WorldAvatarRequest,
+    opts?: { refresh?: boolean },
+  ): Promise<WorldAvatarPayload | null> {
+    const transport = this.transports.get(botKey(req.platform, req.botId));
+    if (!transport?.resolveAvatar) return null;
+    const targetId = req.kind === "bot" ? req.targetId.trim() || req.botId : req.targetId.trim();
+    if (req.kind !== "bot" && !targetId) return null;
+    return this.avatarCache.resolve(
+      { ...req, targetId },
+      () =>
+        transport.resolveAvatar!({
+          kind: req.kind,
+          targetId,
+          ...(req.scopeKey ? { scopeKey: req.scopeKey } : {}),
+        }),
+      opts,
+    );
   }
 }

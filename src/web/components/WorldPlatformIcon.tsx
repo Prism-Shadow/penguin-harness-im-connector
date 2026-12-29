@@ -3,9 +3,9 @@
  * sourced from official/Iconify public vector paths (zero external runtime deps), plus
  * Penguin-native line icons (`GlyphIcon` + `ICONS`) for World IM trees & controls.
  */
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { GlyphIcon, ICONS } from "@prismshadow/penguin-ui";
-import type { WorldPlatform, WorldScopeNode } from "../../shared/vocabulary.js";
+import type { WorldAvatarTargetKind, WorldPlatform, WorldScopeNode } from "../../shared/vocabulary.js";
 
 export type WorldReplyModeIconKind = "auto" | "mention" | "paused" | "unbound";
 
@@ -248,4 +248,88 @@ export function WorldIntentIcon({
   className?: string;
 }) {
   return <GlyphIcon d={INTENT_GLYPH_MAP[icon] ?? ICONS.sparkles} size={size} className={`shrink-0 ${className}`} />;
+}
+
+const FAILED_AVATAR_URLS = new Set<string>();
+
+/** Builds the reusable same-origin `/api/world/avatar` URL for any World consumer. */
+export function buildWorldAvatarUrl(params: {
+  platform: WorldPlatform;
+  botId: string;
+  kind: WorldAvatarTargetKind;
+  targetId?: string;
+  scopeKey?: string;
+}): string {
+  const qs = new URLSearchParams({
+    platform: params.platform,
+    botId: params.botId,
+    kind: params.kind,
+  });
+  if (params.targetId) qs.set("targetId", params.targetId);
+  if (params.scopeKey) qs.set("scopeKey", params.scopeKey);
+  return `/api/world/avatar?${qs.toString()}`;
+}
+
+/**
+ * Reusable platform-aware avatar image with graceful zero-flicker fallback
+ * to the official `WorldPlatformIcon` (or monogram initial) when unavailable.
+ */
+export function WorldAvatar({
+  platform,
+  botId,
+  kind,
+  targetId,
+  scopeKey,
+  label,
+  size = 20,
+  showPlatformBadge = false,
+  className = "",
+}: {
+  platform: WorldPlatform;
+  botId: string;
+  kind: WorldAvatarTargetKind;
+  targetId?: string;
+  scopeKey?: string;
+  label?: string;
+  size?: number;
+  showPlatformBadge?: boolean;
+  className?: string;
+}) {
+  const url = botId ? buildWorldAvatarUrl({ platform, botId, kind, targetId, scopeKey }) : "";
+  const [failed, setFailed] = useState(() => !url || FAILED_AVATAR_URLS.has(url));
+
+  if (failed || !url) {
+    return <WorldPlatformIcon platform={platform} size={size} className={className} />;
+  }
+
+  const badgeSize = Math.max(10, Math.round(size * 0.52));
+  return (
+    <span
+      className={`relative inline-flex shrink-0 items-center justify-center ${className}`}
+      style={{ width: size, height: size }}
+      title={label}
+    >
+      <img
+        src={url}
+        alt={label ?? platform}
+        loading="lazy"
+        width={size}
+        height={size}
+        onError={() => {
+          if (FAILED_AVATAR_URLS.size > 500) FAILED_AVATAR_URLS.clear();
+          FAILED_AVATAR_URLS.add(url);
+          setFailed(true);
+        }}
+        className={`h-full w-full object-cover ${kind === "chat" ? "rounded-md" : "rounded-full"}`}
+      />
+      {showPlatformBadge && (
+        <span
+          className="absolute -bottom-0.5 -right-0.5 inline-flex items-center justify-center rounded-full bg-surface p-[1px]"
+          style={{ width: badgeSize + 2, height: badgeSize + 2 }}
+        >
+          <WorldPlatformIcon platform={platform} size={badgeSize} showTitle={false} />
+        </span>
+      )}
+    </span>
+  );
 }
