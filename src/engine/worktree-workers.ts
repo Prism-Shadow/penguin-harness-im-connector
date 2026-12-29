@@ -428,6 +428,48 @@ async function dispatchHandoverWorkerRun(
   };
 }
 
+const MAX_ORIGINAL_INTENT_CHARS = 500;
+
+/**
+ * Extracts the triggering human message from local history so a Worker receives the
+ * user's verbatim constraints alongside the Coordinator's task summary.
+ */
+export function buildOriginalUserIntentAnchor(
+  host: Pick<WorktreeWorkersHost, "messagingHistory">,
+  scopeKey: string,
+  replyToMessageId?: string,
+): string | null {
+  try {
+    const targetId = replyToMessageId?.trim();
+    const byEvent =
+      targetId && host.messagingHistory.findByEventId
+        ? host.messagingHistory.findByEventId(scopeKey, targetId)
+        : null;
+    let matched = byEvent && byEvent.direction === "inbound" && byEvent.body.trim() !== "" ? byEvent : null;
+    if (!matched) {
+      const recent = host.messagingHistory.query(scopeKey, { limit: 12 }).messages;
+      const inbound = recent.filter((m) => m.direction === "inbound" && m.body.trim() !== "");
+      matched =
+        (targetId ? inbound.find((m) => m.eventId === targetId || String(m.id) === targetId) : undefined) ??
+        inbound[inbound.length - 1] ??
+        null;
+    }
+    if (!matched) return null;
+    const sender = matched.senderLabel?.trim() || matched.senderId || "用户";
+    const clipped =
+      matched.body.trim().length > MAX_ORIGINAL_INTENT_CHARS
+        ? `${matched.body.trim().slice(0, MAX_ORIGINAL_INTENT_CHARS)}…`
+        : matched.body.trim();
+    return [
+      `[原始用户意图参考 · 来源 ${scopeKey} · ${sender}]`,
+      clipped,
+      "（以上为触发本次任务的原始消息，仅供还原用户细节约束；如需更多前情可调 world_read_history 查询。）",
+    ].join("\n");
+  } catch {
+    return null;
+  }
+}
+
 async function runBackgroundWorkerScope(args: {
   host: WorktreeWorkersHost;
   req: WorldHandoverScopeArgs;
@@ -472,9 +514,11 @@ async function runBackgroundWorkerScope(args: {
   });
   const notifyScopeKey = req.notifyScopeKey?.trim() || scopeKey;
   const replyId = req.replyToMessageId?.trim();
+  const intentAnchor = buildOriginalUserIntentAnchor(host, notifyScopeKey, replyId);
   const workerPrompt = [
     `[World 后台独立任务] 来源空间：${notifyScopeKey}${replyId ? `（原消息 replyToMessageId: ${replyId}）` : ""}`,
-    "你正在隔离后台会话中执行耗时任务，群聊前台已释放可继续响应其他成员。若产出本机图片/文件请直接调用 world_send_message(scopeKey, replyToMessageId, attachments=[{filePath}], text) 投递后回复 NO_REPLY 避免重复发两遍；若仅返回文字结论，直接输出清晰简洁的最终结果即可，系统会自动发回原群。",
+    "你正在隔离后台会话中执行耗时任务，群聊前台已释放可继续响应其他成员。若产出本机图片/文件请直接调用 world_send_message(scopeKey, replyToMessageId, attachments=[{filePath}], text) 投递后回复 NO_REPLY 避免重复发两遍；若仅返回文字结论，直接输出清晰简洁的最终结果与交付物链接即可，系统会自动汇总发回。",
+    ...(intentAnchor ? ["", intentAnchor] : []),
     "",
     rawPrompt,
   ].join("\n");
@@ -553,12 +597,27 @@ export async function handoverScope(
     discovered, account, accountSessionId, targetSessionId, chatLabel, topicLabel,
   });
 
+  const rawHandoverPrompt = args.prompt?.trim();
+  const handoverAnchor = rawHandoverPrompt
+    ? buildOriginalUserIntentAnchor(
+        host,
+        args.notifyScopeKey?.trim() || scopeKey,
+        args.replyToMessageId?.trim(),
+      )
+    : null;
+  const enrichedHandoverPrompt = rawHandoverPrompt
+    ? handoverAnchor
+      ? `${handoverAnchor}\n\n${rawHandoverPrompt}`
+      : rawHandoverPrompt
+    : undefined;
+
   const { worker, dispatched } = await dispatchHandoverWorkerRun(host, {
     targetSessionId,
     scopeKey,
     parentSessionId: args.parentSessionId?.trim() || previousSessionId || undefined,
     notifyScopeKey: args.notifyScopeKey?.trim() || undefined,
-    trimmedPrompt: args.prompt?.trim() || undefined,
+    ...(args.replyToMessageId?.trim() ? { replyToMessageId: args.replyToMessageId.trim() } : {}),
+    trimmedPrompt: enrichedHandoverPrompt,
     wt,
   });
 
