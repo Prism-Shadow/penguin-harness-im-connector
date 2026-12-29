@@ -109,6 +109,11 @@ async function handleGitHubPrFiles(
 ): Promise<GitHubActionResult> {
   const { owner, repo, issueNumber } = target;
   const maxFiles = clampInt(req.args?.maxFiles, DEFAULT_PR_MAX_FILES, 1, 100);
+  const rawIncludePatch = req.args?.includePatch;
+  const includePatch =
+    rawIncludePatch !== undefined
+      ? rawIncludePatch === true || rawIncludePatch === "true"
+      : req.args?.maxPatchCharsPerFile != null || req.args?.maxTotalPatchChars != null;
   const maxPatchCharsPerFile = clampInt(
     req.args?.maxPatchCharsPerFile,
     DEFAULT_PR_FILE_PATCH_CHARS,
@@ -165,7 +170,7 @@ async function handleGitHubPrFiles(
     const changes = typeof item.changes === "number" ? item.changes : additions + deletions;
 
     let patch: string | undefined;
-    if (typeof item.patch === "string") {
+    if (includePatch && typeof item.patch === "string") {
       const budgeted = applyPatchBudget(item.patch, maxPatchCharsPerFile, remainingPatchBudget);
       remainingPatchBudget = budgeted.nextBudget;
       if (budgeted.truncated) truncatedPatchCount += 1;
@@ -197,6 +202,12 @@ async function handleGitHubPrFiles(
       totalAdditions,
       totalDeletions,
       truncated: truncatedFiles > 0 || truncatedPatchCount > 0,
+      ...(!includePatch
+        ? {
+            patchesOmitted: true,
+            hint: "Diff patches omitted by default to save context; pass args: { includePatch: true } to inspect code diffs.",
+          }
+        : {}),
       files,
     },
   };

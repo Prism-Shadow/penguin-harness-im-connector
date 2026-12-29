@@ -122,6 +122,67 @@ export async function executeGitHubIssueCreate(
   };
 }
 
+const DEFAULT_ISSUE_BODY_EXCERPT_CHARS = 600;
+
+/** Linear O(N) HTML comment stripper (avoids quadratic ReDoS on repeated unclosed `<!--`). */
+function stripHtmlCommentsLinear(raw: string): string {
+  let out = "";
+  let pos = 0;
+  while (pos < raw.length) {
+    const start = raw.indexOf("<!--", pos);
+    if (start === -1) {
+      out += raw.slice(pos);
+      break;
+    }
+    out += raw.slice(pos, start);
+    const end = raw.indexOf("-->", start + 4);
+    if (end === -1) {
+      out += raw.slice(start);
+      break;
+    }
+    pos = end + 3;
+  }
+  return out;
+}
+
+function parseBodyCharsArg(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return Math.max(100, Math.min(2_400, Math.floor(raw)));
+  }
+  if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
+    return Math.max(100, Math.min(2_400, Math.floor(Number(raw.trim()))));
+  }
+  return DEFAULT_ISSUE_BODY_EXCERPT_CHARS;
+}
+
+function formatIssueBodyExcerpt(
+  rawBody: unknown,
+  maxChars: number,
+  redact: (s: string) => string,
+): { bodyExcerpt: string; bodyLength: number; bodyTruncated: boolean } | undefined {
+  if (typeof rawBody !== "string") return undefined;
+  const cleaned = redact(
+    stripHtmlCommentsLinear(rawBody)
+      .replace(/\r\n?/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim(),
+  ).trim();
+  if (!cleaned) return undefined;
+  if (cleaned.length <= maxChars) {
+    return { bodyExcerpt: cleaned, bodyLength: cleaned.length, bodyTruncated: false };
+  }
+  let end = maxChars;
+  if (end > 0) {
+    const code = cleaned.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  return {
+    bodyExcerpt: `${cleaned.slice(0, end).trimEnd()}\n… [truncated, fullLen=${cleaned.length}]`,
+    bodyLength: cleaned.length,
+    bodyTruncated: true,
+  };
+}
+
 async function handleGitHubIssueInfo(
   ctx: GitHubActionsContext,
   req: GitHubActionRequest,
@@ -164,6 +225,8 @@ async function handleGitHubIssueInfo(
     : [];
   const author = isRecord(body.user) && typeof body.user.login === "string" ? body.user.login : "";
   const commentsCount = typeof body.comments === "number" ? body.comments : 0;
+  const maxBodyChars = parseBodyCharsArg(req.args?.bodyChars);
+  const excerpt = formatIssueBodyExcerpt(body.body, maxBodyChars, (s) => ctx.auth.redact(s));
 
   return {
     ok: true,
@@ -179,6 +242,7 @@ async function handleGitHubIssueInfo(
       assignees,
       author,
       commentsCount,
+      ...(excerpt ? excerpt : {}),
       htmlUrl,
       scopeKey: buildGitHubScopeKey({
         botId: ctx.botId,
