@@ -202,18 +202,18 @@ function registerStatusOverviewEndpoints(
     );
 
     if (!payload) {
-      return c.body(null, 404, { "cache-control": "private, max-age=300" });
+      return c.body(null, 404, { "cache-control": "private, no-store" });
     }
     const etag = `"${payload.etag}"`;
     if (c.req.header("if-none-match") === etag) {
-      return c.body(null, 304, { etag, "cache-control": "private, max-age=3600" });
+      return c.body(null, 304, { etag, "cache-control": "private, no-cache" });
     }
     return new Response(new Uint8Array(payload.data), {
       status: 200,
       headers: {
         "content-type": payload.mimeType,
         etag,
-        "cache-control": "private, max-age=3600",
+        "cache-control": "private, no-cache",
         "x-content-type-options": "nosniff",
       },
     });
