@@ -48,6 +48,7 @@ export const MAX_OUTBOX_ENTRIES = 500;
 export const MAX_ACTIVITY_ENTRIES = 100;
 export const MAX_DEDUPE_ENTRIES = 5_000;
 export const WATCHER_SAFETY_TTL_MS = 10 * 60_000;
+export const WATCHER_HARD_MAX_TTL_MS = 60 * 60_000;
 export const DEFAULT_MAX_PASSIVE_OFFLINE_REPLY_AGE_MS = 15 * 60_000;
 export const DEFAULT_WHITELIST_HINT =
   "已收到来自该聊天的新消息，出于安全默认未自动回复。请在「我的机器人与群」中为它关联对话后再开始回复。";

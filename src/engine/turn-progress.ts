@@ -41,6 +41,8 @@ import {
   MAX_OUTBOX_ENTRIES,
   PLATFORM_LABELS,
   safeActivityPreview,
+  WATCHER_HARD_MAX_TTL_MS,
+  WATCHER_SAFETY_TTL_MS,
   type ActiveSessionTurn,
   type ActivityRecordInput,
   type DeliverOutboundArgs,
@@ -130,6 +132,9 @@ export interface TurnDispatcherPort {
   onSessionCompacted?: (sessionId: string) => void;
   /** Optional override for mid-turn milestone narration cooldown (ms; default 15_000). */
   interimNarrationCooldownMs?: number;
+  /** Optional overrides for watcher sliding inactivity & hard ceiling timeouts (ms; tests). */
+  watcherInactivityTtlMs?: number;
+  watcherHardMaxTtlMs?: number;
 }
 
 export interface LiveEditPlaceholderController {
@@ -471,6 +476,97 @@ export function extractToolProgressLabel(
   rawToolName?: string,
 ): string | undefined {
   return extractToolProgressDetails(payload, rawToolName).label;
+}
+
+export interface SlidingWatcherWatchdog {
+  touch: () => void;
+  stop: () => void;
+}
+
+/**
+ * Sliding inactivity watchdog for active IM session watchers.
+ *
+ * Resets on every live channel event (tool calls, streaming deltas, compaction begin/end,
+ * outbound updates). When an inactivity window elapses, checks whether the host runner is
+ * still actively running or compacting and extends the window up to `hardMaxTtlMs` (default
+ * 60 min) instead of killing a live turn mid-compaction and dropping the final reply or
+ * `activeTriggerBySession` trust tracking.
+ */
+export function createSlidingWatcherWatchdog(opts: {
+  port: TurnDispatcherPort;
+  runSessionId: string;
+  activeTurn: ActiveSessionTurn;
+  isSettled: () => boolean;
+  onTimeout: () => void;
+}): SlidingWatcherWatchdog {
+  const { port, runSessionId, activeTurn, isSettled, onTimeout } = opts;
+  const inactivityTtlMs = Math.max(20, port.watcherInactivityTtlMs ?? WATCHER_SAFETY_TTL_MS);
+  const hardMaxTtlMs = Math.max(
+    inactivityTtlMs,
+    port.watcherHardMaxTtlMs ?? WATCHER_HARD_MAX_TTL_MS,
+  );
+  const hardDeadlineMs = activeTurn.startedAtMs + hardMaxTtlMs;
+  const wallStartMs = Date.now();
+  let lastActivityAtMs = port.now();
+  let lastActivityWallMs = wallStartMs;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
+
+  const arm = (delayMs: number) => {
+    if (stopped || isSettled()) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      if (stopped || isSettled()) return;
+      const now = port.now();
+      const wallNow = Date.now();
+      const elapsedMs = Math.max(now - activeTurn.startedAtMs, wallNow - wallStartMs);
+      if (now >= hardDeadlineMs || elapsedMs >= hardMaxTtlMs) {
+        port.log(
+          `[world] watcher hard ceiling reached for session=${runSessionId} (elapsed=${Math.round(elapsedMs / 1000)}s)`,
+        );
+        onTimeout();
+        return;
+      }
+      const remainHardMs = Math.max(10, Math.min(hardDeadlineMs - now, hardMaxTtlMs - elapsedMs));
+      const sinceActivityMs = Math.max(0, now - lastActivityAtMs, wallNow - lastActivityWallMs);
+      if (sinceActivityMs < inactivityTtlMs) {
+        arm(Math.max(10, Math.min(inactivityTtlMs - sinceActivityMs, remainHardMs)));
+        return;
+      }
+      const runnerStatus = port.runner.statusOf(runSessionId);
+      const stillAlive =
+        runnerStatus === "running" ||
+        (activeTurn.inCompaction === true && runnerStatus !== "idle");
+      if (stillAlive) {
+        port.log(
+          `[world] extending watcher watchdog for session=${runSessionId} (elapsed=${Math.round(elapsedMs / 1000)}s, inCompaction=${activeTurn.inCompaction === true})`,
+        );
+        arm(Math.max(10, Math.min(inactivityTtlMs, remainHardMs)));
+        return;
+      }
+      port.log(
+        `[world] watcher safety timeout for session=${runSessionId} (elapsed=${Math.round(elapsedMs / 1000)}s, status=${runnerStatus})`,
+      );
+      onTimeout();
+    }, delayMs);
+  };
+
+  arm(Math.min(inactivityTtlMs, hardMaxTtlMs));
+  return {
+    touch: () => {
+      if (stopped || isSettled()) return;
+      lastActivityAtMs = port.now();
+      lastActivityWallMs = Date.now();
+    },
+    stop: () => {
+      stopped = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    },
+  };
 }
 
 /** Manages a serialized `live_edit` progress message/card lifecycle on Telegram, Discord, and Feishu. */
