@@ -278,7 +278,47 @@ describe("Codex-style tool description projection & streaming draft awareness", 
     g2.stop();
     expect(steered).toHaveLength(1);
     expect(steered[0]).toContain("最近步骤：查询仓库最近 Open PR 列表");
+    expect(steered[0]).toContain("无需调 world_send_message");
+    expect(steered[0]!.length).toBeLessThan(150);
     expect(IM_COLLAB_GUIDANCE).toContain("自然开场短句");
+    expect(IM_COLLAB_GUIDANCE).toContain("自然进展短句");
+
+    // 3. Passive window urgency steer defers when hasDraftReply is true (prevents wasted NO_REPLY tail turn!)
+    const ttlSteered: string[] = [];
+    const ttlPort = {
+      now: () => fakeNow,
+      transportSupervisor: { getTransport: () => ({}) },
+      runner: {
+        statusOf: () => "running",
+        keepLoaded: () => {},
+        startTask: async (sid: string, input: Array<{ payload?: { text?: string } }>) => {
+          ttlSteered.push(String(input[0]?.payload?.text ?? ""));
+          return { sessionId: sid, queued: false, steered: true };
+        },
+      },
+    };
+    const draftTurn = {
+      ...qqTurn,
+      hasDraftReply: true,
+      lastUserVisibleSendAtMs: fakeNow,
+    };
+    const g3 = createTurnFeedbackGuard({
+      port: ttlPort as never,
+      binding: { ...binding, platform: "qq", back: "reply" },
+      frame: { ...baseFrame, platform: "qq" },
+      activeTurn: draftTurn,
+      isSettled: () => false,
+      timings: {
+        initialSilentHeartbeatMs: 60_000,
+        silentHeartbeatIntervalMs: 60_000,
+        passiveWindowSafetyDelayMs: 40,
+        forceEnable: true,
+      },
+    });
+    g3.start();
+    await new Promise((r) => setTimeout(r, 90));
+    g3.stop();
+    expect(ttlSteered).toHaveLength(0);
   });
 
   it("redacts secrets, tokens, non-HTTP URIs, env vars, and local user paths from progress labels", () => {

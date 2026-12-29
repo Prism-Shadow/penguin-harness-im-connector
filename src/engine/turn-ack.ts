@@ -78,16 +78,15 @@ async function trySteerInternalReminder(
 function buildSilentHeartbeatReminder(elapsedSec: number, latestStep?: string): string {
   const stepHint = latestStep ? `，最近步骤：${latestStep}` : "";
   return (
-    `[World 运行时时钟提醒] 当前 IM 任务已静默执行约 ${elapsedSec} 秒（群里尚未看到进展${stepHint}）。` +
-    "若你仍在执行耗时步骤且尚未给出最终结论，请调用 world_send_message(text='...') 用自然口吻向群聊同步 1 句真实进展（超数分钟任务建议委托隔离 subagent（如宿主支持）或调用 world_handover_scope(action='background')）；" +
-    "若你上一条已经输出了完整最终正文（即使尚未出现在历史库中，系统会在本轮结束时自动原路发出），请直接回复 NO_REPLY 结束，切勿调用 world_read_history 复查或重复发送。"
+    `[World 运行时时钟提醒] 已静默 ${elapsedSec}s${stepHint}。` +
+    "请在下一步调用工具前，先直接输出 1 句 ≤35 字自然进展告知群友（系统会自动发出，无需调 world_send_message；若已完成最终正文请直接回复 NO_REPLY）。"
   );
 }
 
 function buildPassiveWindowUrgencyReminder(minutes: number, remainSec: number): string {
   return (
-    `[World 平台时效提醒] 当前平台被动回复窗口（${minutes} 分钟）仅剩约 ${remainSec} 秒。` +
-    "请立即先调用 world_send_message(text='...') 用你自己的自然口吻向群聊发出阶段汇报（或切后台任务），避免超时后无法直接回复原消息。"
+    `[World 平台时效提醒] 当前平台 ${minutes} 分钟被动回复窗口仅剩约 ${remainSec} 秒。` +
+    "请先直接输出 1 句当前进展告知群友（或尽快给出最终结论，超长任务可切 world_handover_scope(action='background')），避免超时。"
   );
 }
 
@@ -226,7 +225,8 @@ export function createTurnFeedbackGuard(args: {
       schedulePassiveWindowUrgency();
       return;
     }
-    if (activeTurn.inCompaction === true) {
+    if (port.now() - latestBaseline >= passiveWindowMs) return;
+    if (activeTurn.inCompaction === true || activeTurn.hasDraftReply === true) {
       windowTimer = setTimeout(() => { void triggerPassiveWindowSteer(scheduledBaselineMs); }, Math.min(subsequentIntervalMs, 5_000));
       return;
     }

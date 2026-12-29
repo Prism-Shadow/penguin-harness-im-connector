@@ -443,7 +443,7 @@ export async function dispatchToSession(
   });
 }
 
-const DEFAULT_INTERIM_NARRATION_COOLDOWN_MS = 15_000;
+const DEFAULT_INTERIM_NARRATION_COOLDOWN_MS = 25_000;
 const MAX_INTERIM_MILESTONE_CHARS = 280;
 const NON_WORK_SELF_CHECK_TOOLS = new Set([
   "world_read_history",
