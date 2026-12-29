@@ -9,6 +9,7 @@ import type {
   WorldHistoryAttachment,
   WorldTransportStatusInfo,
 } from "../../shared/vocabulary.js";
+import { fetchSafeAvatarImage } from "../avatar-cache.js";
 import {
   OFFICIAL_API_BASE_URLS,
   TRANSPORT_STATE_LABELS,
@@ -18,8 +19,10 @@ import {
   redactSecrets,
   sanitizeErrorText,
   sanitizeFileName,
+  type WorldAvatarPayload,
   type WorldPlatformTransport,
   type WorldTransportActionResult,
+  type WorldTransportAvatarRequest,
   type WorldTransportCatchUpInput,
   type WorldTransportHistoryResult,
   type WorldTransportInboundPayload,
@@ -426,5 +429,65 @@ export class TelegramWorldTransport implements WorldPlatformTransport {
     eventId?: string;
   }): Promise<WorldTransportActionResult> {
     return callTelegramAction(this.actionsHost, req);
+  }
+
+  private async downloadTelegramAvatarFile(
+    fileId: string,
+    source: string,
+  ): Promise<WorldAvatarPayload | null> {
+    if (!fileId || !this.botToken) return null;
+    const fileRes = await this.callMethod<{ file_path?: string }>(
+      "getFile",
+      { file_id: fileId },
+      { timeoutMs: 8_000 },
+    );
+    const filePath = typeof fileRes.result?.file_path === "string" ? fileRes.result.file_path.trim() : "";
+    if (!fileRes.ok || !filePath) return null;
+    // Bot token stays strictly server-side; only verified raster bytes are returned.
+    return fetchSafeAvatarImage(`${this.apiBaseUrl}/file/bot${this.botToken}/${filePath}`, {
+      source,
+    });
+  }
+
+  private async resolveTelegramUserAvatar(
+    rawUserId: string,
+    source: string,
+  ): Promise<WorldAvatarPayload | null> {
+    const numId = Number(rawUserId);
+    if (!Number.isSafeInteger(numId) || numId <= 0) return null;
+    const photos = await this.callMethod<{
+      photos?: Array<Array<{ file_id?: string; width?: number }>>;
+    }>("getUserProfilePhotos", { user_id: numId, limit: 1 }, { timeoutMs: 8_000 });
+    const sizes = photos.ok ? photos.result?.photos?.[0] : undefined;
+    if (!Array.isArray(sizes) || sizes.length === 0) return null;
+    const chosen = sizes.find((s) => (s.width ?? 0) >= 80) ?? sizes[0];
+    const fileId = typeof chosen?.file_id === "string" ? chosen.file_id.trim() : "";
+    return fileId ? this.downloadTelegramAvatarFile(fileId, source) : null;
+  }
+
+  async resolveAvatar(req: WorldTransportAvatarRequest): Promise<WorldAvatarPayload | null> {
+    if (!this.botToken) return null;
+    if (req.kind === "bot") {
+      if (!this.selfId) {
+        const me = await this.callMethod<{ id?: number }>("getMe", undefined, {
+          httpMethod: "GET",
+          timeoutMs: 8_000,
+        }).catch(() => null);
+        if (me?.ok && me.result?.id !== undefined) this.selfId = String(me.result.id);
+      }
+      return this.selfId ? this.resolveTelegramUserAvatar(this.selfId, "telegram.bot") : null;
+    }
+    if (req.kind === "user") {
+      return this.resolveTelegramUserAvatar(req.targetId.trim(), "telegram.user");
+    }
+    const chatId = req.targetId.trim();
+    if (!chatId) return null;
+    const chat = await this.callMethod<{
+      photo?: { small_file_id?: string; big_file_id?: string };
+    }>("getChat", { chat_id: chatId }, { timeoutMs: 8_000 });
+    const fileId = chat.ok
+      ? (chat.result?.photo?.small_file_id ?? chat.result?.photo?.big_file_id ?? "").trim()
+      : "";
+    return fileId ? this.downloadTelegramAvatarFile(fileId, "telegram.chat") : null;
   }
 }

@@ -4,6 +4,7 @@
  */
 import type {
   WorldAccountCredentialsInput,
+  WorldAvatarTargetKind,
   WorldChatKind,
   WorldDiagnosticStage,
   WorldHistoryAttachment,
@@ -164,6 +165,22 @@ export interface WorldTransportHistoryResult {
   errorCode?: string;
 }
 
+/** Per-transport avatar lookup parameters (platform & botId are implicit on the transport). */
+export interface WorldTransportAvatarRequest {
+  kind: WorldAvatarTargetKind;
+  targetId: string;
+  scopeKey?: string;
+}
+
+/** Verified raster image payload returned by a platform transport's avatar resolver. */
+export interface WorldAvatarPayload {
+  data: Buffer;
+  mimeType: string;
+  etag: string;
+  /** Non-secret diagnostic origin tag (e.g. `"qq.qlogo"`, `"feishu.bot"`). */
+  source?: string;
+}
+
 /** Platform-specific dynamic action call result. */
 export interface WorldTransportActionResult {
   ok: boolean;
@@ -262,6 +279,8 @@ export interface WorldPlatformTransport {
     args?: Record<string, unknown>;
     eventId?: string;
   }): Promise<WorldTransportActionResult>;
+  /** Resolves a verified raster avatar for a user, bot, or chat/group/repo when supported by the platform. */
+  resolveAvatar?(req: WorldTransportAvatarRequest): Promise<WorldAvatarPayload | null>;
 }
 
 /** Removes trailing slashes from a configured URL or falls back to the official default. */

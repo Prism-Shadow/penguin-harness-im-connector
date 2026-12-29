@@ -13,10 +13,13 @@ import type {
   WorldHistoryMessage,
   WorldQuotedMessage,
 } from "../../shared/vocabulary.js";
+import { fetchSafeAvatarImage } from "../avatar-cache.js";
 import {
   isRecord,
   redactSecrets,
   sanitizeErrorText,
+  type WorldAvatarPayload,
+  type WorldTransportAvatarRequest,
   type WorldTransportHistoryResult,
   type WorldTransportMediaStager,
 } from "../types.js";
@@ -651,4 +654,45 @@ export async function fetchFeishuHistory(
       notice: sanitizeErrorText(err, host.secrets),
     };
   }
+}
+
+/** Resolves a verified raster avatar for Feishu bot, group chat, or open_id user (graceful null on 403/missing). */
+export async function resolveFeishuAvatar(
+  host: FeishuApiHost,
+  req: WorldTransportAvatarRequest,
+): Promise<WorldAvatarPayload | null> {
+  if (req.kind === "bot") {
+    const res = await host.apiJson<Record<string, unknown>>("GET", "/open-apis/bot/v3/info", undefined, 8_000);
+    const bot = isRecord(res.raw?.bot) ? res.raw.bot : isRecord(res.data?.bot) ? res.data.bot : null;
+    const url = firstNonEmpty(bot?.avatar_url);
+    return url ? fetchSafeAvatarImage(url, { source: "feishu.bot" }) : null;
+  }
+
+  if (req.kind === "chat") {
+    const chatId = req.targetId.trim();
+    if (!chatId || chatId.length > 160) return null;
+    const res = await host.apiJson<Record<string, unknown>>(
+      "GET",
+      `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}`,
+      undefined,
+      8_000,
+    );
+    const url = res.ok ? firstNonEmpty(res.data?.avatar) : undefined;
+    return url ? fetchSafeAvatarImage(url, { source: "feishu.chat" }) : null;
+  }
+
+  // kind === "user"
+  const openId = req.targetId.trim();
+  if (!openId || openId.length > 160) return null;
+  const res = await host.apiJson<Record<string, unknown>>(
+    "GET",
+    `/open-apis/contact/v3/users/${encodeURIComponent(openId)}?user_id_type=open_id`,
+    undefined,
+    8_000,
+  );
+  if (!res.ok) return null;
+  const user = isRecord(res.data?.user) ? res.data.user : null;
+  const avatar = isRecord(user?.avatar) ? user.avatar : null;
+  const url = firstNonEmpty(avatar?.avatar_72, avatar?.avatar_240, avatar?.avatar_origin);
+  return url ? fetchSafeAvatarImage(url, { source: "feishu.user" }) : null;
 }

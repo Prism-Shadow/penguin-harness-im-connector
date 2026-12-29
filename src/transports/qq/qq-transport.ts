@@ -30,8 +30,10 @@ import {
   redactSecrets,
   sanitizeErrorText,
   sanitizeFileName,
+  type WorldAvatarPayload,
   type WorldPlatformTransport,
   type WorldTransportActionResult,
+  type WorldTransportAvatarRequest,
   type WorldTransportHistoryResult,
   type WorldTransportOptions,
   type WorldTransportOutboundMessageRef,
@@ -43,6 +45,7 @@ import {
 
 type QQOutboundAttachment = NonNullable<WorldTransportOutboundRequest["attachments"]>[number];
 import { normalizeQQNativeMarkdown, splitQQMessageChunks } from "./qq-markdown.js";
+import { resolveQQAvatar } from "./qq-avatar.js";
 import { QQGatewayClient, type QQGroupBotState } from "./qq-gateway.js";
 
 export { normalizeQQNativeMarkdown, splitQQMessageChunks } from "./qq-markdown.js";
@@ -875,5 +878,9 @@ export class QQWorldTransport implements WorldPlatformTransport {
         errorMessage: sanitizeErrorText(err, this.secrets),
       };
     }
+  }
+
+  resolveAvatar(req: WorldTransportAvatarRequest): Promise<WorldAvatarPayload | null> {
+    return resolveQQAvatar({ appId: this.appId, botId: this.botId, fetchBotAvatarUrl: async () => (await this.apiRequest<{ avatar?: string }>("GET", "/users/@me")).data?.avatar ?? null }, req);
   }
 }

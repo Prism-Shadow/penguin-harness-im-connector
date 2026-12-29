@@ -16,7 +16,7 @@ import { prefillHostComposerOrCopy } from "../api-chat";
 import { friendlyWorldError } from "../api-meta";
 import { getPlatformBadgeMeta } from "./WorldBotSettingsBar";
 import { WorldChatComposer } from "./WorldChatComposer";
-import { WorldIntentIcon, WorldPlatformIcon, WorldReplyModeIcon, WorldScopeKindIcon } from "./WorldPlatformIcon";
+import { WorldAvatar, WorldIntentIcon, WorldReplyModeIcon, WorldScopeKindIcon } from "./WorldPlatformIcon";
 import {
   buildBotIntents, buildFilteredSimpleBotGroups, buildOnboardDraft, buildScopeIntents,
   buildTogglePausePatch, findSimplePrimaryBinding, formatPlainBotStatus, formatPlainScopeStatus,
@@ -221,7 +221,7 @@ function SimpleBotGroup({ group, bindings, st, hasSearch }: {
         >
           <span className="flex min-w-0 items-center gap-1.5">
             <Dot tone={botStatus.tone} size="xs" pulse={botStatus.pulse} />
-            <WorldPlatformIcon platform={bot.platform} size={15} />
+            <WorldAvatar platform={bot.platform} botId={bot.botId} kind="bot" label={bot.label} size={18} showPlatformBadge />
             <span className="truncate text-xs font-semibold text-fg">{bot.label}</span>
           </span>
           <Count n={totalCount} />
@@ -319,7 +319,25 @@ function SimpleRightPane({ props, st, isNarrow }: {
           </div>
         )}
         {headerName && (
-          <EntityHeader media={headerPlatformKind ? <WorldPlatformIcon platform={headerPlatformKind} size={24} showTitle={false} /> : undefined} name={headerName} level={2} meta={headerMeta} />
+          <EntityHeader
+            media={
+              headerPlatformKind && (st.selectedScope?.botId || st.activeBot?.botId) ? (
+                <WorldAvatar
+                  platform={headerPlatformKind}
+                  botId={st.selectedScope?.botId ?? st.activeBot?.botId ?? ""}
+                  kind={st.selectedScope ? "chat" : "bot"}
+                  targetId={st.selectedScope ? (st.selectedScope.platform === "github" ? st.selectedScope.chatLabel : st.selectedScope.scopeKey.split("/")[3] ?? "") : st.activeBot?.botId}
+                  scopeKey={st.selectedScope?.scopeKey}
+                  label={headerName}
+                  size={28}
+                  showPlatformBadge
+                />
+              ) : undefined
+            }
+            name={headerName}
+            level={2}
+            meta={headerMeta}
+          />
         )}
         <SimpleDetailActions props={props} st={st} />
         {st.selectedScope && (

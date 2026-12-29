@@ -42,6 +42,7 @@ import {
 import {
   FeishuInboundEnricher,
   fetchFeishuHistory,
+  resolveFeishuAvatar,
   resolveInboundFeishuAttachments,
 } from "./feishu-enrichment.js";
 import {
@@ -893,4 +894,5 @@ export class FeishuWorldTransport implements WorldPlatformTransport {
   }): Promise<WorldTransportActionResult> {
     return callFeishuAction(this.apiHost, req);
   }
+  resolveAvatar(req: Parameters<NonNullable<WorldPlatformTransport["resolveAvatar"]>>[0]) { return resolveFeishuAvatar(this.apiHost, req); }
 }

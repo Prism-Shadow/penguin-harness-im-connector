@@ -5,6 +5,18 @@
 
 export type WorldPlatform = "qq" | "feishu" | "telegram" | "discord" | "wechat" | "github";
 
+export type WorldAvatarTargetKind = "user" | "bot" | "chat";
+
+export interface WorldAvatarRequest {
+  platform: WorldPlatform;
+  botId: string;
+  kind: WorldAvatarTargetKind;
+  /** Platform user/sender ID (`user`), chat/group/repo ID (`chat`), or optional (`bot`). */
+  targetId: string;
+  /** Optional canonical scopeKey for platform context (e.g. Discord guild lookup or GitHub owner). */
+  scopeKey?: string;
+}
+
 export type WorldSessionGranularity = "per_channel" | "per_account";
 
 /** Normalizes session granularity to `"per_account"` or `"per_channel"` (default). */

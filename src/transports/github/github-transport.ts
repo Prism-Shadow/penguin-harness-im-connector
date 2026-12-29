@@ -9,7 +9,12 @@
  *   - `github-webhook.ts`: HMAC-SHA256 signature verification, bounded delivery cache & event normalizer
  */
 
-import type { WorldChatKind, WorldTransportStatusInfo } from "../../shared/vocabulary.js";
+import {
+  parseGitHubScopePath,
+  type WorldChatKind,
+  type WorldTransportStatusInfo,
+} from "../../shared/vocabulary.js";
+import { fetchSafeAvatarImage } from "../avatar-cache.js";
 import {
   OFFICIAL_API_BASE_URLS,
   TRANSPORT_STATE_LABELS,
@@ -18,8 +23,10 @@ import {
   isRecord,
   normalizeBaseUrl,
   sleepAbortable,
+  type WorldAvatarPayload,
   type WorldPlatformTransport,
   type WorldTransportActionResult,
+  type WorldTransportAvatarRequest,
   type WorldTransportCatchUpInput,
   type WorldTransportHistoryResult,
   type WorldTransportInboundPayload,
@@ -674,5 +681,92 @@ export class GitHubWorldTransport implements WorldPlatformTransport {
         errorMessage: this.auth.sanitizeError(err),
       };
     }
+  }
+
+  private async fetchGitHubUserAvatarByLogin(
+    login: string,
+    source: string,
+  ): Promise<WorldAvatarPayload | null> {
+    const cleaned = login.trim();
+    if (!cleaned || cleaned.length > 100 || /[/?#\\]/.test(cleaned)) return null;
+    // Numeric GitHub IDs can belong to GitHub App Bots whose real avatar lives at
+    // `avatars.githubusercontent.com/in/<appId>` (while `/u/<id>` returns an identicon).
+    // Resolve the canonical `avatar_url` via `/user/<id>` first, falling back to `/u/<id>`.
+    if (/^\d+$/.test(cleaned)) {
+      try {
+        const res = await this.auth.fetchWithAuth(`${this.apiBaseUrl}/user/${cleaned}`, {
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (res.ok) {
+          const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+          const url = typeof body?.avatar_url === "string" ? body.avatar_url.trim() : "";
+          if (url) {
+            const img = await fetchSafeAvatarImage(url, { source });
+            if (img) return img;
+          }
+        }
+      } catch {
+        // Fall through to public `/u/<id>` fallback
+      }
+      return fetchSafeAvatarImage(`https://avatars.githubusercontent.com/u/${cleaned}?s=96`, {
+        source,
+      });
+    }
+    if (/^[A-Za-z0-9-]+$/.test(cleaned)) {
+      const fast = await fetchSafeAvatarImage(
+        `https://avatars.githubusercontent.com/${encodeURIComponent(cleaned)}?s=96`,
+        { source },
+      );
+      if (fast) return fast;
+    }
+    try {
+      const res = await this.auth.fetchWithAuth(
+        `${this.apiBaseUrl}/users/${encodeURIComponent(cleaned)}`,
+        { signal: AbortSignal.timeout(8_000) },
+      );
+      if (!res.ok) return null;
+      const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      const url = typeof body?.avatar_url === "string" ? body.avatar_url.trim() : "";
+      return url ? fetchSafeAvatarImage(url, { source }) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async resolveAvatar(req: WorldTransportAvatarRequest): Promise<WorldAvatarPayload | null> {
+    if (req.kind === "bot") {
+      try {
+        if (this.auth.isAppAuthMode()) {
+          const jwt = await this.auth.createAppJwt();
+          const identity = await this.auth.fetchAppIdentity(jwt, AbortSignal.timeout(8_000));
+          const slug = identity?.slug?.trim();
+          if (slug) {
+            const botImg = await this.fetchGitHubUserAvatarByLogin(`${slug}[bot]`, "github.bot");
+            if (botImg) return botImg;
+          }
+        } else {
+          const res = await this.auth.fetchWithAuth(`${this.apiBaseUrl}/user`, {
+            signal: AbortSignal.timeout(8_000),
+          });
+          if (res.ok) {
+            const body = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+            const url = typeof body?.avatar_url === "string" ? body.avatar_url.trim() : "";
+            if (url) return fetchSafeAvatarImage(url, { source: "github.bot" });
+          }
+        }
+      } catch {
+        // Fall through to botId login attempt
+      }
+      return this.fetchGitHubUserAvatarByLogin(this.botId, "github.bot");
+    }
+
+    if (req.kind === "chat") {
+      const fromScope = req.scopeKey ? parseGitHubScopePath(req.scopeKey)?.owner : undefined;
+      const rawTarget = req.targetId.trim();
+      const owner = fromScope ?? rawTarget.split("/")[0]?.split("#")[0]?.trim() ?? "";
+      return owner ? this.fetchGitHubUserAvatarByLogin(owner, "github.repo") : null;
+    }
+
+    return this.fetchGitHubUserAvatarByLogin(req.targetId.trim(), "github.user");
   }
 }
