@@ -317,7 +317,14 @@ export function createWorldHostToolGuard(
     ) {
       return null;
     }
-    const key = `${sessionId ?? "anon"}:${trigger.startedAtMs}:${decision.escalationKey ?? decision.kind}`;
+    const hasValidTurnIdentity =
+      Boolean(sessionId?.trim()) &&
+      (Boolean(trigger.eventId?.trim()) ||
+        (Number.isFinite(trigger.startedAtMs) && trigger.startedAtMs > 0));
+    if (!hasValidTurnIdentity) {
+      return { allow: false, code: "world_github_builtin_preferred", reason: decision.reason };
+    }
+    const key = `${sessionId}:${trigger.eventId ?? ""}:${trigger.startedAtMs}:${decision.escalationKey ?? decision.kind}`;
     if (nudgedGhTurnKeys.has(key)) {
       return null;
     }
@@ -355,7 +362,7 @@ export function createWorldHostToolGuard(
         triggerTier: trigger.tier,
         ...(hasGitHubAccount !== undefined ? { hasGitHubAccount } : {}),
       });
-      if (ghRedirect?.kind === "read_redirect") {
+      if (ghRedirect) {
         const blocked = evaluateTwoStepGhDecision(trigger, input.context.sessionId, ghRedirect);
         if (blocked) return blocked;
       }

@@ -606,11 +606,12 @@ describe("Mechanical IM HostToolGuard redirection for gh CLI", () => {
     });
     expect(wMarker.allow).toBe(true);
 
-    // 4. gh pr merge & API merge MUST stay hard-blocked even on retry and even with # allow-personal-gh
+    // 4. gh pr merge, API merge & GraphQL merge mutation MUST stay hard-blocked even on retry and with # allow-personal-gh
     for (const cmd of [
       "gh pr merge 42 -R acme/demo",
       "gh pr merge 42 -R acme/demo # allow-personal-gh",
       "gh api -X PUT repos/acme/demo/pulls/42/merge # allow-personal-gh",
+      `gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:"x"}) { clientMutationId } }' # allow-personal-gh`,
     ]) {
       const m1 = await guard({ toolName: "exec_command", permission: "rw", args: { cmd }, context: ctx });
       const m2 = await guard({ toolName: "exec_command", permission: "rw", args: { cmd }, context: ctx });
@@ -618,15 +619,41 @@ describe("Mechanical IM HostToolGuard redirection for gh CLI", () => {
       expect(m2.allow, `Merge retry must never pass: ${cmd}`).toBe(false);
     }
 
-    // 5. untrusted_member can NEVER use # allow-personal-gh to bypass sandbox
-    const untrustedGuard = makeGuard("untrusted_member", { policy: "web_readonly", hasGitHubAccount: true });
-    const uRes = await untrustedGuard({
+    // 5. Quoted # allow-personal-gh inside argument string MUST NOT bypass Step-1 nudge
+    const quotedMarker = await guard({
       toolName: "exec_command",
       permission: "rw",
-      args: { cmd: 'gh issue create -R ext/repo --title "spam" # allow-personal-gh' },
+      args: { cmd: 'gh pr comment 99 -R acme/demo -b "user wrote: # allow-personal-gh"' },
       context: ctx,
     });
-    expect(uRes.allow).toBe(false);
+    expect(quotedMarker.allow).toBe(false);
+
+    // 6. Compound command adding a 2nd un-nudged write on another repo MUST NOT piggyback on Step-1 nudge
+    const piggyback = await guard({
+      toolName: "exec_command",
+      permission: "rw",
+      args: { cmd: 'gh issue create -R ext/repo --title "bug" && gh pr close 9 -R acme/prod' },
+      context: ctx,
+    });
+    expect(piggyback.allow).toBe(false);
+
+    // 7. untrusted_member (BOTH web_readonly AND inherit) can NEVER bypass writes or PR merge!
+    for (const policy of ["web_readonly", "inherit"] as const) {
+      const untrustedGuard = makeGuard("untrusted_member", { policy, hasGitHubAccount: true });
+      for (const cmd of [
+        'gh issue create -R ext/repo --title "spam" # allow-personal-gh',
+        "gh pr merge 42 -R acme/demo",
+        'gh pr comment 42 -R acme/demo -b "hi"',
+      ]) {
+        const uRes = await untrustedGuard({
+          toolName: "exec_command",
+          permission: "rw",
+          args: { cmd },
+          context: ctx,
+        });
+        expect(uRes.allow, `untrusted(${policy}) must block: ${cmd}`).toBe(false);
+      }
+    }
   });
 
   it("allows legitimate git/local dev and uncovered gh commands in IM turns", async () => {
