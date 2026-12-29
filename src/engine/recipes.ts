@@ -168,26 +168,25 @@ const RECIPE_CATALOG: readonly WorldRecipeCard[] = [
   {
     id: "extensions",
     topic: "extensions",
-    title: "World 扩展插件冷启动与内置精选包（capabilities → install_pack → save_package）",
+    title: "World 扩展运行时冷启动与按需导入（capabilities → import_bundle / save_package）",
     summary:
-      "开发或推荐 IM 扩展插件前，第一步先调用 world_extension(action='capabilities') 一次性获取全部 6 个钩子、flat ctx 原语、在线平台动作矩阵与 4 个内置精选包；常见需求优先使用 install_pack，长尾需求再用 save_package 分层包 + steps 多步试跑。",
+      "开发或导入 IM 扩展插件前，第一步先调用 world_extension(action='capabilities') 一次性获取全部 6 个钩子、flat ctx 原语与在线平台动作矩阵；外部/个人仓库扩展用 inspect_import + import_bundle 导入，定制需求用 save_package 分层包 + steps 多步试跑。",
     whenToUse:
-      "为群聊/频道增加定时汇总、自定义斜杠指令、原生按钮回调或定制 IM 扩展插件时使用。",
+      "为群聊/频道导入外部仓库扩展，或按需编写定时汇总、自定义斜杠指令、原生按钮回调等 IM 扩展插件时使用。",
     atomicSteps: [
-      "0. 能力自省：调 `world_extension(action='capabilities')`（或 CLI `ext capabilities`）一次性读取钩子、ctx 原语（含 `ctx.scopes()` / `ctx.kv.incr()`）、在线平台动作矩阵、保留指令与内置精选包清单。",
-      "1. 优先复用内置精选包：命中 `group-digest`、`feed-catcher`、`room-sense`、`point-checkin` 时，直接 `world_extension(action='install_pack', packId=...)`（或 CLI `ext install <packId>`）并按需 `set_config` 微调，勿重复造轮子。",
-      "2. 长尾定制分层包：仅对定制场景用 `save_package` 创建 Level 2 目录包（`manifest.json` + `index.mjs` + `lib/*` + `SKILL.md` + `templates/*`），支持 `priority` 优先级、`observe: true` 旁路与 `wext:` 交互按钮回调。",
+      "0. 能力自省：调 `world_extension(action='capabilities')`（或 CLI `ext capabilities`）一次性读取钩子、ctx 原语（含 `ctx.scopes()` / `ctx.kv.incr()` / `ctx.template()`）、在线平台动作矩阵与保留指令。",
+      "1. 从个人或社区仓库安全导入：对 GitHub 目录链接（`https://github.com/<owner>/<repo>/tree/<ref>/<path>`）、`.wext.json` 或 `.zip`，先调 `inspect_import` 做零执行安全体检，再调 `import_bundle` 以受限模式软着陆安装。",
+      "2. 按需定制分层包：定制场景用 `save_package` 创建 Level 2 目录包（`manifest.json` + `index.mjs` + `lib/*` + `SKILL.md` + `templates/*`），支持 `priority` 优先级、`observe: true` 旁路与 `wext:` 交互按钮回调。",
       "3. 多步试跑与运行日志：用 `dry_run`（支持 `steps` 连续多步状态试跑、`mockSessionText`、`buttonId`）与 `logs` 验收后再交付。",
     ],
     cliExamples: [
       "penguin world --server http://127.0.0.1:7369 ext capabilities",
-      "penguin world --server http://127.0.0.1:7369 ext packs",
-      "penguin world --server http://127.0.0.1:7369 ext install group-digest --scope '*'",
-      "penguin world --server http://127.0.0.1:7369 ext logs group-digest --limit 20",
+      "penguin world --server http://127.0.0.1:7369 ext import --url https://github.com/<owner>/<repo>/tree/main/extensions/<name>",
+      "penguin world --server http://127.0.0.1:7369 ext logs <name> --limit 20",
     ],
     safetyNotes: [
       "扩展严格零外部 npm 依赖，严禁覆盖保留指令（/stop、/status、/sessions、/relay、/confirm、/approve、/reject、/help）。",
-      "普通群友仅允许只读与 dry_run；外部 IM 自定义代码写入仍走 extension_write 本机审批。",
+      "普通群友仅允许只读与 dry_run；外部 IM 自定义代码写入或导入仍走 extension_write 本机审批。",
     ],
   },
 ];

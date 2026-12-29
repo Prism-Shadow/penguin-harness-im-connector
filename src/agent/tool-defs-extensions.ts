@@ -772,8 +772,8 @@ const EXTENSION_TOOL_DEFINITION: BuiltinTool["definition"] = {
   permission: "rw",
   description:
     "Manage zero-dependency ESM World extensions (Level 1 single-file and Level 2 layered packages: manifest.json, index.mjs, lib/*, SKILL.md, templates/*). " +
-    "First step before recommending or authoring any extension: call `action='capabilities'` to inspect all 6 lifecycle hooks, flat `ctx` primitives, live platform action matrix, and bundled curated packs (`group-digest`, `feed-catcher`, `room-sense`, `point-checkin`). " +
-    "Prefer `install_pack` when a curated pack fits; use `save_package` / `write_file` (with a clear changelog `note` and `bumpVersion`, never bypassing via raw disk edits) + multi-step `dry_run` (`steps`, `mockSessionText`, `mockAttachment`, `buttonId`) for custom extensions. " +
+    "First step before importing or authoring any extension: call `action='capabilities'` to inspect all 6 lifecycle hooks, flat `ctx` primitives, live platform action matrix, and currently installed extensions. " +
+    "Use `inspect_import` + `import_bundle` to safely install extensions from external/personal GitHub directory URLs, `.wext.json`, or `.zip` bundles; use `save_package` / `write_file` (with a clear changelog `note` and `bumpVersion`, never bypassing via raw disk edits) + multi-step `dry_run` (`steps`, `mockSessionText`, `mockAttachment`, `buttonId`) for custom extensions. " +
     "Use `action='run'` to execute an enabled extension command on behalf of the real triggering sender (`deliver=true` sends directly to `scopeKey` and returns a `NO_REPLY` hint). " +
     "Supports privacy-stripped `export_bundle`, zero-execution `inspect_import`, restricted soft-landing `import_bundle`, per-scope `set_scope_policy`, persistent `logs` + stats, `revisions`, and full-package `rollback`. " +
     "Enforces 3-tier self-modification guard: `untrusted_member` is limited to read-only actions, `dry_run`, and same-scope `anyone` commands via `run`; external IM code writes/imports/deletes raise a local `extension_write` approval unless global `trustedAutoApprove` is enabled.",
@@ -787,7 +787,7 @@ const EXTENSION_TOOL_DEFINITION: BuiltinTool["definition"] = {
       command: strProp("Command verb without leading slash (optional alternative to commandText) for action='run'"),
       args: strProp("Optional argument string paired with command for action='run'"),
       deliver: boolProp("For action='run': when true, delivers reply/attachments/buttons directly to scopeKey and returns a NO_REPLY hint (default false)"),
-      packId: strProp("Curated bundled pack ID for install_pack (group-digest, feed-catcher, room-sense, point-checkin)"),
+      packId: strProp("Optional curated pack ID for install_pack (empty in core runtime; use import_bundle for external GitHub repos)"),
       format: strProp('Export bundle format for export_bundle: "json" (.wext.json) or "zip" (base64 .zip)', ["json", "zip"]),
       bundle: objProp("Parsed world-ext-bundle@1 JSON object for inspect_import / import_bundle"),
       jsonText: strProp("Raw .wext.json text for inspect_import / import_bundle"),

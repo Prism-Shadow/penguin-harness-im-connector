@@ -37,8 +37,6 @@ import type {
   WorldHostSessions,
 } from "../src/shared/ports.js";
 import { registerWebhookRoutes } from "../src/server/routes/webhook-routes.js";
-// @ts-expect-error -- bundled pure-ESM extension helper module
-import { computeGroupStats } from "../examples/extensions/group-digest/lib/stats.mjs";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -810,53 +808,6 @@ describe("Part B: User rename identity consistency across storage, envelope, his
     expect(hist.messages[0]?.senderLabel).toBe("远端最新名字");
   });
 
-  it("group-digest computeGroupStats merges messages from a renamed senderId into one speaker using latest label", () => {
-    const t0 = Date.UTC(2026, 11, 24, 2, 0, 0);
-    const stats = computeGroupStats(
-      [
-        {
-          senderId: "u_42",
-          senderLabel: "小明",
-          direction: "inbound",
-          body: "怎么配置 GitHub App 权限？",
-          createdAtMs: t0,
-        },
-        {
-          senderId: "u_42",
-          senderLabel: "阿明",
-          direction: "inbound",
-          body: "我补充一下，刚才调整好配置准备继续",
-          createdAtMs: t0 + 10_000,
-        },
-        {
-          senderId: "u_42",
-          senderLabel: "阿明",
-          direction: "inbound",
-          body: "现在刷新之后好了",
-          createdAtMs: t0 + 20_000,
-        },
-        {
-          senderId: "u_99",
-          senderLabel: "小红",
-          direction: "inbound",
-          body: "太好了！",
-          createdAtMs: t0 + 30_000,
-        },
-      ],
-      { botName: "阿卡林酱" },
-    );
-
-    expect(stats.activeSpeakers).toBe(2);
-    expect(stats.topSpeakers).toEqual([
-      { name: "阿明", count: 3, share: 75 },
-      { name: "小红", count: 1, share: 25 },
-    ]);
-    // Follow-up from same senderId ("阿明") did NOT falsely count as a different responder,
-    // and the question attributes to latest label ("阿明")
-    expect(stats.unansweredQuestions).toHaveLength(1);
-    expect(stats.unansweredQuestions[0]?.speaker).toBe("阿明");
-  });
-
   it("RefreshableTokenCache prevents stale in-flight re-poisoning on invalidate() and coalesces concurrent 403/401 refreshes", async () => {
     let nowMs = Date.now();
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
@@ -1042,21 +993,6 @@ describe("Part B: User rename identity consistency across storage, envelope, his
     expect(captured).toHaveLength(1);
     expect(captured[0]?.senderLabel).toBe("新名");
     expect(captured[0]?.previousSenderLabel).toBe("旧名");
-
-    // 3. group-digest stats.mjs: missing-timestamp & empty-label messages never downgrade explicit latest label,
-    // and bot placeholder messages never enter unansweredQuestions
-    const t0 = Date.UTC(2026, 11, 24, 3, 0, 0);
-    const stats = computeGroupStats(
-      [
-        { senderId: "u_edge", senderLabel: "阿明", direction: "inbound", body: "带时间戳的新名消息", createdAtMs: t0 + 10_000 },
-        { senderId: "u_edge", senderLabel: "小明", direction: "inbound", body: "无时间戳旧名消息" },
-        { senderId: "u_edge", direction: "inbound", body: "无昵称的更新消息", createdAtMs: t0 + 20_000 },
-        { senderId: "legacy_bot", senderLabel: "机器人回复", direction: "inbound", body: "请问需要帮忙吗？", createdAtMs: t0 + 30_000 },
-      ],
-      { botName: "阿卡林酱" },
-    );
-    expect(stats.topSpeakers.find((s: { name: string }) => s.name === "阿明")?.count).toBe(3);
-    expect(stats.unansweredQuestions).toHaveLength(0);
   });
 
   it("GitHubWorldTransport.invalidateAuthCache() clears discussionsUnavailableByRepo and GitHubAuthClient respects Retry-After 403", async () => {

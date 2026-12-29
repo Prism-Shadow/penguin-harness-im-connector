@@ -146,6 +146,10 @@ export function CuratedPacksSection({
     }
   };
 
+  if (!loading && !errorText && packs.length === 0) {
+    return null;
+  }
+
   return (
     <RuledSection
       title="精选扩展包（3 秒一键启用）"
